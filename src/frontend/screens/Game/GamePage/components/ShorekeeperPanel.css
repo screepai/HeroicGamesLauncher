@@ -32,6 +32,16 @@
   flex-wrap: wrap;
 }
 
+.shorekeeperPanel__extractBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--on-panel) 5%, transparent);
+  border: 1px solid var(--border-subtle);
+}
+
 .shorekeeperPanel__progress {
   display: flex;
   flex-direction: column;

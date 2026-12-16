@@ -82,7 +82,52 @@ export interface ShorekeeperTransferProgress {
   totalBytes: number
   currentFile: string
   percent: number
-  status: 'downloading' | 'extracting' | 'done' | 'error'
+  status: 'downloading' | 'uploading' | 'extracting' | 'done' | 'error'
+  error?: string
+}
+
+export interface ShorekeeperUploadArchiveOptions {
+  archivePath: string
+  extractOnServer?: boolean
+  deleteArchive?: boolean
+  password?: string
+}
+
+export interface ShorekeeperUploadArchiveResult {
+  status: 'done' | 'error'
+  uploaded?: ShorekeeperCatalogItem
+  extracted?: ShorekeeperCatalogItem
+  deletedArchive?: boolean
+  error?: string
+}
+
+export interface ShorekeeperExtractOnServerOptions {
+  appName: string
+  password?: string
+  deleteArchive?: boolean
+  destinationName?: string
+}
+
+export interface ShorekeeperExtractOnServerResult {
+  status: 'done' | 'error'
+  game?: ShorekeeperCatalogItem
+  deletedArchive?: boolean
+  error?: string
+}
+
+export interface ShorekeeperPushGameOptions {
+  appName: string
+  removeLocalAfterUpload?: boolean
+  folderNameOverride?: string
+}
+
+export interface ShorekeeperPushGameResult {
+  status: 'done' | 'error'
+  game?: ShorekeeperCatalogItem
+  uploadedFiles?: number
+  skippedFiles?: number
+  removedLocal?: boolean
+  mode?: ShorekeeperGameMode
   error?: string
 }
 

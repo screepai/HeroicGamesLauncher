@@ -1,10 +1,25 @@
 import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { CloudDownload, HardDrive, RefreshCw, Server } from 'lucide-react'
+import {
+  ArchiveRestore,
+  CloudDownload,
+  CloudUpload,
+  HardDrive,
+  RefreshCw,
+  Server
+} from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
 import type { GameInfo } from 'common/types'
 import type { ShorekeeperRemoteSaveMeta } from 'common/types/shorekeeper'
 import { formatSize } from 'common/format'
-import { Alert, Badge, Button, PathSelectionBox } from 'frontend/components/UI'
+import {
+  Alert,
+  Badge,
+  Button,
+  PathSelectionBox,
+  TextInputField,
+  ToggleSwitch
+} from 'frontend/components/UI'
 import useAppSetting from 'frontend/hooks/useAppSetting'
 import useSetting from 'frontend/hooks/useSetting'
 import ContextProvider from 'frontend/state/ContextProvider'
@@ -23,10 +38,17 @@ interface Props {
 
 export default function ShorekeeperPanel({ gameInfo }: Props) {
   const { t } = useTranslation()
+  const navigate = useNavigate()
   const { refreshLibrary } = useContext(ContextProvider)
   const shorekeeperEnabled = useAppSetting('shorekeeperEnabled', false)
   const units = useDisplayUnits((state) => state.units)
   const [savePath, setSavePath] = useSetting('shorekeeperSavePath', '')
+  const [showServerExtract, setShowServerExtract] = useState(false)
+  const [extractPassword, setExtractPassword] = useState('')
+  const [deleteArchiveAfterExtract, setDeleteArchiveAfterExtract] =
+    useState(true)
+  const [showPushBox, setShowPushBox] = useState(false)
+  const [removeLocalAfterPush, setRemoveLocalAfterPush] = useState(false)
 
   const appName = gameInfo.app_name
   const progress = useShorekeeperTransfers((state) => state.progress[appName])
@@ -93,6 +115,82 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
           )
         )
         await refreshSideloadLibrary()
+      } else {
+        showStatus(describeShorekeeperError(res.error, t), true)
+      }
+    } catch (error) {
+      showFailure(error)
+    }
+  }
+
+  const handleExtractOnServer = async () => {
+    showStatus('')
+    try {
+      const res = await runShorekeeperAction(appName, () =>
+        window.api.shorekeeper.extractOnServer({
+          appName,
+          password: extractPassword || undefined,
+          deleteArchive: deleteArchiveAfterExtract
+        })
+      )
+      if (res.status === 'done' && res.game) {
+        setShowServerExtract(false)
+        setExtractPassword('')
+        await refreshSideloadLibrary()
+        showStatus(
+          t(
+            'shorekeeper.panel.extractedOnServer',
+            'Extracted "{{title}}" on Shorekeeper! All Heroic clients can now play it from NAS or cache it.',
+            { title: res.game.title }
+          )
+        )
+        const nextGame = await window.api.getGameInfo(res.game.id, 'sideload')
+        if (nextGame) {
+          void navigate(`/gamepage/sideload/${nextGame.app_name}`, {
+            replace: true,
+            state: { gameInfo: nextGame }
+          })
+        }
+      } else {
+        showStatus(describeShorekeeperError(res.error, t), true)
+      }
+    } catch (error) {
+      showFailure(error)
+    }
+  }
+
+  const handlePushLocalToServer = async () => {
+    showStatus('')
+    try {
+      const res = await runShorekeeperAction(appName, () =>
+        window.api.shorekeeper.pushLocalGame({
+          appName,
+          removeLocalAfterUpload: removeLocalAfterPush
+        })
+      )
+      if (res.status === 'done') {
+        setShowPushBox(false)
+        await refreshSideloadLibrary()
+        showStatus(
+          res.removedLocal
+            ? res.mode === 'nas-direct'
+              ? t(
+                  'shorekeeper.panel.pushedNasDirect',
+                  'Synced to Shorekeeper, removed local copy, and switched to direct NAS play.'
+                )
+              : t(
+                  'shorekeeper.panel.pushedRemovedLocal',
+                  'Synced to Shorekeeper and removed local copy to free disk space.'
+                )
+            : t(
+                'shorekeeper.panel.pushedKeptLocal',
+                'Synced to Shorekeeper ({{uploaded}} uploaded, {{skipped}} already up to date). Local copy kept.',
+                {
+                  uploaded: res.uploadedFiles ?? 0,
+                  skipped: res.skippedFiles ?? 0
+                }
+              )
+        )
       } else {
         showStatus(describeShorekeeperError(res.error, t), true)
       }
@@ -195,44 +293,193 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
         )}
       </div>
 
-      {sk && (
+      {(sk || (shorekeeperEnabled && gameInfo.is_installed)) && (
         <div className="shorekeeperPanel__actions">
-          <Button
-            size="sm"
-            variant="primary"
-            icon={<CloudDownload size={15} />}
+          {sk && (
+            <>
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<CloudDownload size={15} />}
+                disabled={busy}
+                onClick={() => void handleInstallLocal()}
+              >
+                {sk.mode === 'cached'
+                  ? t(
+                      'shorekeeper.panel.reverifyCache',
+                      'Update / verify local cache'
+                    )
+                  : t(
+                      'shorekeeper.panel.cacheLocal',
+                      'Download & cache locally'
+                    )}
+              </Button>
+              {sk.isArchive ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<ArchiveRestore size={15} />}
+                  disabled={busy}
+                  onClick={() => setShowServerExtract((prev) => !prev)}
+                >
+                  {t(
+                    'shorekeeper.panel.extractOnServer',
+                    'Extract on Shorekeeper'
+                  )}
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<Server size={15} />}
+                  disabled={busy || sk.mode === 'nas-direct'}
+                  onClick={() => void handleUseNas()}
+                >
+                  {t('shorekeeper.panel.useNas', 'Play directly from NAS')}
+                </Button>
+              )}
+            </>
+          )}
+          {shorekeeperEnabled &&
+            gameInfo.is_installed &&
+            sk?.mode !== 'nas-direct' && (
+              <Button
+                size="sm"
+                variant={sk ? 'secondary' : 'primary'}
+                icon={<CloudUpload size={15} />}
+                disabled={busy}
+                onClick={() => setShowPushBox((prev) => !prev)}
+              >
+                {sk
+                  ? t(
+                      'shorekeeper.panel.syncLocalToServer',
+                      'Sync local files to Shorekeeper'
+                    )
+                  : t(
+                      'shorekeeper.panel.uploadLocalToServer',
+                      'Upload to Shorekeeper'
+                    )}
+              </Button>
+            )}
+        </div>
+      )}
+
+      {shorekeeperEnabled &&
+        gameInfo.is_installed &&
+        sk?.mode !== 'nas-direct' &&
+        showPushBox && (
+          <div className="shorekeeperPanel__extractBox">
+            <ToggleSwitch
+              htmlId="shorekeeperRemoveLocalAfterPush"
+              value={removeLocalAfterPush}
+              disabled={busy}
+              handleChange={() => setRemoveLocalAfterPush((prev) => !prev)}
+              title={t(
+                'shorekeeper.panel.removeLocalAfterPush',
+                'Remove local copy after upload completes'
+              )}
+              description={t(
+                'shorekeeper.panel.removeLocalAfterPushDesc',
+                'Frees local disk space once verified on Shorekeeper. Switches to direct NAS play if your SMB/NFS mount is configured, otherwise keeps the game as Remote.'
+              )}
+            />
+            <div className="shorekeeperPanel__actions">
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<CloudUpload size={15} />}
+                disabled={busy}
+                onClick={() => void handlePushLocalToServer()}
+              >
+                {t(
+                  'shorekeeper.panel.confirmPushToServer',
+                  'Start upload to Shorekeeper'
+                )}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => setShowPushBox(false)}
+              >
+                {t('button.cancel', 'Cancel')}
+              </Button>
+            </div>
+          </div>
+        )}
+
+      {sk?.isArchive && showServerExtract && (
+        <div className="shorekeeperPanel__extractBox">
+          <ToggleSwitch
+            htmlId="shorekeeperPanelDeleteArchive"
+            value={deleteArchiveAfterExtract}
             disabled={busy}
-            onClick={() => void handleInstallLocal()}
-          >
-            {sk.mode === 'cached'
-              ? t(
-                  'shorekeeper.panel.reverifyCache',
-                  'Update / verify local cache'
-                )
-              : t('shorekeeper.panel.cacheLocal', 'Download & cache locally')}
-          </Button>
-          {!sk.isArchive && (
+            handleChange={() => setDeleteArchiveAfterExtract((prev) => !prev)}
+            title={t(
+              'shorekeeper.upload.deleteArchive',
+              'Delete archive on Shorekeeper after extraction'
+            )}
+          />
+          <TextInputField
+            htmlId="shorekeeperPanelExtractPassword"
+            label={t(
+              'shorekeeper.upload.password',
+              'Archive password (optional)'
+            )}
+            placeholder={t(
+              'shorekeeper.upload.passwordPlaceholder',
+              'Leave blank if not password-protected'
+            )}
+            type="password"
+            value={extractPassword}
+            disabled={busy}
+            onChange={setExtractPassword}
+          />
+          <div className="shorekeeperPanel__actions">
             <Button
               size="sm"
-              variant="secondary"
-              icon={<Server size={15} />}
-              disabled={busy || sk.mode === 'nas-direct'}
-              onClick={() => void handleUseNas()}
+              variant="primary"
+              icon={<ArchiveRestore size={15} />}
+              disabled={busy}
+              onClick={() => void handleExtractOnServer()}
             >
-              {t('shorekeeper.panel.useNas', 'Play directly from NAS')}
+              {t(
+                'shorekeeper.panel.confirmExtractOnServer',
+                'Start extraction on Shorekeeper'
+              )}
             </Button>
-          )}
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => setShowServerExtract(false)}
+            >
+              {t('button.cancel', 'Cancel')}
+            </Button>
+          </div>
         </div>
       )}
 
       {progress &&
         (progress.status === 'downloading' ||
+          progress.status === 'uploading' ||
           progress.status === 'extracting') && (
           <div className="shorekeeperPanel__progress">
             <span className="shorekeeperPanel__meta">
               {progress.status === 'extracting'
                 ? t('shorekeeper.panel.extracting', 'Extracting archive…')
-                : `${progress.percent}% • ${formatSize(progress.downloadedBytes, units)} / ${formatSize(progress.totalBytes, units)} (${progress.currentFile})`}
+                : progress.status === 'uploading'
+                  ? t(
+                      'shorekeeper.panel.uploadingToServer',
+                      'Uploading to Shorekeeper… {{percent}}% • {{sent}} / {{total}} ({{file}})',
+                      {
+                        percent: progress.percent,
+                        sent: formatSize(progress.downloadedBytes, units),
+                        total: formatSize(progress.totalBytes, units),
+                        file: progress.currentFile
+                      }
+                    )
+                  : `${progress.percent}% • ${formatSize(progress.downloadedBytes, units)} / ${formatSize(progress.totalBytes, units)} (${progress.currentFile})`}
             </span>
             <div
               className="shorekeeperPanel__progressTrack"

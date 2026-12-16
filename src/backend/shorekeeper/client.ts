@@ -73,7 +73,9 @@ export interface ShorekeeperConnectionOverride {
   deviceName?: string
 }
 
-function resolveConnection(override?: ShorekeeperConnectionOverride) {
+export function resolveShorekeeperConnection(
+  override?: ShorekeeperConnectionOverride
+) {
   const cfg = getShorekeeperConfig()
   const url = normalizeShorekeeperUrl(override?.url ?? cfg.url)
   const token = (override?.token ?? getDecryptedShorekeeperToken()).trim()
@@ -95,7 +97,7 @@ export async function shorekeeperFetch(
   init: RequestInit = {},
   override?: ShorekeeperConnectionOverride
 ): Promise<Response> {
-  const { url, token, deviceName } = resolveConnection(override)
+  const { url, token, deviceName } = resolveShorekeeperConnection(override)
   const headers = new Headers(init.headers)
   headers.set('Authorization', `Bearer ${token}`)
   headers.set('X-Heroic-Device', deviceName)
@@ -106,7 +108,7 @@ export async function shorekeeperFetch(
   })
 }
 
-async function shorekeeperJson<T>(
+export async function shorekeeperJson<T>(
   endpoint: string,
   init: RequestInit = {},
   override?: ShorekeeperConnectionOverride

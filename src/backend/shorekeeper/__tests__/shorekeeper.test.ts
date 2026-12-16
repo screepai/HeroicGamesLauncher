@@ -129,11 +129,20 @@ jest.mock('backend/local_library_archive', () => ({
   extractLocalLibraryArchive: jest.fn()
 }))
 
+jest.mock('backend/storeManagers/sideload/safeFolders', () => ({
+  getUnsafeGameFolderReason: jest.fn(() => undefined)
+}))
+
 import {
   extractLocalLibraryArchive,
   listLocalLibraryArchive
 } from 'backend/local_library_archive'
 import * as client from '../client'
+import {
+  extractShorekeeperArchiveOnServer,
+  pushLocalGameToShorekeeper,
+  uploadArchiveToShorekeeper
+} from '../archives'
 import { testShorekeeperConnection } from '../client'
 import {
   installShorekeeperGameLocally,
@@ -342,6 +351,97 @@ describe('Shorekeeper hybrid client + daemon integration', () => {
     expect(mockGames[0].shorekeeper?.mode).toBe('nas-direct')
     expect(mockGames[0].install.install_path).toBe(
       join(serverLibraryDir, 'White Album 2')
+    )
+
+    // Upload a VN archive to Shorekeeper, then extract on server so any client can play from NAS
+    const vnZipPath = join(tmpRoot, 'Higurashi.zip')
+    const vnZip = new AdmZip()
+    vnZip.addFile('Higurashi/Higurashi.exe', Buffer.from('HIGURASHI-EXE'))
+    vnZip.addFile('Higurashi/data.bin', Buffer.from('CHAPTER-1'))
+    vnZip.writeZip(vnZipPath)
+
+    const uploadedOnly = await uploadArchiveToShorekeeper({
+      archivePath: vnZipPath,
+      extractOnServer: false
+    })
+    expect(uploadedOnly.status).toBe('done')
+    expect(uploadedOnly.uploaded?.isArchive).toBe(true)
+    const archivedGame = mockGames.find((g) => g.title === 'Higurashi')
+    expect(archivedGame?.shorekeeper?.isArchive).toBe(true)
+
+    const extracted = await extractShorekeeperArchiveOnServer({
+      appName: archivedGame!.app_name,
+      deleteArchive: true
+    })
+    expect(extracted.status).toBe('done')
+    expect(extracted.game?.isArchive).toBe(false)
+    expect(extracted.game?.executableRelPath).toBe('Higurashi.exe')
+    expect(extracted.deletedArchive).toBe(true)
+
+    // Catalog sync pruned the old archive entry and exposed the extracted folder in NAS-direct mode!
+    const extractedEntry = mockGames.find(
+      (g) => g.title === 'Higurashi' && !g.shorekeeper?.isArchive
+    )
+    expect(extractedEntry).toBeDefined()
+    expect(extractedEntry?.shorekeeper?.mode).toBe('nas-direct')
+    expect(extractedEntry?.install.executable).toBe(
+      join(serverLibraryDir, 'Higurashi', 'Higurashi.exe')
+    )
+
+    // 2-way sync: push a locally extracted VN from Demiurge -> Shorekeeper (keep local, then incremental re-sync + remove local)
+    const localVnDir = join(tmpRoot, 'local-only-vns', 'Umineko')
+    await mkdir(join(localVnDir, 'data'), { recursive: true })
+    await writeFile(join(localVnDir, 'Umineko.exe'), 'UMINEKO-EXE')
+    await writeFile(join(localVnDir, 'data', 'ep1.bin'), 'EPISODE-1')
+
+    mockGames.push({
+      runner: 'sideload',
+      app_name: 'local-umineko',
+      title: 'Umineko',
+      art_cover: '',
+      art_square: '',
+      is_installed: true,
+      canRunOffline: true,
+      isVisualNovel: true,
+      folder_name: localVnDir,
+      install: {
+        platform: 'Windows',
+        executable: join(localVnDir, 'Umineko.exe'),
+        install_path: localVnDir,
+        is_dlc: false
+      }
+    })
+
+    // First push: keep local copy -> links to Shorekeeper as 'cached'
+    const pushKeep = await pushLocalGameToShorekeeper({
+      appName: 'local-umineko',
+      removeLocalAfterUpload: false
+    })
+    expect(pushKeep.status).toBe('done')
+    expect(pushKeep.uploadedFiles).toBe(2)
+    expect(pushKeep.skippedFiles).toBe(0)
+    expect(pushKeep.removedLocal).toBe(false)
+    expect(pushKeep.mode).toBe('cached')
+    expect(existsSync(join(localVnDir, 'Umineko.exe'))).toBe(true)
+    expect(existsSync(join(serverLibraryDir, 'Umineko', 'Umineko.exe'))).toBe(
+      true
+    )
+
+    // Second push with removeLocalAfterUpload=true -> skips identical files, deletes local copy, switches to nas-direct!
+    const pushRemove = await pushLocalGameToShorekeeper({
+      appName: 'local-umineko',
+      removeLocalAfterUpload: true
+    })
+    expect(pushRemove.status).toBe('done')
+    expect(pushRemove.uploadedFiles).toBe(0)
+    expect(pushRemove.skippedFiles).toBe(2)
+    expect(pushRemove.removedLocal).toBe(true)
+    expect(pushRemove.mode).toBe('nas-direct')
+    expect(existsSync(localVnDir)).toBe(false)
+    const updatedUmineko = mockGames.find((g) => g.app_name === 'local-umineko')
+    expect(updatedUmineko?.shorekeeper?.mode).toBe('nas-direct')
+    expect(updatedUmineko?.install.executable).toBe(
+      join(serverLibraryDir, 'Umineko', 'Umineko.exe')
     )
   })
 })

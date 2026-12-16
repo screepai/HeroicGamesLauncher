@@ -115,6 +115,7 @@ Heroic is built with Web Technologies:
 - Lightweight zero-dependency Node.js companion server ([`server/shorekeeper/`](server/shorekeeper/README.md)) for Linux (Docker or systemd) serving visual novels to Linux and Windows clients
 - Remote visual novels appear directly in the main Heroic Library with source badges (`Cached`, `NAS`, `Shorekeeper`)
 - Supports both on-demand resumable HTTP download & local caching (with archive extraction) and direct zero-copy play over an SMB/NFS mount
+- **2-Way Upload & Extract on NAS**: stream archives (`.zip`, `.7z`, `.rar`, `.tar.gz`, `.tar.xz`) straight to Shorekeeper and extract server-side, OR push an already-extracted local VN folder from Demiurge/Kagari up to Shorekeeper (incremental/resumable) with optional local cleanup to keep cached, switch to direct NAS play, or offload as Remote
 - Bidirectional sync of VNDB matches, metadata overrides, playtime, reading logs, custom categories, and optional screenshots
 - Per-VN save sync with save-folder auto-detection, automatic local safety backup zips before overwriting, and dual-sided conflict resolution (`409 Conflict`)
 

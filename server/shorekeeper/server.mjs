@@ -1,9 +1,21 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { createReadStream, existsSync } from 'node:fs'
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createReadStream, createWriteStream, existsSync } from 'node:fs'
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile
+} from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import { pipeline } from 'node:stream/promises'
 
 const ARCHIVE_EXTENSIONS = ['.zip', '.7z', '.rar', '.tar.gz', '.tar.xz']
 const EXECUTABLE_EXTENSIONS = ['.exe', '.appimage', '.sh']
@@ -22,6 +34,263 @@ const IGNORED_EXECUTABLE_PATTERNS = [
 function isArchiveName(name) {
   const lower = name.toLowerCase()
   return ARCHIVE_EXTENSIONS.some((ext) => lower.endsWith(ext))
+}
+
+function stripArchiveExtension(name) {
+  return name.replace(/\.(?:tar\.gz|tar\.xz|zip|7z|rar)$/i, '')
+}
+
+function sanitizeArchiveFilename(rawName) {
+  const trimmed = String(rawName ?? '').trim()
+  if (
+    !trimmed ||
+    trimmed.startsWith('.') ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('\0') ||
+    trimmed === '.' ||
+    trimmed === '..'
+  ) {
+    return null
+  }
+  if (!isArchiveName(trimmed)) {
+    return null
+  }
+  return trimmed
+}
+
+function sanitizeFolderName(rawName) {
+  const cleaned = String(rawName ?? '')
+    .trim()
+    .replace(/[\\/\0<>:"|?*]+/g, '_')
+    .replace(/^\.+/, '')
+    .trim()
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    return null
+  }
+  return cleaned.slice(0, 140)
+}
+
+function spawnCapture(cmd, args) {
+  return new Promise((resolve) => {
+    let stdout = ''
+    let stderr = ''
+    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8')
+    })
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8')
+    })
+    child.on('error', (error) => {
+      resolve({ code: -1, stdout, stderr: error.message, notFound: error.code === 'ENOENT' })
+    })
+    child.on('close', (code) => {
+      resolve({ code: code ?? 1, stdout, stderr, notFound: false })
+    })
+  })
+}
+
+async function runArchiveExtractor(archivePath, stagingDir, password) {
+  const lower = archivePath.toLowerCase()
+  const candidates = []
+  if (process.env.SHOREKEEPER_7Z_BIN) {
+    candidates.push({
+      cmd: process.env.SHOREKEEPER_7Z_BIN,
+      args: [
+        'x',
+        '-y',
+        '-sccUTF-8',
+        `-p${password ?? ''}`,
+        `-o${stagingDir}`,
+        '--',
+        archivePath
+      ]
+    })
+  }
+  for (const bin of ['7zz', '7z', '7za']) {
+    candidates.push({
+      cmd: bin,
+      args: [
+        'x',
+        '-y',
+        '-sccUTF-8',
+        `-p${password ?? ''}`,
+        `-o${stagingDir}`,
+        '--',
+        archivePath
+      ]
+    })
+  }
+  if (lower.endsWith('.zip')) {
+    candidates.push({
+      cmd: 'unzip',
+      args: [
+        '-o',
+        ...(password ? ['-P', password] : []),
+        archivePath,
+        '-d',
+        stagingDir
+      ]
+    })
+  } else if (lower.endsWith('.tar.gz') || lower.endsWith('.tar.xz')) {
+    candidates.push({
+      cmd: 'tar',
+      args: ['-xf', archivePath, '-C', stagingDir]
+    })
+  }
+
+  for (const candidate of candidates) {
+    const res = await spawnCapture(candidate.cmd, candidate.args)
+    if (res.notFound) {
+      continue
+    }
+    if (res.code === 0) {
+      return
+    }
+    const combined = `${res.stdout}\n${res.stderr}`
+    if (
+      /wrong password|cannot open encrypted|data error in encrypted|incorrect password/i.test(
+        combined
+      )
+    ) {
+      const err = new Error('Archive password is required or incorrect')
+      err.statusCode = 400
+      throw err
+    }
+    const err = new Error(
+      res.stderr.trim() || res.stdout.trim() || 'Archive extraction failed'
+    )
+    err.statusCode = 500
+    throw err
+  }
+
+  const err = new Error(
+    'No supported archive extractor (7zz, 7z, 7za, unzip, tar) found on Shorekeeper'
+  )
+  err.statusCode = 500
+  throw err
+}
+
+async function verifySafeExtractedTree(rootDir, currentDir = rootDir) {
+  const realRoot = await realpath(rootDir)
+  const entries = await readdir(currentDir, { withFileTypes: true })
+  for (const entry of entries) {
+    const fullPath = path.join(currentDir, entry.name)
+    const info = await lstat(fullPath)
+    if (info.isSymbolicLink()) {
+      const err = new Error('Archive contains disallowed symbolic links')
+      err.statusCode = 400
+      throw err
+    }
+    if (info.isDirectory()) {
+      await verifySafeExtractedTree(rootDir, fullPath)
+    } else {
+      const resolved = path.resolve(fullPath)
+      if (!resolved.startsWith(`${realRoot}${path.sep}`)) {
+        const err = new Error('Archive entry escapes destination directory')
+        err.statusCode = 400
+        throw err
+      }
+    }
+  }
+}
+
+async function buildFolderCatalogItem(libraryDir, folderName) {
+  const fullPath = path.join(libraryDir, folderName)
+  const files = await walkDirectory(fullPath)
+  const sizeBytes = files.reduce((sum, f) => sum + f.size, 0)
+  const latestMtime = files.reduce((max, f) => Math.max(max, f.mtimeMs), 0)
+  return {
+    id: makeStableGameId(folderName),
+    title: folderName,
+    relativePath: folderName,
+    isArchive: false,
+    sizeBytes,
+    fileCount: files.length,
+    executableRelPath: pickCandidateExecutable(files),
+    updatedAt: new Date(latestMtime || Date.now()).toISOString()
+  }
+}
+
+async function extractArchiveOnServer({
+  libraryDir,
+  archiveName,
+  destinationName,
+  password,
+  deleteArchive
+}) {
+  const archivePath = safeResolveUnder(libraryDir, archiveName)
+  if (!archivePath || !existsSync(archivePath)) {
+    const err = new Error('Archive file not found')
+    err.statusCode = 404
+    throw err
+  }
+
+  const destName = sanitizeFolderName(
+    destinationName || stripArchiveExtension(archiveName)
+  )
+  if (!destName) {
+    const err = new Error('Invalid destination folder name')
+    err.statusCode = 400
+    throw err
+  }
+
+  const destPath = safeResolveUnder(libraryDir, destName)
+  if (!destPath) {
+    const err = new Error('Invalid destination path')
+    err.statusCode = 400
+    throw err
+  }
+  if (existsSync(destPath)) {
+    const err = new Error(`Destination folder "${destName}" already exists`)
+    err.statusCode = 409
+    throw err
+  }
+
+  const stagingDir = path.join(
+    libraryDir,
+    `.shorekeeper-extract-${randomUUID()}`
+  )
+  await mkdir(stagingDir, { recursive: true })
+
+  try {
+    await runArchiveExtractor(archivePath, stagingDir, password)
+    await verifySafeExtractedTree(stagingDir)
+
+    const topEntries = (await readdir(stagingDir, { withFileTypes: true })).filter(
+      (entry) => !entry.name.startsWith('.') && entry.name !== '__MACOSX'
+    )
+    if (topEntries.length === 0) {
+      const err = new Error('Archive extracted no files')
+      err.statusCode = 400
+      throw err
+    }
+
+    // Unwrap single top-level directory so archives like MyVN.zip -> MyVN/game.exe
+    // don't end up double-nested as MyVN/MyVN/game.exe
+    const sourceToMove =
+      topEntries.length === 1 && topEntries[0].isDirectory()
+        ? path.join(stagingDir, topEntries[0].name)
+        : stagingDir
+
+    await rename(sourceToMove, destPath)
+  } finally {
+    await rm(stagingDir, { recursive: true, force: true })
+  }
+
+  let deletedArchive = false
+  if (deleteArchive) {
+    try {
+      await rm(archivePath, { force: true })
+      deletedArchive = true
+    } catch {
+      // extraction already succeeded
+    }
+  }
+
+  const game = await buildFolderCatalogItem(libraryDir, destName)
+  return { game, deletedArchive }
 }
 
 function makeStableGameId(relativeName) {
@@ -309,6 +578,7 @@ export function createShorekeeperServer(options) {
   const token = options.token
   const hostName = options.hostName || os.hostname()
   const smbShareHint = options.smbShareHint || ''
+  const autoExtract = Boolean(options.autoExtract)
 
   const metadataPath = path.join(dataDir, 'metadata.json')
   const savesDir = path.join(dataDir, 'saves')
@@ -455,6 +725,165 @@ export function createShorekeeperServer(options) {
         return createReadStream(fullFilePath).pipe(res)
       }
 
+      if (pathname === '/api/games/upload-manifest' && method === 'GET') {
+        const folderName = sanitizeFolderName(
+          url.searchParams.get('folder') || ''
+        )
+        if (!folderName) {
+          return sendJson(res, 400, { error: 'Invalid folder name' })
+        }
+        const gameDir = safeResolveUnder(libraryDir, folderName)
+        if (!gameDir) {
+          return sendJson(res, 400, { error: 'Invalid folder path' })
+        }
+        if (!existsSync(gameDir)) {
+          return sendJson(res, 200, { folderName, files: [] })
+        }
+        const files = await walkDirectory(gameDir)
+        return sendJson(res, 200, { folderName, files })
+      }
+
+      if (pathname === '/api/games/upload-file' && method === 'PUT') {
+        const folderName = sanitizeFolderName(
+          url.searchParams.get('folder') || ''
+        )
+        const relParam = url.searchParams.get('path') || ''
+        if (!folderName || !relParam) {
+          return sendJson(res, 400, {
+            error: 'Missing folder or relative file path'
+          })
+        }
+        const gameDir = safeResolveUnder(libraryDir, folderName)
+        if (!gameDir) {
+          return sendJson(res, 400, { error: 'Invalid folder path' })
+        }
+        const targetFile = safeResolveUnder(gameDir, relParam)
+        if (!targetFile || targetFile === gameDir) {
+          return sendJson(res, 400, { error: 'Invalid file path' })
+        }
+        await mkdir(path.dirname(targetFile), { recursive: true })
+        const tmpPartPath = path.join(
+          path.dirname(targetFile),
+          `.shorekeeper-part-${randomUUID()}`
+        )
+        try {
+          await pipeline(req, createWriteStream(tmpPartPath))
+          await rename(tmpPartPath, targetFile)
+        } catch (uploadError) {
+          await rm(tmpPartPath, { force: true })
+          throw uploadError
+        }
+        const info = await stat(targetFile)
+        return sendJson(res, 200, {
+          ok: true,
+          relativePath: relParam,
+          size: info.size
+        })
+      }
+
+      if (pathname === '/api/games/upload-finalize' && method === 'POST') {
+        const rawBody = await readBodyBuffer(req, 1024 * 1024)
+        const body = rawBody.length ? JSON.parse(rawBody.toString('utf8')) : {}
+        const folderName = sanitizeFolderName(body.folderName || '')
+        if (!folderName) {
+          return sendJson(res, 400, { error: 'Invalid folder name' })
+        }
+        const gameDir = safeResolveUnder(libraryDir, folderName)
+        if (!gameDir || !existsSync(gameDir)) {
+          return sendJson(res, 404, { error: 'Uploaded game folder not found' })
+        }
+        const game = await buildFolderCatalogItem(libraryDir, folderName)
+        return sendJson(res, 200, { ok: true, game })
+      }
+
+      const extractMatch = pathname.match(/^\/api\/games\/([^/]+)\/extract$/)
+      if (extractMatch && method === 'POST') {
+        const gameId = decodeURIComponent(extractMatch[1])
+        const catalog = await scanLibrary(libraryDir)
+        const entry = catalog.find((item) => item.id === gameId)
+        if (!entry) {
+          return sendJson(res, 404, { error: 'Game not found' })
+        }
+        if (!entry.isArchive) {
+          return sendJson(res, 400, { error: 'Game is already extracted' })
+        }
+        const rawBody = await readBodyBuffer(req, 1024 * 1024)
+        const body = rawBody.length ? JSON.parse(rawBody.toString('utf8')) : {}
+        const result = await extractArchiveOnServer({
+          libraryDir,
+          archiveName: entry.relativePath,
+          destinationName: body.destinationName,
+          password: typeof body.password === 'string' ? body.password : '',
+          deleteArchive: Boolean(body.deleteArchive)
+        })
+        return sendJson(res, 200, {
+          ok: true,
+          game: result.game,
+          deletedArchive: result.deletedArchive
+        })
+      }
+
+      const archiveUploadMatch = pathname.match(/^\/api\/archives\/([^/]+)$/)
+      if (archiveUploadMatch && method === 'PUT') {
+        const rawFilename = decodeURIComponent(archiveUploadMatch[1])
+        const safeFilename = sanitizeArchiveFilename(rawFilename)
+        if (!safeFilename) {
+          return sendJson(res, 400, {
+            error:
+              'Invalid archive filename (must be .zip, .7z, .rar, .tar.gz, or .tar.xz with no path separators)'
+          })
+        }
+        await mkdir(libraryDir, { recursive: true })
+        const finalArchivePath = safeResolveUnder(libraryDir, safeFilename)
+        if (!finalArchivePath) {
+          return sendJson(res, 400, { error: 'Invalid archive path' })
+        }
+        const tmpPartPath = path.join(
+          libraryDir,
+          `.shorekeeper-upload-${randomUUID()}.part`
+        )
+        try {
+          await pipeline(req, createWriteStream(tmpPartPath))
+          await rename(tmpPartPath, finalArchivePath)
+        } catch (uploadError) {
+          await rm(tmpPartPath, { force: true })
+          throw uploadError
+        }
+
+        const archiveStat = await stat(finalArchivePath)
+        const uploaded = {
+          id: makeStableGameId(safeFilename),
+          title: stripArchiveExtension(safeFilename),
+          relativePath: safeFilename,
+          isArchive: true,
+          sizeBytes: archiveStat.size,
+          fileCount: 1,
+          updatedAt: new Date(archiveStat.mtimeMs).toISOString()
+        }
+
+        const extractParam = url.searchParams.get('extract')
+        const shouldExtract =
+          extractParam === '1' || (extractParam !== '0' && autoExtract)
+        if (shouldExtract) {
+          const password = String(req.headers['x-archive-password'] || '')
+          const deleteArchive = url.searchParams.get('deleteArchive') === '1'
+          const result = await extractArchiveOnServer({
+            libraryDir,
+            archiveName: safeFilename,
+            password,
+            deleteArchive
+          })
+          return sendJson(res, 200, {
+            ok: true,
+            uploaded,
+            extracted: result.game,
+            deletedArchive: result.deletedArchive
+          })
+        }
+
+        return sendJson(res, 200, { ok: true, uploaded })
+      }
+
       if (pathname === '/api/metadata' && method === 'GET') {
         const meta = await readJsonFile(metadataPath, {
           version: 1,
@@ -597,7 +1026,10 @@ export function createShorekeeperServer(options) {
 
       return sendJson(res, 404, { error: 'Not found' })
     } catch (error) {
-      sendJson(res, 500, { error: String(error) })
+      const statusCode =
+        typeof error?.statusCode === 'number' ? error.statusCode : 500
+      const message = error instanceof Error ? error.message : String(error)
+      sendJson(res, statusCode, { error: message })
     }
   })
 

@@ -84,10 +84,16 @@ import type {
   SaveEditedScreenshotArgs
 } from './screenshots'
 import type {
+  ShorekeeperExtractOnServerOptions,
+  ShorekeeperExtractOnServerResult,
   ShorekeeperHealth,
+  ShorekeeperPushGameOptions,
+  ShorekeeperPushGameResult,
   ShorekeeperSaveSyncResult,
   ShorekeeperSyncResult,
-  ShorekeeperTransferProgress
+  ShorekeeperTransferProgress,
+  ShorekeeperUploadArchiveOptions,
+  ShorekeeperUploadArchiveResult
 } from './shorekeeper'
 import type { GameOverride, SelectiveDownload } from './legendary'
 import type {
@@ -791,6 +797,15 @@ interface AsyncIPCFunctions {
     saveFolderOverride?: string
     resolution?: 'auto' | 'upload' | 'download'
   }) => Promise<ShorekeeperSaveSyncResult>
+  'shorekeeper.uploadArchive': (
+    args: ShorekeeperUploadArchiveOptions
+  ) => Promise<ShorekeeperUploadArchiveResult>
+  'shorekeeper.extractOnServer': (
+    args: ShorekeeperExtractOnServerOptions
+  ) => Promise<ShorekeeperExtractOnServerResult>
+  'shorekeeper.pushLocalGame': (
+    args: ShorekeeperPushGameOptions
+  ) => Promise<ShorekeeperPushGameResult>
   'vnCompatibility.get': (args: {
     titles: string[]
     engine?: string

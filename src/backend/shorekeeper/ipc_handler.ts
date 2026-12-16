@@ -1,5 +1,10 @@
 import { addHandler } from 'backend/ipc'
 import {
+  extractShorekeeperArchiveOnServer,
+  pushLocalGameToShorekeeper,
+  uploadArchiveToShorekeeper
+} from './archives'
+import {
   hasStoredShorekeeperToken,
   setStoredShorekeeperToken,
   testShorekeeperConnection
@@ -40,4 +45,16 @@ addHandler('shorekeeper.syncSaves', async (_event, args) =>
     saveFolderOverride: args.saveFolderOverride,
     resolution: args.resolution
   })
+)
+
+addHandler('shorekeeper.uploadArchive', async (_event, args) =>
+  uploadArchiveToShorekeeper(args)
+)
+
+addHandler('shorekeeper.extractOnServer', async (_event, args) =>
+  extractShorekeeperArchiveOnServer(args)
+)
+
+addHandler('shorekeeper.pushLocalGame', async (_event, args) =>
+  pushLocalGameToShorekeeper(args)
 )

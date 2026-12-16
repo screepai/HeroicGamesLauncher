@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -246,6 +248,92 @@ test('metadata merge, save 409 conflict + force, and screenshot upload/download'
       'FAKE-PNG-BYTES'
     )
   } finally {
+    await ctx.close()
+  }
+})
+
+test('archive upload streaming, server-side extraction, unwrap, and archive cleanup', async () => {
+  const ctx = await startTestServer()
+  const headers = {
+    Authorization: `Bearer ${ctx.token}`,
+    'X-Heroic-Device': 'demiurge'
+  }
+  const stageRoot = await mkdtemp(path.join(os.tmpdir(), 'sk-zip-src-'))
+  try {
+    // Reject traversal & unsupported extensions
+    const badName = await fetch(
+      `${ctx.baseUrl}/api/archives/${encodeURIComponent('../evil.zip')}`,
+      { method: 'PUT', headers, body: Buffer.from('nope') }
+    )
+    assert.equal(badName.status, 400)
+
+    const badExt = await fetch(
+      `${ctx.baseUrl}/api/archives/${encodeURIComponent('not-an-archive.txt')}`,
+      { method: 'PUT', headers, body: Buffer.from('nope') }
+    )
+    assert.equal(badExt.status, 400)
+
+    // Create a real zip with a single top-level wrapper folder using 7z
+    const vnSrcDir = path.join(stageRoot, 'Subahibi')
+    await mkdir(vnSrcDir, { recursive: true })
+    await writeFile(path.join(vnSrcDir, 'Subahibi.exe'), 'SUBAHIBI-EXE')
+    await writeFile(path.join(vnSrcDir, 'script.dat'), 'CHAPTER-1')
+    const zipPath = path.join(stageRoot, 'Subahibi.zip')
+    const zipRun = spawnSync('7z', ['a', '-tzip', zipPath, vnSrcDir], {
+      encoding: 'utf8'
+    })
+    assert.equal(zipRun.status, 0, zipRun.stderr)
+
+    const zipBytes = await import('node:fs/promises').then((fs) =>
+      fs.readFile(zipPath)
+    )
+
+    // 1) Upload without extracting -> appears as archive in catalog
+    const uploadOnly = await fetch(
+      `${ctx.baseUrl}/api/archives/${encodeURIComponent('Subahibi.zip')}?extract=0`,
+      { method: 'PUT', headers, body: zipBytes }
+    )
+    assert.equal(uploadOnly.status, 200)
+    const uploadOnlyBody = await uploadOnly.json()
+    assert.equal(uploadOnlyBody.uploaded.isArchive, true)
+    assert.equal(uploadOnlyBody.uploaded.title, 'Subahibi')
+
+    // 2) Extract on server via POST /api/games/:id/extract with deleteArchive=true
+    const extractRes = await fetch(
+      `${ctx.baseUrl}/api/games/${encodeURIComponent(uploadOnlyBody.uploaded.id)}/extract`,
+      {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deleteArchive: true })
+      }
+    )
+    assert.equal(extractRes.status, 200)
+    const extractBody = await extractRes.json()
+    assert.equal(extractBody.game.isArchive, false)
+    assert.equal(extractBody.game.executableRelPath, 'Subahibi.exe')
+    assert.equal(extractBody.deletedArchive, true)
+    assert.equal(existsSync(path.join(ctx.libraryDir, 'Subahibi.zip')), false)
+    assert.equal(
+      existsSync(path.join(ctx.libraryDir, 'Subahibi', 'Subahibi.exe')),
+      true
+    )
+
+    // 3) One-shot upload + extract + deleteArchive
+    const oneShot = await fetch(
+      `${ctx.baseUrl}/api/archives/${encodeURIComponent('SubahibiOneShot.zip')}?extract=1&deleteArchive=1`,
+      { method: 'PUT', headers, body: zipBytes }
+    )
+    assert.equal(oneShot.status, 200)
+    const oneShotBody = await oneShot.json()
+    assert.equal(oneShotBody.extracted.title, 'SubahibiOneShot')
+    assert.equal(oneShotBody.extracted.executableRelPath, 'Subahibi.exe')
+    assert.equal(oneShotBody.deletedArchive, true)
+    assert.equal(
+      existsSync(path.join(ctx.libraryDir, 'SubahibiOneShot', 'Subahibi.exe')),
+      true
+    )
+  } finally {
+    await rm(stageRoot, { recursive: true, force: true })
     await ctx.close()
   }
 })

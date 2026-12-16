@@ -1,0 +1,31 @@
+.shorekeeperUploadModal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.shorekeeperUploadModal__progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3xs);
+}
+
+.shorekeeperUploadModal__meta {
+  font-size: var(--text-sm);
+  color: var(--text-neutral-muted);
+}
+
+.shorekeeperUploadModal__track {
+  width: 100%;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in oklab, var(--on-panel) 14%, transparent);
+  overflow: hidden;
+}
+
+.shorekeeperUploadModal__fill {
+  height: 100%;
+  background: var(--bg-brand);
+  border-radius: var(--radius-pill);
+  transition: width 150ms ease;
+}

@@ -9,6 +9,7 @@ const port = Number(process.env.SHOREKEEPER_PORT ?? 7842)
 const bind = process.env.SHOREKEEPER_BIND || '0.0.0.0'
 const hostName = process.env.SHOREKEEPER_HOSTNAME || os.hostname()
 const smbShareHint = process.env.SHOREKEEPER_SMB_HINT || ''
+const autoExtract = process.env.SHOREKEEPER_AUTO_EXTRACT === '1'
 
 const token = await ensureToken(dataDir, process.env.SHOREKEEPER_TOKEN)
 
@@ -17,7 +18,8 @@ const server = createShorekeeperServer({
   dataDir,
   token,
   hostName,
-  smbShareHint
+  smbShareHint,
+  autoExtract
 })
 
 server.listen(port, bind, () => {

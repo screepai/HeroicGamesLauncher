@@ -1,4 +1,5 @@
 FROM node:22-alpine
+RUN apk add --no-cache 7zip tar unzip
 WORKDIR /app
 COPY server.mjs index.mjs ./
 ENV SHOREKEEPER_LIBRARY_DIR=/library

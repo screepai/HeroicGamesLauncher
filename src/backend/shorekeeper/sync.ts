@@ -164,7 +164,19 @@ export async function syncShorekeeperCatalog(
     }
   }
 
-  sideloadLibraryStore.set('games', games)
+  const remoteIds = new Set(catalog.items.map((item) => item.id))
+  const nextGames = games.filter((g) => {
+    if (
+      !g.is_installed &&
+      g.shorekeeper?.mode === 'remote' &&
+      !remoteIds.has(g.shorekeeper.id)
+    ) {
+      return false
+    }
+    return true
+  })
+
+  sideloadLibraryStore.set('games', nextGames)
   sendFrontendMessage('refreshLibrary', 'sideload')
   return { added, updated }
 }

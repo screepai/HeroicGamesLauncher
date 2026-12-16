@@ -9,5 +9,8 @@ export const shorekeeper = {
   useNasDirect: makeHandlerInvoker('shorekeeper.useNasDirect'),
   detectSaveFolder: makeHandlerInvoker('shorekeeper.detectSaveFolder'),
   syncSaves: makeHandlerInvoker('shorekeeper.syncSaves'),
+  uploadArchive: makeHandlerInvoker('shorekeeper.uploadArchive'),
+  extractOnServer: makeHandlerInvoker('shorekeeper.extractOnServer'),
+  pushLocalGame: makeHandlerInvoker('shorekeeper.pushLocalGame'),
   onTransferProgress: frontendListenerSlot('shorekeeperTransferProgress')
 }

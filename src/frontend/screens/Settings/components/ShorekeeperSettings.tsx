@@ -2,7 +2,8 @@ import './ShorekeeperSettings.css'
 
 import { useContext, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Plug, RefreshCw } from 'lucide-react'
+import { Plug, RefreshCw, Upload } from 'lucide-react'
+import ShorekeeperUploadModal from 'frontend/components/UI/ShorekeeperUploadModal'
 import {
   Alert,
   Button,
@@ -40,6 +41,7 @@ export default function ShorekeeperSettings() {
   const [hasToken, setHasToken] = useState(false)
   const [tokenInput, setTokenInput] = useState('')
   const [busy, setBusy] = useState(false)
+  const [showUploadModal, setShowUploadModal] = useState(false)
   const [feedback, setFeedback] = useState<{
     tone: 'info' | 'warning' | 'error'
     text: string
@@ -328,7 +330,20 @@ export default function ShorekeeperSettings() {
             ? t('setting.shorekeeper.syncing', 'Syncing…')
             : t('setting.shorekeeper.syncNow', 'Sync library & metadata now')}
         </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          icon={<Upload size={15} />}
+          disabled={!enabled || busy || !url || !hasToken}
+          onClick={() => setShowUploadModal(true)}
+        >
+          {t('shorekeeper.upload.title', 'Upload archive to Shorekeeper')}
+        </Button>
       </div>
+
+      {showUploadModal && (
+        <ShorekeeperUploadModal onClose={() => setShowUploadModal(false)} />
+      )}
 
       {feedback && <Alert variant={feedback.tone}>{feedback.text}</Alert>}
     </div>

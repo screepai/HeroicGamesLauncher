@@ -23,8 +23,10 @@ import {
   SlidersHorizontal,
   Tags,
   Trash2,
+  Upload,
   X
 } from 'lucide-react'
+import ShorekeeperUploadModal from 'frontend/components/UI/ShorekeeperUploadModal'
 
 type Props = {
   list: GameInfo[]
@@ -37,6 +39,8 @@ export default memo(function LibraryHeader({
 }: Props) {
   const { t } = useTranslation()
   const enableVndbIntegration = useAppSetting('enableVndbIntegration', true)
+  const shorekeeperEnabled = useAppSetting('shorekeeperEnabled', false)
+  const [showShorekeeperUpload, setShowShorekeeperUpload] = useState(false)
   const {
     selectedGames,
     isSelectingGames,
@@ -65,10 +69,29 @@ export default memo(function LibraryHeader({
           className="libraryToolbar__actions"
           data-tour="library-section-actions"
         >
+          {shorekeeperEnabled && (
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<Upload size={16} />}
+              onClick={() => setShowShorekeeperUpload(true)}
+              title={t(
+                'shorekeeper.upload.buttonHint',
+                'Upload a visual novel archive to Shorekeeper'
+              )}
+            >
+              {t('shorekeeper.upload.button', 'Upload to NAS')}
+            </Button>
+          )}
           <ConsoleModeButton data-tour="library-console-mode" />
           <AddGameButton data-tour="library-add-game" />
         </div>
       </div>
+      {showShorekeeperUpload && (
+        <ShorekeeperUploadModal
+          onClose={() => setShowShorekeeperUpload(false)}
+        />
+      )}
       {isSelectingGames && (
         <div className="libraryHeaderActions">
           <div className="libraryBulkSelection">

@@ -35,6 +35,7 @@ export function isShorekeeperTransferActive(
   return (
     Boolean(state.inFlight[appName]) ||
     progress?.status === 'downloading' ||
+    progress?.status === 'uploading' ||
     progress?.status === 'extracting'
   )
 }
