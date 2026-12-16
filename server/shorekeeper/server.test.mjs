@@ -215,7 +215,10 @@ test('metadata merge, save 409 conflict + force, and screenshot upload/download'
       headers
     })
     assert.equal(downloaded.status, 200)
-    assert.equal(Buffer.from(await downloaded.arrayBuffer()).toString(), 'ZIP-V2')
+    assert.equal(
+      Buffer.from(await downloaded.arrayBuffer()).toString(),
+      'ZIP-V2'
+    )
 
     // Screenshots
     const pngBase64 = Buffer.from('FAKE-PNG-BYTES').toString('base64')
@@ -336,7 +339,10 @@ test('archive upload streaming, server-side extraction, unwrap, and archive clea
     // 4) Multipart archive upload (.7z.001 + .7z.002) -> grouped as 1 catalog entry, extracted, all volumes deleted!
     const multiSrcDir = path.join(stageRoot, 'MultiVN')
     await mkdir(multiSrcDir, { recursive: true })
-    await writeFile(path.join(multiSrcDir, 'MultiVN.exe'), Buffer.alloc(6000, 65))
+    await writeFile(
+      path.join(multiSrcDir, 'MultiVN.exe'),
+      Buffer.alloc(6000, 65)
+    )
     await writeFile(path.join(multiSrcDir, 'voice.dat'), Buffer.alloc(6000, 66))
     const multiOut = path.join(stageRoot, 'MultiVN.7z')
     const multiRun = spawnSync(

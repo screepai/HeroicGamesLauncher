@@ -29,7 +29,9 @@ server.listen(port, bind, () => {
   console.log(`[Shorekeeper] Library dir: ${libraryDir}`)
   console.log(`[Shorekeeper] Data dir:    ${dataDir}`)
   if (!process.env.SHOREKEEPER_TOKEN) {
-    console.log(`[Shorekeeper] Bearer token saved to ${path.join(dataDir, 'token.txt')}`)
+    console.log(
+      `[Shorekeeper] Bearer token saved to ${path.join(dataDir, 'token.txt')}`
+    )
     console.log(`[Shorekeeper] Token: ${token}`)
   }
 })

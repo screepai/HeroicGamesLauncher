@@ -1,5 +1,10 @@
 import { spawn } from 'node:child_process'
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import {
+  createHash,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual
+} from 'node:crypto'
 import { createReadStream, createWriteStream, existsSync } from 'node:fs'
 import {
   lstat,
@@ -36,7 +41,9 @@ const IGNORED_EXECUTABLE_PATTERNS = [
 const archiveParts = Symbol('archiveParts')
 
 function archivePart(name) {
-  const numbered = /^(.+\.(?:7z|zip|rar|tar\.gz|tar\.xz))\.(\d{3,})$/i.exec(name)
+  const numbered = /^(.+\.(?:7z|zip|rar|tar\.gz|tar\.xz))\.(\d{3,})$/i.exec(
+    name
+  )
   if (numbered) {
     return {
       signature: numbered[1].toLowerCase() + '.#',
@@ -44,7 +51,8 @@ function archivePart(name) {
       title: numbered[1].replace(/\.(?:tar\.gz|tar\.xz|zip|7z|rar)$/i, '')
     }
   }
-  const part = /^(.+)([._ -]part)(\d+)(\.(?:7z|zip|rar|tar\.gz|tar\.xz))$/i.exec(name)
+  const part =
+    /^(.+)([._ -]part)(\d+)(\.(?:7z|zip|rar|tar\.gz|tar\.xz))$/i.exec(name)
   if (part) {
     return {
       signature: (part[1] + part[2] + '#' + part[4]).toLowerCase(),
@@ -62,7 +70,10 @@ function isArchiveName(name) {
 }
 
 function stripArchiveExtension(name) {
-  return archivePart(name)?.title ?? name.replace(/\.(?:tar\.gz|tar\.xz|zip|7z|rar)$/i, '')
+  return (
+    archivePart(name)?.title ??
+    name.replace(/\.(?:tar\.gz|tar\.xz|zip|7z|rar)$/i, '')
+  )
 }
 
 function groupVolumes(entries) {
@@ -79,15 +90,24 @@ function groupVolumes(entries) {
 }
 
 function completeVolumes(parts) {
-  return parts?.length && parts.every((part, index) => part.number === index + 1)
+  return (
+    parts?.length && parts.every((part, index) => part.number === index + 1)
+  )
 }
 
 async function archiveFiles(libraryDir, names) {
   const files = []
   for (const relativePath of names) {
     const info = await lstat(path.join(libraryDir, relativePath))
-    if (!info.isFile()) throw Object.assign(new Error('Invalid archive volume'), {statusCode: 400})
-    files.push({ relativePath, size: info.size, mtimeMs: Math.round(info.mtimeMs) })
+    if (!info.isFile())
+      throw Object.assign(new Error('Invalid archive volume'), {
+        statusCode: 400
+      })
+    files.push({
+      relativePath,
+      size: info.size,
+      mtimeMs: Math.round(info.mtimeMs)
+    })
   }
   return files
 }
@@ -100,9 +120,11 @@ function archiveItem(name, files) {
     isArchive: true,
     sizeBytes: files.reduce((sum, file) => sum + file.size, 0),
     fileCount: files.length,
-    updatedAt: new Date(files.reduce((latest, file) => Math.max(latest, file.mtimeMs), 0)).toISOString(),
+    updatedAt: new Date(
+      files.reduce((latest, file) => Math.max(latest, file.mtimeMs), 0)
+    ).toISOString(),
     // Keep the allowlist private to the manifest and file routes.
-    [archiveParts]: files.map(file => file.relativePath)
+    [archiveParts]: files.map((file) => file.relativePath)
   }
 }
 
@@ -149,7 +171,12 @@ function spawnCapture(cmd, args) {
       stderr += chunk.toString('utf8')
     })
     child.on('error', (error) => {
-      resolve({ code: -1, stdout, stderr: error.message, notFound: error.code === 'ENOENT' })
+      resolve({
+        code: -1,
+        stdout,
+        stderr: error.message,
+        notFound: error.code === 'ENOENT'
+      })
     })
     child.on('close', (code) => {
       resolve({ code: code ?? 1, stdout, stderr, notFound: false })
@@ -326,7 +353,9 @@ async function extractArchiveOnServer({
     await runArchiveExtractor(archivePath, stagingDir, password)
     await verifySafeExtractedTree(stagingDir)
 
-    const topEntries = (await readdir(stagingDir, { withFileTypes: true })).filter(
+    const topEntries = (
+      await readdir(stagingDir, { withFileTypes: true })
+    ).filter(
       (entry) => !entry.name.startsWith('.') && entry.name !== '__MACOSX'
     )
     if (topEntries.length === 0) {
@@ -352,7 +381,11 @@ async function extractArchiveOnServer({
     try {
       // Never delete a replacement volume uploaded while extraction ran.
       const current = await archiveFiles(libraryDir, volumes)
-      if (current.some((f, i) => f.size !== files[i].size || f.mtimeMs !== files[i].mtimeMs)) {
+      if (
+        current.some(
+          (f, i) => f.size !== files[i].size || f.mtimeMs !== files[i].mtimeMs
+        )
+      ) {
         throw new Error('Archive changed during extraction')
       }
       for (const name of volumes) await rm(path.join(libraryDir, name))
@@ -381,9 +414,7 @@ function makeStableGameId(relativeName) {
 
 function safeResolveUnder(rootDir, relativePath) {
   const resolvedRoot = path.resolve(rootDir)
-  const normalized = relativePath
-    .replace(/\\/g, '/')
-    .replace(/^\/+/, '')
+  const normalized = relativePath.replace(/\\/g, '/').replace(/^\/+/, '')
   const resolved = path.resolve(resolvedRoot, normalized)
   if (
     resolved !== resolvedRoot &&
@@ -425,10 +456,7 @@ async function walkDirectory(baseDir, currentDir = baseDir, depth = 0) {
     } else if (entry.isFile()) {
       try {
         const info = await stat(fullPath)
-        const rel = path
-          .relative(baseDir, fullPath)
-          .split(path.sep)
-          .join('/')
+        const rel = path.relative(baseDir, fullPath).split(path.sep).join('/')
         files.push({
           relativePath: rel,
           size: info.size,
@@ -454,7 +482,10 @@ function pickCandidateExecutable(files) {
       const ignored = IGNORED_EXECUTABLE_PATTERNS.some((re) => re.test(base))
       return {
         relativePath: f.relativePath,
-        score: (ignored ? -100 : 0) - depth * 10 + (base.toLowerCase().endsWith('.exe') ? 5 : 0)
+        score:
+          (ignored ? -100 : 0) -
+          depth * 10 +
+          (base.toLowerCase().endsWith('.exe') ? 5 : 0)
       }
     })
     .sort((a, b) => b.score - a.score)
@@ -493,7 +524,7 @@ async function scanLibrary(libraryDir) {
       const part = archivePart(entry.name)
       const group = part && groups.get(part.signature)
       if (part && (part.number !== 1 || !completeVolumes(group))) continue
-      const names = group ? group.map(volume => volume.name) : [entry.name]
+      const names = group ? group.map((volume) => volume.name) : [entry.name]
       items.push(archiveItem(entry.name, await archiveFiles(libraryDir, names)))
     }
   }
@@ -521,7 +552,11 @@ function createCatalog(libraryDir) {
       }
       if (cached && cached.stamp === stamp) return cached
       const items = await scanLibrary(libraryDir)
-      const snapshot = { stamp, items, byId: new Map(items.map(item => [item.id, item])) }
+      const snapshot = {
+        stamp,
+        items,
+        byId: new Map(items.map((item) => [item.id, item]))
+      }
       if (pending === request) cached = snapshot
       return snapshot
     })().finally(() => {
@@ -534,7 +569,10 @@ function createCatalog(libraryDir) {
 }
 
 async function receiveFile(req, res, target) {
-  const temp = path.join(path.dirname(target), `.shorekeeper-upload-${randomUUID()}.part`)
+  const temp = path.join(
+    path.dirname(target),
+    `.shorekeeper-upload-${randomUUID()}.part`
+  )
   const output = createWriteStream(temp, { flags: 'wx' })
   try {
     await pipeline(req, output)
@@ -791,7 +829,8 @@ export function createShorekeeperServer(options) {
         if (!gameRoot) {
           return sendJson(res, 400, { error: 'Invalid path' })
         }
-        const requestedPath = relParam || (entry.isArchive ? entry.relativePath : '')
+        const requestedPath =
+          relParam || (entry.isArchive ? entry.relativePath : '')
         if (entry.isArchive && !entry[archiveParts].includes(requestedPath)) {
           return sendJson(res, 404, { error: 'Unknown archive volume' })
         }
@@ -949,14 +988,24 @@ export function createShorekeeperServer(options) {
         const part = archivePart(safeFilename)
         let volumes = [safeFilename]
         if (part?.number === 1) {
-          const group = groupVolumes(await readdir(libraryDir, { withFileTypes: true })).get(part.signature)
+          const group = groupVolumes(
+            await readdir(libraryDir, { withFileTypes: true })
+          ).get(part.signature)
           const expected = url.searchParams.get('parts')
-          if (!completeVolumes(group) || (expected && group.length !== Number(expected))) {
-            return sendJson(res, 400, { error: 'Missing or unexpected archive volumes' })
+          if (
+            !completeVolumes(group) ||
+            (expected && group.length !== Number(expected))
+          ) {
+            return sendJson(res, 400, {
+              error: 'Missing or unexpected archive volumes'
+            })
           }
-          volumes = group.map(volume => volume.name)
+          volumes = group.map((volume) => volume.name)
         }
-        const uploaded = archiveItem(safeFilename, await archiveFiles(libraryDir, volumes))
+        const uploaded = archiveItem(
+          safeFilename,
+          await archiveFiles(libraryDir, volumes)
+        )
 
         const extractParam = url.searchParams.get('extract')
         const shouldExtract =
@@ -1042,11 +1091,7 @@ export function createShorekeeperServer(options) {
           const existingMeta = await readJsonFile(metaFile, null)
           const baseHash = String(req.headers['x-base-hash'] || '')
           const force = url.searchParams.get('force') === '1'
-          if (
-            !force &&
-            existingMeta?.hash &&
-            baseHash !== existingMeta.hash
-          ) {
+          if (!force && existingMeta?.hash && baseHash !== existingMeta.hash) {
             return sendJson(res, 409, {
               error: 'Save conflict',
               remote: existingMeta
@@ -1074,7 +1119,9 @@ export function createShorekeeperServer(options) {
         return sendJson(res, 200, { items: list })
       }
 
-      const shotFileMatch = pathname.match(/^\/api\/screenshots\/([^/]+)\/file$/)
+      const shotFileMatch = pathname.match(
+        /^\/api\/screenshots\/([^/]+)\/file$/
+      )
       if (shotFileMatch && method === 'GET') {
         const shotId = sanitizeSegment(decodeURIComponent(shotFileMatch[1]))
         const filePath = path.join(screenshotsDir, `${shotId}.png`)
