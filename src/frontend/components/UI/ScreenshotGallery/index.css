@@ -1,0 +1,75 @@
+.screenshotGallery {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.screenshotGallery__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.screenshotGallery__hint {
+  font-size: var(--text-sm);
+  color: var(--text-neutral-muted);
+}
+
+.screenshotGallery__actions {
+  display: flex;
+  gap: var(--space-xs);
+  flex-wrap: wrap;
+}
+
+.screenshotGallery__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--space-md);
+}
+
+.screenshotGallery__card {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-raised);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.screenshotGallery__thumb {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: var(--bg-surface);
+  cursor: pointer;
+}
+
+.screenshotGallery__cardBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+  padding: var(--space-sm);
+}
+
+.screenshotGallery__cardTitle {
+  font-size: var(--text-sm);
+  font-weight: var(--semibold);
+  color: var(--text-default);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.screenshotGallery__cardDate {
+  font-size: var(--text-xs);
+  color: var(--text-neutral-muted);
+}
+
+.screenshotGallery__cardButtons {
+  display: flex;
+  gap: var(--space-2xs);
+  margin-top: var(--space-2xs);
+  flex-wrap: wrap;
+}

@@ -23,10 +23,11 @@ import {
 } from 'frontend/components/UI'
 import type { TabItem } from 'frontend/components/UI/Tabs'
 import { createNewWindow } from 'frontend/helpers'
+import ScreenshotGallery from 'frontend/components/UI/ScreenshotGallery'
 import ContextProvider from 'frontend/state/ContextProvider'
 import fallbackImage from 'frontend/assets/heroic_card.jpg'
 
-type HubTab = 'reading' | 'lists' | 'for-you'
+type HubTab = 'reading' | 'lists' | 'for-you' | 'screenshots'
 
 const HEATMAP_DAYS = 182 // 26 weeks
 
@@ -163,7 +164,8 @@ export default function VnHub() {
   const tabs: TabItem<HubTab>[] = [
     { value: 'reading', label: t('vnHub.tab.reading', 'Reading tracker') },
     { value: 'lists', label: t('vnHub.tab.lists', 'My VNDB lists') },
-    { value: 'for-you', label: t('vnHub.tab.forYou', 'For You') }
+    { value: 'for-you', label: t('vnHub.tab.forYou', 'For You') },
+    { value: 'screenshots', label: t('vnHub.tab.screenshots', 'Screenshots') }
   ]
 
   return (
@@ -579,6 +581,9 @@ export default function VnHub() {
                   )}
             </p>
           )}
+        </TabPanel>
+        <TabPanel value={tab} index="screenshots">
+          <ScreenshotGallery />
         </TabPanel>
       </Panel>
     </div>

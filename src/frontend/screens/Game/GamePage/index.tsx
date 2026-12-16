@@ -20,6 +20,7 @@ import useVndbMatch from 'frontend/hooks/useVndbMatch'
 import { getTopVndbTags } from 'frontend/helpers/vndb'
 import VndbInfo from './components/VndbInfo'
 import VnCompatibilityInfo from './components/VnCompatibilityInfo'
+import ScreenshotGallery from 'frontend/components/UI/ScreenshotGallery'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import ContextProvider from 'frontend/state/ContextProvider'
@@ -99,6 +100,7 @@ type GameTab =
   | 'extra'
   | 'vndb'
   | 'linuxCompatibility'
+  | 'screenshots'
   | 'requirements'
 
 export default React.memo(function GamePage(): JSX.Element | null {
@@ -683,6 +685,13 @@ export default React.memo(function GamePage(): JSX.Element | null {
       })
     }
 
+    if (gameInfo.is_installed) {
+      tabs.push({
+        value: 'screenshots',
+        label: t('game.screenshots', 'Screenshots')
+      })
+    }
+
     if (hasRequirements) {
       tabs.push({
         value: 'requirements',
@@ -913,6 +922,20 @@ export default React.memo(function GamePage(): JSX.Element | null {
                       <VnCompatibilityInfo
                         gameInfo={gameInfo}
                         vndbMatch={vndbMatch}
+                      />
+                    </TabPanel>
+                  )}
+
+                  {gameInfo.is_installed && (
+                    <TabPanel
+                      value={activeTab}
+                      index="screenshots"
+                      className="screenshotsTab"
+                    >
+                      <ScreenshotGallery
+                        appName={appName}
+                        runner={runner}
+                        title={title}
                       />
                     </TabPanel>
                   )}

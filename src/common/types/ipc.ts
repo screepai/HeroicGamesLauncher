@@ -79,6 +79,10 @@ import type {
   VndbRecommendationsResult,
   VndbUserListsResult
 } from './readingLog'
+import type {
+  CapturedScreenshot,
+  SaveEditedScreenshotArgs
+} from './screenshots'
 import type { GameOverride, SelectiveDownload } from './legendary'
 import type {
   VndbGameMatch,
@@ -739,6 +743,19 @@ interface AsyncIPCFunctions {
     vndbId?: string
   }) => Promise<ReadingSession | null>
   'readingLog.deleteSession': (sessionId: string) => Promise<boolean>
+  'screenshots.list': (appName?: string) => Promise<CapturedScreenshot[]>
+  'screenshots.readDataUrl': (id: string) => Promise<string | null>
+  'screenshots.capture': (args: {
+    appName: string
+    runner: Runner
+    title: string
+  }) => Promise<CapturedScreenshot | null>
+  'screenshots.saveEdited': (
+    args: SaveEditedScreenshotArgs
+  ) => Promise<CapturedScreenshot>
+  'screenshots.copyToClipboard': (dataUrl: string) => Promise<boolean>
+  'screenshots.delete': (id: string) => Promise<boolean>
+  'screenshots.openFolder': (appName?: string) => Promise<void>
   'vnCompatibility.get': (args: {
     titles: string[]
     engine?: string
@@ -871,6 +888,7 @@ interface FrontendMessages {
     presetId: string
     progress: number
   }) => void
+  screenshotCaptured: (screenshot: CapturedScreenshot) => void
 
   // Used inside tests, so we can be a bit lenient with the type checking here
   message: (...params: unknown[]) => void

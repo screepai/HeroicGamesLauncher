@@ -72,6 +72,10 @@ import { addRecentGame } from './recent_games/recent_games'
 import { tsStore } from './constants/key_value_stores'
 import { recordReadingSession } from './reading_log'
 import {
+  registerScreenshotHotkey,
+  unregisterScreenshotHotkey
+} from './screenshots'
+import {
   defaultUmuPath,
   sharedWinePrefix,
   flatpakHome,
@@ -159,6 +163,7 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
   }
 
   logInfo(`Launching ${title} (${appName})`, LogPrefix.Backend)
+  registerScreenshotHotkey(gameInfo)
 
   if (autoSyncSaves && isOnline()) {
     await refreshSavePaths()
@@ -279,6 +284,7 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
       return false
     })
     .finally(async () => {
+      unregisterScreenshotHotkey()
       await runAfterLaunchScript(gameInfo, gameSettings, logWriter)
       await logWriter.close()
     })

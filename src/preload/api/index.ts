@@ -8,6 +8,7 @@ import * as DownloadManager from './downloadmanager'
 import * as Zoom from './zoom'
 import * as Vndb from './vndb'
 import * as ReadingLog from './readingLog'
+import * as Screenshots from './screenshots'
 import * as VnCompatibility from './vnCompatibility'
 import * as ImportExport from './importExport'
 import * as Steam from './steam'
@@ -23,6 +24,7 @@ export default {
   ...Zoom,
   ...Vndb,
   ...ReadingLog,
+  ...Screenshots,
   ...VnCompatibility,
   ...ImportExport,
   ...Steam
