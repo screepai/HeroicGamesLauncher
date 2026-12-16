@@ -13,11 +13,13 @@ import useAppSetting from 'frontend/hooks/useAppSetting'
 import VndbSyncButton from './VndbSyncButton'
 import BulkGameOptionsDialog from './BulkGameOptionsDialog'
 import BulkGameMigrationDialog from './BulkGameMigrationDialog'
+import BulkShorekeeperSyncDialog from './BulkShorekeeperSyncDialog'
 import BulkUninstallDialog, {
   type BulkUninstallAction
 } from './BulkUninstallDialog'
 import {
   CheckCheck,
+  CloudUpload,
   FolderOpen,
   CircleMinus,
   SlidersHorizontal,
@@ -51,6 +53,7 @@ export default memo(function LibraryHeader({
   } = useContext(LibraryContext)
   const [showBulkOptions, setShowBulkOptions] = useState(false)
   const [showBulkMigration, setShowBulkMigration] = useState(false)
+  const [showBulkShorekeeperSync, setShowBulkShorekeeperSync] = useState(false)
   const [bulkUninstallAction, setBulkUninstallAction] =
     useState<BulkUninstallAction | null>(null)
   const allVisibleGamesSelected =
@@ -144,6 +147,16 @@ export default memo(function LibraryHeader({
             >
               {t('library.migration.button', 'Migrate')}
             </Button>
+            {shorekeeperEnabled && (
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<CloudUpload size={16} />}
+                onClick={() => setShowBulkShorekeeperSync(true)}
+              >
+                {t('shorekeeper.bulk.button', 'Sync to Shorekeeper')}
+              </Button>
+            )}
             <Button
               size="sm"
               variant="secondary"
@@ -188,6 +201,12 @@ export default memo(function LibraryHeader({
               <BulkGameMigrationDialog
                 games={selectedGames}
                 onClose={() => setShowBulkMigration(false)}
+              />
+            )}
+            {showBulkShorekeeperSync && (
+              <BulkShorekeeperSyncDialog
+                games={selectedGames}
+                onClose={() => setShowBulkShorekeeperSync(false)}
               />
             )}
             {bulkUninstallAction && (

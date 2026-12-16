@@ -1,5 +1,7 @@
 import { cancelTransfer } from './transfers'
+import { mkdir } from 'node:fs/promises'
 import { addHandler } from 'backend/ipc'
+import { openUrlOrFile } from 'backend/utils'
 import {
   extractShorekeeperArchiveOnServer,
   pushLocalGameToShorekeeper,
@@ -14,7 +16,11 @@ import {
   installShorekeeperGameLocally,
   switchShorekeeperGameToNasDirect
 } from './install'
-import { detectVnSaveFolder, syncShorekeeperSaves } from './saves'
+import {
+  detectVnSaveFolder,
+  getSafetyBackupDir,
+  syncShorekeeperSaves
+} from './saves'
 import { runFullShorekeeperSync } from './sync'
 
 addHandler('shorekeeper.hasToken', () => hasStoredShorekeeperToken())
@@ -61,3 +67,10 @@ addHandler('shorekeeper.pushLocalGame', async (_event, args) =>
 )
 
 addHandler('shorekeeper.cancelTransfer', (_event, key) => cancelTransfer(key))
+
+addHandler('shorekeeper.openSaveBackupsFolder', async (_event, appName) => {
+  const dir = getSafetyBackupDir(appName)
+  await mkdir(dir, { recursive: true })
+  void openUrlOrFile(dir)
+  return dir
+})

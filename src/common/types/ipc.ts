@@ -807,6 +807,7 @@ interface AsyncIPCFunctions {
   'shorekeeper.pushLocalGame': (
     args: ShorekeeperPushGameOptions
   ) => Promise<ShorekeeperPushGameResult>
+  'shorekeeper.openSaveBackupsFolder': (appName?: string) => Promise<string>
   'vnCompatibility.get': (args: {
     titles: string[]
     engine?: string

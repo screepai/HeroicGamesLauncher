@@ -14,6 +14,7 @@ import { libraryStore as sideloadLibraryStore } from 'backend/storeManagers/side
 import {
   downloadShorekeeperSaveZip,
   fetchShorekeeperSaveMeta,
+  getShorekeeperConfig,
   ShorekeeperHttpError,
   uploadShorekeeperSaveZip,
   type ShorekeeperConnectionOverride
@@ -35,9 +36,16 @@ function getSaveStateFile(): string {
   return join(appFolder, 'shorekeeper_save_state.json')
 }
 
-function getSafetyBackupDir(appName: string): string {
+export function getSafetyBackupRootDir(): string {
+  const configured = getShorekeeperConfig().saveBackupDir
+  return configured || join(appFolder, 'shorekeeper_save_backups')
+}
+
+export function getSafetyBackupDir(appName?: string): string {
+  const root = getSafetyBackupRootDir()
+  if (!appName) return root
   const safe = appName.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 80) || 'game'
-  return join(appFolder, 'shorekeeper_save_backups', safe)
+  return join(root, safe)
 }
 
 interface SaveSyncStateEntry {

@@ -57,7 +57,11 @@ export const FORK_STAGE_IDS: readonly HeroicBackupStageId[] = [
 ]
 
 /** Settings stored encrypted with this machine's safeStorage. */
-const SECRET_SETTING_KEYS = ['vndbApiToken', 'steamGridDbApiKey'] as const
+const SECRET_SETTING_KEYS = [
+  'vndbApiToken',
+  'steamGridDbApiKey',
+  'shorekeeperToken'
+] as const
 
 /** Global settings that hold a filesystem path. */
 const GLOBAL_PATH_SETTINGS = [
@@ -76,7 +80,10 @@ const GLOBAL_PATH_SETTINGS = [
   'localeEmulatorPath',
   'localLibrarySyncPath',
   'migrationArchivePath',
-  'sharedWinePrefix'
+  'sharedWinePrefix',
+  'shorekeeperLocalCacheDir',
+  'shorekeeperSaveBackupDir',
+  'shorekeeperSmbMountPath'
 ] as const
 
 type Obj = Record<string, unknown>
@@ -90,6 +97,7 @@ interface SecretsFile {
   format: 'plain' | 'device'
   vndbApiToken?: string
   steamGridDbApiKey?: string
+  shorekeeperToken?: string
 }
 
 function isRecord(value: unknown): value is Obj {
@@ -164,18 +172,23 @@ async function readSecrets(forSnapshot: boolean): Promise<SecretsFile> {
     return {
       format: 'device',
       vndbApiToken: raw('vndbApiToken'),
-      steamGridDbApiKey: raw('steamGridDbApiKey')
+      steamGridDbApiKey: raw('steamGridDbApiKey'),
+      shorekeeperToken: raw('shorekeeperToken')
     }
   }
 
   const { getSteamGridDbApiKey } =
     await import('backend/storeManagers/sideload/metadataBackup')
   const { getDecryptedApiToken } = await import('backend/vndb/client')
+  const { getDecryptedShorekeeperToken } =
+    await import('backend/shorekeeper/client')
   const secrets: SecretsFile = { format: 'plain' }
   const vndbApiToken = getDecryptedApiToken()
   const steamGridDbApiKey = getSteamGridDbApiKey()
+  const shorekeeperToken = getDecryptedShorekeeperToken()
   if (vndbApiToken) secrets.vndbApiToken = vndbApiToken
   if (steamGridDbApiKey) secrets.steamGridDbApiKey = steamGridDbApiKey
+  if (shorekeeperToken) secrets.shorekeeperToken = shorekeeperToken
   return secrets
 }
 
@@ -565,6 +578,8 @@ async function applySecrets(zip: AdmZip): Promise<HeroicApplyStageResult> {
   const { setSteamGridDbApiKey } =
     await import('backend/storeManagers/sideload/metadataBackup')
   const { setStoredApiToken } = await import('backend/vndb/client')
+  const { setStoredShorekeeperToken } =
+    await import('backend/shorekeeper/client')
 
   let applied = 0
   const vndb = read('vndbApiToken')
@@ -576,6 +591,13 @@ async function applySecrets(zip: AdmZip): Promise<HeroicApplyStageResult> {
   const steamGridDb = read('steamGridDbApiKey')
   if (steamGridDb !== undefined && (device || steamGridDb.trim())) {
     setSteamGridDbApiKey(device ? decryptApiKey(steamGridDb) : steamGridDb)
+    applied++
+  }
+  const shorekeeper = read('shorekeeperToken')
+  if (shorekeeper !== undefined && (device || shorekeeper.trim())) {
+    setStoredShorekeeperToken(
+      device ? decryptSecret(shorekeeper, 'shorekeeper') : shorekeeper
+    )
     applied++
   }
   return { stage: 'secrets', ok: true, message: `${applied} secret(s)` }

@@ -111,6 +111,7 @@ export async function installShorekeeperGameLocally(
   let downloadedBytes = 0
   let totalBytes = 0
   const progress = { appName, gameId: sk.id, title: game.title }
+  let stagingDir: string | undefined
   try {
     emitProgress({
       ...progress,
@@ -133,6 +134,7 @@ export async function installShorekeeperGameLocally(
       sk.isArchive || !existsSync(destination)
         ? join(cacheRoot, `.shorekeeper-dl-${sk.id}`)
         : destination
+    if (targetDir !== destination) stagingDir = targetDir
     await mkdir(targetDir, { recursive: true })
     let lastPercent = -1
     const advance = (currentFile: string, bytes: number) => {
@@ -179,6 +181,7 @@ export async function installShorekeeperGameLocally(
     transfer.seal()
     let finalFolder = destination
     if (!manifest.isArchive && targetDir !== destination) {
+      await mkdir(dirname(destination), { recursive: true })
       await rename(targetDir, destination)
     }
     if (manifest.isArchive && manifest.files[0]) {
@@ -258,6 +261,8 @@ export async function installShorekeeperGameLocally(
     return { status: 'done', installPath: finalFolder }
   } catch (error) {
     if (transfer.cancelled) {
+      // Drop this run's hidden download folder; the library entry is untouched.
+      if (stagingDir) await rm(stagingDir, { recursive: true, force: true })
       emitProgress({
         ...progress,
         downloadedBytes,

@@ -15,5 +15,6 @@ export const shorekeeper = {
   uploadArchive: makeHandlerInvoker('shorekeeper.uploadArchive'),
   extractOnServer: makeHandlerInvoker('shorekeeper.extractOnServer'),
   pushLocalGame: makeHandlerInvoker('shorekeeper.pushLocalGame'),
+  openSaveBackupsFolder: makeHandlerInvoker('shorekeeper.openSaveBackupsFolder'),
   onTransferProgress: frontendListenerSlot('shorekeeperTransferProgress')
 }

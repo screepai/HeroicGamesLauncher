@@ -220,6 +220,7 @@ export interface AppSettings extends GameSettings {
   shorekeeperToken: string
   shorekeeperSmbMountPath: string
   shorekeeperLocalCacheDir: string
+  shorekeeperSaveBackupDir: string
   shorekeeperAutoSyncSaves: boolean
   shorekeeperSyncScreenshots: boolean
   shorekeeperDeviceName: string

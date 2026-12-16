@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Checkbox, FormControlLabel } from '@mui/material'
 import type { TFunction } from 'i18next'
@@ -10,6 +10,12 @@ import type {
 } from 'common/types'
 import { getArchivePart } from 'common/local_library_archive'
 import useAppSetting from 'frontend/hooks/useAppSetting'
+import ContextProvider from 'frontend/state/ContextProvider'
+import {
+  runShorekeeperAction,
+  useShorekeeperTransfers
+} from 'frontend/state/ShorekeeperTransfers'
+import { describeShorekeeperError } from 'frontend/helpers/shorekeeperErrors'
 import { Modal } from 'frontend/components/UI/Modal'
 import {
   buildArchiveTree,
@@ -71,10 +77,15 @@ export default function ArchiveExtractionDialog({
   source = 'watcher'
 }: Props) {
   const { t } = useTranslation()
+  const { refreshLibrary } = useContext(ContextProvider)
   const cancelRequested = useRef(false)
   const askToDeleteArchiveAfterExtraction = useAppSetting(
     'askToDeleteArchiveAfterExtraction',
     true
+  )
+  const shorekeeperEnabled = useAppSetting('shorekeeperEnabled', false)
+  const shorekeeperUploadProgress = useShorekeeperTransfers(
+    (state) => state.progress['__shorekeeper_upload__']
   )
   const [activeArchive, setActiveArchive] = useState(archive)
   const [stage, setStage] = useState<ArchiveExtractionStage>('prompt')
@@ -445,14 +456,64 @@ export default function ArchiveExtractionDialog({
 
   const cancelExtraction = () => {
     cancelRequested.current = true
+    if (stage === 'shorekeeper-uploading') {
+      void window.api.shorekeeper.cancelTransfer('__shorekeeper_upload__')
+      return
+    }
     void window.api.cancelLocalLibraryArchiveExtraction(
       archiveInfo?.archivePath ?? activeArchive.folderPath
     )
   }
 
+  const uploadArchiveToShorekeeper = async () => {
+    setStage('shorekeeper-uploading')
+    setError('')
+    try {
+      const targetArchivePath =
+        archiveInfo?.archivePath ?? activeArchive.folderPath
+      const res = await runShorekeeperAction('__shorekeeper_upload__', () =>
+        window.api.shorekeeper.uploadArchive({
+          archivePath: targetArchivePath,
+          extractOnServer: true,
+          deleteArchive: true,
+          password: password || undefined
+        })
+      )
+      if (res.status === 'cancelled') {
+        setStage('prompt')
+        return
+      }
+      if (res.status === 'error') {
+        if (isPasswordError(new Error(res.error ?? ''))) {
+          setPasswordRequired(true)
+        }
+        setError(describeShorekeeperError(res.error, t))
+        setStage('prompt')
+        return
+      }
+      await refreshLibrary({ library: 'sideload', runInBackground: true })
+      if (
+        askToDeleteArchiveAfterExtraction &&
+        !activeArchive.cleanupAfterExtractionPath
+      ) {
+        setStage('delete-prompt')
+      } else {
+        onClose()
+      }
+    } catch (uploadError) {
+      if (isPasswordError(uploadError)) {
+        setPasswordRequired(true)
+      }
+      setError(describeShorekeeperError(uploadError, t))
+      setStage('prompt')
+    }
+  }
+
   const finishExtraction = () => {
     if (extractedFolder) {
       onExtracted(extractedFolder)
+    } else {
+      onClose()
     }
   }
 
@@ -495,7 +556,24 @@ export default function ArchiveExtractionDialog({
   }
 
   const isBusy =
-    stage === 'loading' || stage === 'extracting' || stage === 'deleting'
+    stage === 'loading' ||
+    stage === 'extracting' ||
+    stage === 'shorekeeper-uploading' ||
+    stage === 'deleting'
+  const canUploadToShorekeeper = shorekeeperEnabled && !isNestedArchive
+  const effectiveProgress: LocalLibraryArchiveExtractionProgress =
+    stage === 'shorekeeper-uploading'
+      ? {
+          percent: shorekeeperUploadProgress?.percent ?? 0,
+          file:
+            shorekeeperUploadProgress?.status === 'extracting'
+              ? t(
+                  'shorekeeper.upload.extractingOnServer',
+                  'Extracting archive on Shorekeeper…'
+                )
+              : shorekeeperUploadProgress?.currentFile || archiveFileName
+        }
+      : extractionProgress
   const folderNameValid = isValidFolderName(folderName)
   const destinationDirectoryValid =
     !isNestedArchive || destinationDirectory.trim().length > 0
@@ -585,7 +663,7 @@ export default function ArchiveExtractionDialog({
           displayArchiveName,
           error,
           extractedFolder,
-          extractionProgress,
+          extractionProgress: effectiveProgress,
           isNestedArchive,
           nestedArchives,
           password,
@@ -632,6 +710,7 @@ export default function ArchiveExtractionDialog({
         stage={stage}
         archiveInfo={archiveInfo}
         canExtractSelection={canExtractSelection}
+        canUploadToShorekeeper={canUploadToShorekeeper}
         error={error}
         isBusy={isBusy}
         passwordMissing={passwordMissing}
@@ -643,6 +722,7 @@ export default function ArchiveExtractionDialog({
           onExtractSelection: () => void extractArchive(),
           onFinish: finishExtraction,
           onPrepareArchive: () => void prepareArchive(),
+          onUploadToShorekeeper: () => void uploadArchiveToShorekeeper(),
           onUseAvailableParts: () =>
             archiveInfo && void loadArchive(archiveInfo.archivePath),
           onUseFolderAsIs: useExtractedFolderAsIs,

@@ -350,7 +350,8 @@ describe('fork backup stages', () => {
       expect(readZipJson(out, FORK_BACKUP_PATHS.secrets)).toEqual({
         format: 'device',
         vndbApiToken: 'enc:local-vndb',
-        steamGridDbApiKey: 'enc:local-sgdb'
+        steamGridDbApiKey: 'enc:local-sgdb',
+        shorekeeperToken: ''
       })
     })
   })
@@ -693,7 +694,8 @@ describe('fork backup stages', () => {
       ).toEqual({
         format: 'device',
         vndbApiToken: 'enc:other-vndb',
-        steamGridDbApiKey: ''
+        steamGridDbApiKey: '',
+        shorekeeperToken: ''
       })
 
       mockSetStoredApiToken.mockClear()

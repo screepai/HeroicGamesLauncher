@@ -6,7 +6,8 @@ import {
   CloudUpload,
   HardDrive,
   RefreshCw,
-  Server
+  Server,
+  X
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import type { GameInfo } from 'common/types'
@@ -49,6 +50,7 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
     useState(true)
   const [showPushBox, setShowPushBox] = useState(false)
   const [removeLocalAfterPush, setRemoveLocalAfterPush] = useState(false)
+  const [cancelPending, setCancelPending] = useState(false)
 
   const appName = gameInfo.app_name
   const progress = useShorekeeperTransfers((state) => state.progress[appName])
@@ -77,6 +79,23 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
   const refreshSideloadLibrary = () =>
     refreshLibrary({ library: 'sideload', runInBackground: true })
 
+  const cancelLabel = t('shorekeeper.transfer.cancel', 'Cancel transfer')
+  const cancelledMessage = t(
+    'shorekeeper.transfer.cancelled',
+    'Transfer cancelled. Nothing was changed on this PC.'
+  )
+
+  const handleCancelTransfer = async () => {
+    setCancelPending(true)
+    try {
+      await window.api.shorekeeper.cancelTransfer(appName)
+    } catch (error) {
+      showFailure(error)
+    } finally {
+      setCancelPending(false)
+    }
+  }
+
   const handleInstallLocal = async () => {
     showStatus('')
     try {
@@ -92,6 +111,8 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
           )
         )
         await refreshSideloadLibrary()
+      } else if (res.status === 'cancelled') {
+        showStatus(cancelledMessage)
       } else {
         showStatus(describeShorekeeperError(res.error, t), true)
       }
@@ -191,6 +212,8 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
                 }
               )
         )
+      } else if (res.status === 'cancelled') {
+        showStatus(cancelledMessage)
       } else {
         showStatus(describeShorekeeperError(res.error, t), true)
       }
@@ -320,7 +343,11 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
                   variant="secondary"
                   icon={<ArchiveRestore size={15} />}
                   disabled={busy}
-                  onClick={() => setShowServerExtract((prev) => !prev)}
+                  aria-expanded={showServerExtract}
+                  onClick={() => {
+                    setShowServerExtract((prev) => !prev)
+                    setShowPushBox(false)
+                  }}
                 >
                   {t(
                     'shorekeeper.panel.extractOnServer',
@@ -348,7 +375,11 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
                 variant={sk ? 'secondary' : 'primary'}
                 icon={<CloudUpload size={15} />}
                 disabled={busy}
-                onClick={() => setShowPushBox((prev) => !prev)}
+                aria-expanded={showPushBox}
+                onClick={() => {
+                  setShowPushBox((prev) => !prev)
+                  setShowServerExtract(false)
+                }}
               >
                 {sk
                   ? t(
@@ -383,18 +414,32 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
                 'Frees local disk space once verified on Shorekeeper. Switches to direct NAS play if your SMB/NFS mount is configured, otherwise keeps the game as Remote.'
               )}
             />
+            {removeLocalAfterPush && (
+              <Alert variant="warning">
+                {t(
+                  'shorekeeper.panel.removeLocalWarning',
+                  'Local files for {{title}} will be deleted from this PC after Shorekeeper confirms the upload.',
+                  { title: gameInfo.title }
+                )}
+              </Alert>
+            )}
             <div className="shorekeeperPanel__actions">
               <Button
                 size="sm"
-                variant="primary"
+                variant={removeLocalAfterPush ? 'danger' : 'primary'}
                 icon={<CloudUpload size={15} />}
                 disabled={busy}
                 onClick={() => void handlePushLocalToServer()}
               >
-                {t(
-                  'shorekeeper.panel.confirmPushToServer',
-                  'Start upload to Shorekeeper'
-                )}
+                {removeLocalAfterPush
+                  ? t(
+                      'shorekeeper.panel.confirmPushAndRemove',
+                      'Upload, then delete local copy'
+                    )
+                  : t(
+                      'shorekeeper.panel.confirmPushToServer',
+                      'Start upload to Shorekeeper'
+                    )}
               </Button>
               <Button
                 size="sm"
@@ -465,22 +510,35 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
           progress.status === 'uploading' ||
           progress.status === 'extracting') && (
           <div className="shorekeeperPanel__progress">
-            <span className="shorekeeperPanel__meta">
-              {progress.status === 'extracting'
-                ? t('shorekeeper.panel.extracting', 'Extracting archive…')
-                : progress.status === 'uploading'
-                  ? t(
-                      'shorekeeper.panel.uploadingToServer',
-                      'Uploading to Shorekeeper… {{percent}}% • {{sent}} / {{total}} ({{file}})',
-                      {
-                        percent: progress.percent,
-                        sent: formatSize(progress.downloadedBytes, units),
-                        total: formatSize(progress.totalBytes, units),
-                        file: progress.currentFile
-                      }
-                    )
-                  : `${progress.percent}% • ${formatSize(progress.downloadedBytes, units)} / ${formatSize(progress.totalBytes, units)} (${progress.currentFile})`}
-            </span>
+            <div className="shorekeeperPanel__metaRow">
+              <span className="shorekeeperPanel__meta">
+                {progress.status === 'extracting'
+                  ? t('shorekeeper.panel.extracting', 'Extracting archive…')
+                  : progress.status === 'uploading'
+                    ? t(
+                        'shorekeeper.panel.uploadingToServer',
+                        'Uploading to Shorekeeper… {{percent}}% • {{sent}} / {{total}} ({{file}})',
+                        {
+                          percent: progress.percent,
+                          sent: formatSize(progress.downloadedBytes, units),
+                          total: formatSize(progress.totalBytes, units),
+                          file: progress.currentFile
+                        }
+                      )
+                    : `${progress.percent}% • ${formatSize(progress.downloadedBytes, units)} / ${formatSize(progress.totalBytes, units)} (${progress.currentFile})`}
+              </span>
+              {progress.status !== 'extracting' && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={<X size={15} />}
+                  disabled={cancelPending}
+                  onClick={() => void handleCancelTransfer()}
+                >
+                  {cancelLabel}
+                </Button>
+              )}
+            </div>
             <div
               className="shorekeeperPanel__progressTrack"
               role="progressbar"

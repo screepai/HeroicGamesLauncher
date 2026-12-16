@@ -24,6 +24,7 @@ export function getShorekeeperConfig() {
     url: normalizeShorekeeperUrl(settings.shorekeeperUrl ?? ''),
     smbMountPath: (settings.shorekeeperSmbMountPath ?? '').trim(),
     localCacheDir: (settings.shorekeeperLocalCacheDir ?? '').trim(),
+    saveBackupDir: (settings.shorekeeperSaveBackupDir ?? '').trim(),
     autoSyncSaves: Boolean(settings.shorekeeperAutoSyncSaves),
     syncScreenshots: Boolean(settings.shorekeeperSyncScreenshots),
     deviceName: (settings.shorekeeperDeviceName ?? '').trim() || os.hostname()

@@ -1,6 +1,6 @@
-import { useContext, useState } from 'react'
+import { DragEvent, useContext, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Upload } from 'lucide-react'
+import { Upload, X } from 'lucide-react'
 import { formatSize } from 'common/format'
 import {
   Alert,
@@ -26,6 +26,9 @@ import { describeShorekeeperError } from 'frontend/helpers/shorekeeperErrors'
 import './index.css'
 
 const UPLOAD_KEY = '__shorekeeper_upload__'
+const ARCHIVE_NAME = /\.(zip|7z|rar|tar\.gz|tar\.xz)$/i
+const hasFiles = (event: DragEvent) =>
+  Array.from(event.dataTransfer?.types ?? []).includes('Files')
 
 interface Props {
   onClose: () => void
@@ -41,9 +44,13 @@ export default function ShorekeeperUploadModal({ onClose }: Props) {
   const [deleteArchive, setDeleteArchive] = useState(true)
   const [password, setPassword] = useState('')
   const [feedback, setFeedback] = useState<{
-    tone: 'success' | 'error'
+    tone: 'success' | 'error' | 'info'
     text: string
   } | null>(null)
+
+  const [dragging, setDragging] = useState(false)
+  const [cancelPending, setCancelPending] = useState(false)
+  const dragDepth = useRef(0)
 
   const progress = useShorekeeperTransfers(
     (state) => state.progress[UPLOAD_KEY]
@@ -51,6 +58,58 @@ export default function ShorekeeperUploadModal({ onClose }: Props) {
   const busy = useShorekeeperTransfers((state) =>
     isShorekeeperTransferActive(state, UPLOAD_KEY)
   )
+
+  const handleCancel = async () => {
+    setCancelPending(true)
+    try {
+      await window.api.shorekeeper.cancelTransfer(UPLOAD_KEY)
+    } catch (error) {
+      setFeedback({ tone: 'error', text: describeShorekeeperError(error, t) })
+    } finally {
+      setCancelPending(false)
+    }
+  }
+
+  const handleDragEnter = (event: DragEvent) => {
+    if (busy || !hasFiles(event)) return
+    event.preventDefault()
+    dragDepth.current += 1
+    setDragging(true)
+  }
+
+  const handleDragOver = (event: DragEvent) => {
+    if (busy || !hasFiles(event)) return
+    event.preventDefault()
+  }
+
+  const handleDragLeave = (event: DragEvent) => {
+    if (busy || !hasFiles(event)) return
+    dragDepth.current = Math.max(0, dragDepth.current - 1)
+    if (dragDepth.current === 0) setDragging(false)
+  }
+
+  const handleDrop = (event: DragEvent) => {
+    if (!hasFiles(event)) return
+    event.preventDefault()
+    dragDepth.current = 0
+    setDragging(false)
+    if (busy) return
+    const file = event.dataTransfer.files[0]
+    if (!file) return
+    const path = window.api.shorekeeper.getPathForFile(file)
+    if (path && ARCHIVE_NAME.test(file.name)) {
+      setArchivePath(path)
+      setFeedback(null)
+    } else {
+      setFeedback({
+        tone: 'error',
+        text: t(
+          'shorekeeper.upload.dropUnsupported',
+          'That file isn’t a supported archive. Use .zip, .7z, .rar, .tar.gz or .tar.xz.'
+        )
+      })
+    }
+  }
 
   const handleUpload = async () => {
     if (!archivePath.trim()) return
@@ -82,6 +141,11 @@ export default function ShorekeeperUploadModal({ onClose }: Props) {
         })
         setArchivePath('')
         setPassword('')
+      } else if (res.status === 'cancelled') {
+        setFeedback({
+          tone: 'info',
+          text: t('shorekeeper.upload.cancelled', 'Upload cancelled.')
+        })
       } else {
         setFeedback({
           tone: 'error',
@@ -106,7 +170,13 @@ export default function ShorekeeperUploadModal({ onClose }: Props) {
         {t('shorekeeper.upload.title', 'Upload archive to Shorekeeper')}
       </ModalHeader>
       <ModalContent>
-        <div className="shorekeeperUploadModal">
+        <div
+          className="shorekeeperUploadModal"
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+        >
           <PathSelectionBox
             htmlId="shorekeeperArchivePath"
             label={t(
@@ -127,6 +197,23 @@ export default function ShorekeeperUploadModal({ onClose }: Props) {
               }
             ]}
           />
+          {!archivePath.trim() && (
+            <div
+              className={
+                dragging
+                  ? 'shorekeeperUploadModal__drop shorekeeperUploadModal__drop--active'
+                  : 'shorekeeperUploadModal__drop'
+              }
+            >
+              <Upload size={20} aria-hidden="true" />
+              <span>
+                {t(
+                  'shorekeeper.upload.dropHint',
+                  '…or drop an archive file here'
+                )}
+              </span>
+            </div>
+          )}
 
           <ToggleSwitch
             htmlId="shorekeeperExtractAfterUpload"
@@ -177,22 +264,35 @@ export default function ShorekeeperUploadModal({ onClose }: Props) {
             (progress.status === 'uploading' ||
               progress.status === 'extracting') && (
               <div className="shorekeeperUploadModal__progress">
-                <span className="shorekeeperUploadModal__meta">
-                  {progress.status === 'extracting'
-                    ? t(
-                        'shorekeeper.upload.extractingOnServer',
-                        'Extracting archive on Shorekeeper…'
-                      )
-                    : t(
-                        'shorekeeper.upload.uploadingProgress',
-                        'Uploading… {{percent}}% ({{sent}} / {{total}})',
-                        {
-                          percent: progress.percent,
-                          sent: formatSize(progress.downloadedBytes, units),
-                          total: formatSize(progress.totalBytes, units)
-                        }
-                      )}
-                </span>
+                <div className="shorekeeperUploadModal__metaRow">
+                  <span className="shorekeeperUploadModal__meta">
+                    {progress.status === 'extracting'
+                      ? t(
+                          'shorekeeper.upload.extractingOnServer',
+                          'Extracting archive on Shorekeeper…'
+                        )
+                      : t(
+                          'shorekeeper.upload.uploadingProgress',
+                          'Uploading… {{percent}}% ({{sent}} / {{total}})',
+                          {
+                            percent: progress.percent,
+                            sent: formatSize(progress.downloadedBytes, units),
+                            total: formatSize(progress.totalBytes, units)
+                          }
+                        )}
+                  </span>
+                  {progress.status === 'uploading' && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={<X size={15} />}
+                      disabled={cancelPending}
+                      onClick={() => void handleCancel()}
+                    >
+                      {t('shorekeeper.transfer.cancel', 'Cancel transfer')}
+                    </Button>
+                  )}
+                </div>
                 <div
                   className="shorekeeperUploadModal__track"
                   role="progressbar"

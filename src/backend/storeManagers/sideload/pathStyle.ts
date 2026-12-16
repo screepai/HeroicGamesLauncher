@@ -326,6 +326,7 @@ export const GAME_PATH_SETTINGS = [
   'winePrefix',
   'targetExe',
   'savesPath',
+  'shorekeeperSavePath',
   'beforeLaunchScriptPath',
   'afterLaunchScriptPath'
 ] as const

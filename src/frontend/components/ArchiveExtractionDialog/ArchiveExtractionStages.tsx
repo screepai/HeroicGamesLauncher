@@ -1,4 +1,4 @@
-import { FileArchive, LoaderCircle } from 'lucide-react'
+import { CloudUpload, FileArchive, LoaderCircle } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -34,6 +34,7 @@ export type ArchiveExtractionStage =
   | 'selection'
   | 'nested-selection'
   | 'extracting'
+  | 'shorekeeper-uploading'
   | 'delete-prompt'
   | 'deleting'
 
@@ -69,6 +70,12 @@ export function ArchiveExtractionHeader({
       title = t(
         'box.local-library-archive.nested-archives-title',
         'Nested archives found'
+      )
+      break
+    case 'shorekeeper-uploading':
+      title = t(
+        'box.local-library-archive.shorekeeper-uploading-title',
+        'Uploading to Shorekeeper'
       )
       break
     case 'delete-prompt':
@@ -243,11 +250,11 @@ export function ArchiveBusyState({
   stage
 }: {
   progress: LocalLibraryArchiveExtractionProgress
-  stage: 'loading' | 'extracting' | 'deleting'
+  stage: 'loading' | 'extracting' | 'shorekeeper-uploading' | 'deleting'
 }) {
   const { t } = useTranslation()
 
-  if (stage !== 'extracting') {
+  if (stage !== 'extracting' && stage !== 'shorekeeper-uploading') {
     return (
       <div className="archiveExtractionLoading">
         <Icon
@@ -270,30 +277,47 @@ export function ArchiveBusyState({
     )
   }
 
+  const isShorekeeper = stage === 'shorekeeper-uploading'
+  const progressTitle = isShorekeeper
+    ? t(
+        'box.local-library-archive.shorekeeper-uploading',
+        'Uploading and extracting on Shorekeeper...'
+      )
+    : t(
+        'box.local-library-archive.extracting',
+        'Extracting selected contents...'
+      )
+
   return (
     <div className="archiveExtractionProgress">
-      <span>
-        {t(
-          'box.local-library-archive.extracting',
-          'Extracting selected contents...'
-        )}
-      </span>
+      <span>{progressTitle}</span>
       <ProgressBar
         value={progress.percent}
         size="md"
         showValue
-        label={t(
-          'box.local-library-archive.extracting',
-          'Extracting selected contents...'
-        )}
+        label={progressTitle}
       />
       <div className="archiveExtractionCurrentFile" aria-live="polite">
         <b>
-          {t('box.local-library-archive.current-file', 'Currently extracting')}:
+          {isShorekeeper
+            ? t('box.local-library-archive.shorekeeper-status', 'Status')
+            : t(
+                'box.local-library-archive.current-file',
+                'Currently extracting'
+              )}
+          :
         </b>
         <code title={progress.file}>
           {progress.file ??
-            t('box.local-library-archive.preparing', 'Preparing extraction...')}
+            (isShorekeeper
+              ? t(
+                  'box.local-library-archive.shorekeeper-preparing',
+                  'Starting upload to Shorekeeper...'
+                )
+              : t(
+                  'box.local-library-archive.preparing',
+                  'Preparing extraction...'
+                ))}
         </code>
       </div>
     </div>
@@ -400,6 +424,7 @@ function ArchiveStageContent({
       ) : null
     case 'loading':
     case 'extracting':
+    case 'shorekeeper-uploading':
     case 'deleting':
       return (
         <ArchiveBusyState
@@ -440,6 +465,7 @@ function getActiveStep(stage: ArchiveExtractionStage): number {
     case 'nested-selection':
       return 1
     case 'extracting':
+    case 'shorekeeper-uploading':
       return 2
     default:
       return 3
@@ -502,6 +528,7 @@ type FooterActions = {
   onExtractSelection: () => void
   onFinish: () => void
   onPrepareArchive: () => void
+  onUploadToShorekeeper?: () => void
   onUseAvailableParts: () => void
   onUseFolderAsIs: () => void
   onWaitForParts: () => void
@@ -511,6 +538,7 @@ export function ArchiveExtractionFooter({
   actions,
   archiveInfo,
   canExtractSelection,
+  canUploadToShorekeeper,
   error,
   isBusy,
   passwordMissing,
@@ -519,6 +547,7 @@ export function ArchiveExtractionFooter({
   actions: FooterActions
   archiveInfo: LocalLibraryArchiveInfo | null
   canExtractSelection: boolean
+  canUploadToShorekeeper?: boolean
   error: string
   isBusy: boolean
   passwordMissing: boolean
@@ -532,25 +561,53 @@ export function ArchiveExtractionFooter({
         <Button
           variant="secondary"
           onClick={
-            stage === 'extracting'
+            stage === 'extracting' || stage === 'shorekeeper-uploading'
               ? actions.onCancelExtraction
               : actions.onCancel
           }
-          disabled={isBusy && stage !== 'extracting'}
+          disabled={
+            isBusy &&
+            stage !== 'extracting' &&
+            stage !== 'shorekeeper-uploading'
+          }
         >
           {stage === 'extracting'
             ? t('box.local-library-archive.stop-extraction', 'Stop extraction')
-            : t('button.cancel', 'Cancel')}
+            : stage === 'shorekeeper-uploading'
+              ? t(
+                  'box.local-library-archive.stop-shorekeeper-upload',
+                  'Cancel upload'
+                )
+              : t('button.cancel', 'Cancel')}
         </Button>
       )}
       {stage === 'prompt' && (
-        <Button
-          variant="primary"
-          onClick={actions.onPrepareArchive}
-          disabled={passwordMissing}
-        >
-          {error ? t('button.retry', 'Retry') : t('box.extract', 'Extract')}
-        </Button>
+        <>
+          {canUploadToShorekeeper && actions.onUploadToShorekeeper && (
+            <Button
+              variant="secondary"
+              icon={<CloudUpload size={15} />}
+              onClick={actions.onUploadToShorekeeper}
+              disabled={passwordMissing}
+            >
+              {t(
+                'box.local-library-archive.upload-to-shorekeeper',
+                'Upload & extract on Shorekeeper'
+              )}
+            </Button>
+          )}
+          <Button
+            variant="primary"
+            onClick={actions.onPrepareArchive}
+            disabled={passwordMissing}
+          >
+            {error
+              ? t('button.retry', 'Retry')
+              : canUploadToShorekeeper
+                ? t('box.local-library-archive.extract-here', 'Extract here')
+                : t('box.extract', 'Extract')}
+          </Button>
+        </>
       )}
       {stage === 'multipart-prompt' && archiveInfo && (
         <>

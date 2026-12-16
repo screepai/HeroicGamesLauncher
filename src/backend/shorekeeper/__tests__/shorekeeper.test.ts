@@ -1,6 +1,14 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import http from 'node:http'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { GameInfo } from 'common/types'
@@ -574,4 +582,114 @@ describe('Shorekeeper archive executable resolution', () => {
       expect(installed.shorekeeper?.executableRelPath).toBe(expected)
     }
   )
+})
+
+describe('Shorekeeper transfer cancellation', () => {
+  let server: http.Server
+  let hit: () => void
+  let hitPromise: Promise<void>
+
+  beforeEach(async () => {
+    mockInstallPath = await mkdtemp(join(tmpdir(), 'heroic-sk-cancel-'))
+    hitPromise = new Promise<void>((resolveHit) => {
+      hit = resolveHit
+    })
+    // Sends part of a download or swallows an upload, then stalls forever.
+    server = http.createServer((req, res) => {
+      if (req.method === 'GET' && req.url?.includes('upload-manifest')) {
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ files: [] }))
+      } else if (req.method === 'GET') {
+        res.writeHead(200, { 'Content-Length': 100 })
+        res.write('partial', () => hit())
+      } else {
+        req.once('data', () => hit())
+        req.resume()
+      }
+    })
+    await new Promise<void>((resolveListen) =>
+      server.listen(0, '127.0.0.1', resolveListen)
+    )
+    const address = server.address() as { port: number }
+    mockServerUrl = `http://127.0.0.1:${address.port}`
+  })
+
+  afterEach(async () => {
+    jest.restoreAllMocks()
+    server.closeAllConnections()
+    await new Promise((resolveClose) => server.close(resolveClose))
+    await rm(mockInstallPath, { recursive: true, force: true })
+  })
+
+  it('returns false when there is nothing to cancel', () => {
+    expect(cancelTransfer('nothing')).toBe(false)
+  })
+
+  it('cancels installLocal mid-download without leaving files or touching the library', async () => {
+    const game = {
+      app_name: 'cancel-game',
+      title: 'Cancel Game',
+      install: {},
+      shorekeeper: {
+        id: 'cancel-game',
+        isArchive: false,
+        relativePath: 'Cancel Game'
+      }
+    } as GameInfo
+    mockGames = [game]
+    const before = JSON.stringify(mockGames)
+    jest.spyOn(client, 'fetchShorekeeperManifest').mockResolvedValue({
+      isArchive: false,
+      files: [
+        { relativePath: 'a.bin', size: 100 },
+        { relativePath: 'sub/b.bin', size: 100 }
+      ]
+    } as Awaited<ReturnType<typeof client.fetchShorekeeperManifest>>)
+
+    const running = installShorekeeperGameLocally('cancel-game')
+    await hitPromise
+    await expect(installShorekeeperGameLocally('cancel-game')).resolves.toEqual(
+      {
+        status: 'error',
+        error: 'A transfer is already running for this game'
+      }
+    )
+    expect(cancelTransfer('cancel-game')).toBe(true)
+    await expect(running).resolves.toEqual({ status: 'cancelled' })
+
+    expect(await readdir(mockInstallPath)).toEqual([])
+    expect(JSON.stringify(mockGames)).toBe(before)
+    expect(cancelTransfer('cancel-game')).toBe(false)
+  })
+
+  it('cancels pushLocalGame without deleting local files', async () => {
+    const localDir = join(mockInstallPath, 'LocalVN')
+    await mkdir(localDir, { recursive: true })
+    await writeFile(join(localDir, 'game.exe'), 'EXE')
+    await writeFile(join(localDir, 'data.bin'), 'DATA')
+    mockGames = [
+      {
+        app_name: 'local-cancel',
+        title: 'LocalVN',
+        is_installed: true,
+        folder_name: localDir,
+        install: {
+          install_path: localDir,
+          executable: join(localDir, 'game.exe')
+        }
+      } as GameInfo
+    ]
+
+    const running = pushLocalGameToShorekeeper({
+      appName: 'local-cancel',
+      removeLocalAfterUpload: true
+    })
+    await hitPromise
+    expect(cancelTransfer('local-cancel')).toBe(true)
+    await expect(running).resolves.toEqual({ status: 'cancelled' })
+
+    expect(existsSync(join(localDir, 'game.exe'))).toBe(true)
+    expect(existsSync(join(localDir, 'data.bin'))).toBe(true)
+    expect(mockGames[0].install.install_path).toBe(localDir)
+  })
 })

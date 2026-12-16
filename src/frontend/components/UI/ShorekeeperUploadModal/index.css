@@ -29,3 +29,30 @@
   border-radius: var(--radius-pill);
   transition: width 150ms ease;
 }
+
+.shorekeeperUploadModal__metaRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.shorekeeperUploadModal__drop {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs);
+  padding: var(--space-md);
+  border: 2px dashed var(--border-subtle);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  color: var(--text-neutral-muted);
+  text-align: center;
+}
+
+.shorekeeperUploadModal__drop--active {
+  border-color: var(--bg-brand);
+  color: var(--on-panel);
+  background: color-mix(in oklab, var(--bg-brand) 12%, transparent);
+}

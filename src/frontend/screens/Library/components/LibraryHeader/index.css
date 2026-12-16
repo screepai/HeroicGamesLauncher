@@ -476,3 +476,16 @@ button.vndbSyncCard:focus-visible,
 .libraryToolbar .Header__search {
   min-width: 180px;
 }
+
+/* Too narrow for one row: wrap instead of letting the icon strip overlap the
+   action buttons or push them off-screen. */
+@container main-content (max-width: 640px) {
+  .libraryToolbar {
+    flex-wrap: wrap;
+    row-gap: var(--space-xs-fixed);
+  }
+
+  .libraryToolbar__actions {
+    margin-inline-start: auto;
+  }
+}

@@ -527,6 +527,27 @@ if (!gotTheLock) {
       void mainWindow.webContents.setVisualZoomLevelLimits(1, 1)
     }, 200)
 
+    // Non-blocking background Shorekeeper sync so startup stays instant
+    setTimeout(() => {
+      void (async () => {
+        try {
+          const { getShorekeeperConfig, hasStoredShorekeeperToken } =
+            await import('./shorekeeper/client')
+          const cfg = getShorekeeperConfig()
+          if (cfg.enabled && cfg.url && hasStoredShorekeeperToken()) {
+            const { runFullShorekeeperSync } =
+              await import('./shorekeeper/sync')
+            await runFullShorekeeperSync()
+          }
+        } catch (error) {
+          logWarning(
+            ['Background Shorekeeper startup sync failed:', String(error)],
+            LogPrefix.Backend
+          )
+        }
+      })()
+    }, 1500)
+
     addListener('changeLanguage', async (event, language) => {
       logInfo(['Changing Language to:', language], LogPrefix.Backend)
       await i18next.changeLanguage(language)

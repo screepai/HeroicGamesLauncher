@@ -2,7 +2,7 @@ import './ShorekeeperSettings.css'
 
 import { useContext, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Plug, RefreshCw, Upload } from 'lucide-react'
+import { FolderOpen, Plug, RefreshCw, Upload } from 'lucide-react'
 import ShorekeeperUploadModal from 'frontend/components/UI/ShorekeeperUploadModal'
 import {
   Alert,
@@ -26,6 +26,10 @@ export default function ShorekeeperSettings() {
   )
   const [localCacheDir, setLocalCacheDir] = useSetting(
     'shorekeeperLocalCacheDir',
+    ''
+  )
+  const [saveBackupDir, setSaveBackupDir] = useSetting(
+    'shorekeeperSaveBackupDir',
     ''
   )
   const [deviceName, setDeviceName] = useSetting('shorekeeperDeviceName', '')
@@ -283,6 +287,22 @@ export default function ShorekeeperSettings() {
         type="directory"
       />
 
+      <PathSelectionBox
+        htmlId="shorekeeperSaveBackupDir"
+        label={t(
+          'setting.shorekeeper.saveBackupDir',
+          'Save safety backup directory (optional, defaults to Heroic config folder)'
+        )}
+        placeholder="/home/user/Backups/ShorekeeperSaves"
+        path={saveBackupDir}
+        onPathChange={setSaveBackupDir}
+        pathDialogTitle={t(
+          'setting.shorekeeper.selectSaveBackupDir',
+          'Select save safety backup directory'
+        )}
+        type="directory"
+      />
+
       <ToggleSwitch
         htmlId="shorekeeperAutoSyncSaves"
         value={autoSyncSaves}
@@ -338,6 +358,14 @@ export default function ShorekeeperSettings() {
           onClick={() => setShowUploadModal(true)}
         >
           {t('shorekeeper.upload.title', 'Upload archive to Shorekeeper')}
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={<FolderOpen size={15} />}
+          onClick={() => void window.api.shorekeeper.openSaveBackupsFolder()}
+        >
+          {t('setting.shorekeeper.openSaveBackups', 'Open save backups folder')}
         </Button>
       </div>
 
