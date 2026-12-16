@@ -8,6 +8,8 @@ const initialContext: LibraryContextType = {
   storesFilters: { ...defaultStoresFilters },
   platformsFilters: { win: true, linux: true, mac: true, browser: true },
   filterText: '',
+  enableVndbIntegration: true,
+  showVndbActionsOnGameCards: true,
   vndbMatches: {},
   setVndbMatches: () => null,
   setStoresFilters: () => null,

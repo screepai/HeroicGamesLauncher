@@ -26,6 +26,10 @@
   color: var(--text-brand);
 }
 
+.vnWrapped__status--error {
+  color: var(--danger);
+}
+
 .vnWrapped__card {
   display: flex;
   flex-direction: column;
@@ -79,7 +83,7 @@
 
 .vnWrapped__statRow {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
   gap: var(--space-sm);
 }
 
@@ -180,4 +184,20 @@
   color: #94a3b8;
   border-top: 1px solid rgba(255, 255, 255, 0.1);
   padding-top: var(--space-sm);
+}
+
+@media (max-width: 720px) {
+  .vnWrapped__card {
+    padding: var(--space-md);
+  }
+
+  .vnWrapped__topRow {
+    grid-template-columns: 30px minmax(0, 1fr);
+    row-gap: var(--space-3xs);
+  }
+
+  .vnWrapped__barTrack,
+  .vnWrapped__vnTime {
+    grid-column: 2;
+  }
 }

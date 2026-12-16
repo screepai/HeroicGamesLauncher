@@ -57,3 +57,7 @@
   font-size: var(--text-sm);
   color: var(--text-neutral-muted);
 }
+
+.screenshotEditor__status--error {
+  color: var(--danger);
+}

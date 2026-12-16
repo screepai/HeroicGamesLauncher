@@ -2,7 +2,8 @@ import './VnCompatibilityActions.css'
 
 import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { GameInfo, Status } from 'common/types'
+import type { GameInfo } from 'common/types'
+import { isGameOperation } from 'common/gameStatus'
 import type { VnCompatibilityResult } from 'common/types/vnCompatibility'
 import { isWindowsPlatform } from 'common/utils'
 import { Alert, Button, SettingsCard } from 'frontend/components/UI'
@@ -25,21 +26,6 @@ type Props = {
   result: VnCompatibilityResult
 }
 
-const codecBlockingStatuses = new Set<Status>([
-  'installing',
-  'importing',
-  'updating',
-  'launching',
-  'playing',
-  'uninstalling',
-  'repairing',
-  'moving',
-  'queued',
-  'syncing-saves',
-  'redist',
-  'extracting',
-  'winetricks'
-])
 function getCodecActionState({
   hasPrefix,
   isWindowsGame,
@@ -71,7 +57,7 @@ export default function VnCompatibilityActions({ gameInfo, result }: Props) {
     currentPrefix &&
     isDefaultWinePrefix(currentPrefix, [sharedWinePrefix, defaultWinePrefix])
   )
-  const operationBusy = Boolean(status && codecBlockingStatuses.has(status))
+  const operationBusy = Boolean(status && isGameOperation(status))
   const codecAction = getCodecActionState({
     hasPrefix: Boolean(currentPrefix),
     isWindowsGame: isWindowsPlatform(gameInfo.install.platform),

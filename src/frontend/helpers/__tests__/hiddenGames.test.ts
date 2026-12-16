@@ -1,5 +1,5 @@
 import type { GameInfo } from 'common/types'
-import { isGameHidden } from '../hiddenGames'
+import { createHiddenGameFilter, isGameHidden } from '../hiddenGames'
 
 const game = (extra: Partial<GameInfo> = {}) =>
   ({ app_name: '570', title: 'Dota 2', ...extra }) as GameInfo
@@ -35,4 +35,21 @@ describe('isGameHidden', () => {
     const removed = game({ licenseOnly: true })
     expect(isGameHidden(removed, { list: [entry], shown: [entry] })).toBe(true)
   })
+})
+
+it('matches single-card visibility across an entire library', () => {
+  const games = [
+    game(),
+    game({ storeStatus: 'removed' }),
+    game({ app_name: 'other', licenseOnly: true }),
+    game({ app_name: 'visible' })
+  ]
+  for (const list of [[], [entry]]) {
+    for (const shown of [[], [entry]]) {
+      const hidden = { list, shown }
+      expect(games.map(createHiddenGameFilter(hidden))).toEqual(
+        games.map((item) => isGameHidden(item, hidden))
+      )
+    }
+  }
 })

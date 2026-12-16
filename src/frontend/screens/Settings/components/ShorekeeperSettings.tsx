@@ -1,6 +1,6 @@
 import './ShorekeeperSettings.css'
 
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Plug, RefreshCw } from 'lucide-react'
 import {
@@ -11,9 +11,12 @@ import {
   ToggleSwitch
 } from 'frontend/components/UI'
 import useSetting from 'frontend/hooks/useSetting'
+import { describeShorekeeperError } from 'frontend/helpers/shorekeeperErrors'
+import ContextProvider from 'frontend/state/ContextProvider'
 
 export default function ShorekeeperSettings() {
   const { t } = useTranslation()
+  const { showDialogModal } = useContext(ContextProvider)
   const [enabled, setEnabled] = useSetting('shorekeeperEnabled', false)
   const [url, setUrl] = useSetting('shorekeeperUrl', '')
   const [smbMountPath, setSmbMountPath] = useSetting(
@@ -47,17 +50,65 @@ export default function ShorekeeperSettings() {
   }, [])
 
   const handleSaveToken = async () => {
-    await window.api.shorekeeper.setToken(tokenInput)
-    setHasToken(Boolean(tokenInput.trim()))
-    setTokenInput('')
-    setFeedback({
-      tone: 'info',
-      text: tokenInput.trim()
-        ? t(
-            'setting.shorekeeper.tokenSaved',
-            'Shorekeeper bearer token saved securely.'
-          )
-        : t('setting.shorekeeper.tokenCleared', 'Shorekeeper token cleared.')
+    const trimmed = tokenInput.trim()
+    if (!trimmed) return
+    try {
+      await window.api.shorekeeper.setToken(tokenInput)
+      setHasToken(true)
+      setTokenInput('')
+      setFeedback({
+        tone: 'info',
+        text: t(
+          'setting.shorekeeper.tokenSaved',
+          'Shorekeeper bearer token saved securely.'
+        )
+      })
+    } catch (error) {
+      setFeedback({
+        tone: 'error',
+        text: describeShorekeeperError(error, t)
+      })
+    }
+  }
+
+  const clearToken = async () => {
+    try {
+      await window.api.shorekeeper.setToken('')
+      setHasToken(false)
+      setTokenInput('')
+      setFeedback({
+        tone: 'info',
+        text: t(
+          'setting.shorekeeper.tokenCleared',
+          'Shorekeeper token cleared.'
+        )
+      })
+    } catch (error) {
+      setFeedback({
+        tone: 'error',
+        text: describeShorekeeperError(error, t)
+      })
+    }
+  }
+
+  const handleClearToken = () => {
+    showDialogModal({
+      title: t(
+        'setting.shorekeeper.clearTokenTitle',
+        'Clear Shorekeeper token?'
+      ),
+      message: t(
+        'setting.shorekeeper.clearTokenConfirm',
+        'The stored bearer token will be removed. Syncing with Shorekeeper will stop until you save a new one.'
+      ),
+      buttons: [
+        {
+          text: t('setting.shorekeeper.clearToken', 'Clear token'),
+          variant: 'dangerSubtle',
+          onClick: () => void clearToken()
+        },
+        { text: t('box.cancel', 'Cancel') }
+      ]
     })
   }
 
@@ -85,7 +136,7 @@ export default function ShorekeeperSettings() {
     } catch (error) {
       setFeedback({
         tone: 'error',
-        text: error instanceof Error ? error.message : String(error)
+        text: describeShorekeeperError(error, t)
       })
     } finally {
       setBusy(false)
@@ -161,6 +212,7 @@ export default function ShorekeeperSettings() {
                   )
             }
             value={tokenInput}
+            type="password"
             disabled={!enabled}
             onChange={setTokenInput}
           />
@@ -168,13 +220,21 @@ export default function ShorekeeperSettings() {
         <Button
           size="sm"
           variant="secondary"
-          disabled={!enabled}
+          disabled={!enabled || !tokenInput.trim()}
           onClick={() => void handleSaveToken()}
         >
-          {tokenInput.trim()
-            ? t('setting.shorekeeper.saveToken', 'Save token')
-            : t('setting.shorekeeper.clearToken', 'Clear token')}
+          {t('setting.shorekeeper.saveToken', 'Save token')}
         </Button>
+        {hasToken && (
+          <Button
+            size="sm"
+            variant="dangerSubtle"
+            disabled={!enabled}
+            onClick={handleClearToken}
+          >
+            {t('setting.shorekeeper.clearToken', 'Clear token')}
+          </Button>
+        )}
       </div>
 
       <TextInputField

@@ -4,29 +4,12 @@ import { useTranslation } from 'react-i18next'
 
 import { CachedImage } from 'frontend/components/UI'
 import { hasStatus } from 'frontend/hooks/hasStatus'
-import { hasProgress } from 'frontend/hooks/hasProgress'
 import { getProgress } from 'frontend/helpers'
 import { getImageFormatting } from 'frontend/screens/Library/components/GameCard/constants'
 import fallBackImage from 'frontend/assets/heroic_card.jpg'
 
-import type { GameInfo, Status } from 'common/types'
-
-// Statuses that we surface as an overlay on the card. Anything outside this set
-// (e.g. `installed`, `notInstalled`, `done`) is treated as idle.
-const ACTIVE_STATUSES = new Set<Status>([
-  'installing',
-  'updating',
-  'queued',
-  'launching',
-  'playing',
-  'uninstalling',
-  'moving',
-  'repairing',
-  'syncing-saves',
-  'extracting',
-  'redist',
-  'winetricks'
-])
+import type { GameInfo } from 'common/types'
+import { isGameOperation } from 'common/gameStatus'
 
 type Props = {
   game: GameInfo
@@ -42,15 +25,14 @@ const ConsoleCard = forwardRef<HTMLButtonElement, Props>(function ConsoleCard(
   ref
 ) {
   const { t } = useTranslation()
-  const { status, label } = hasStatus(game)
-  const [progress] = hasProgress(game.app_name, game.runner)
+  const { status, label, progress } = hasStatus(game)
   const [isAboveButton, setIsAboveButton] = useState(false)
 
   const isProgressing = status === 'installing' || status === 'updating'
   const percent = isProgressing
     ? Math.max(0, Math.min(100, Math.round(getProgress(progress))))
     : null
-  const showStatus = !!status && ACTIVE_STATUSES.has(status)
+  const showStatus = !!status && isGameOperation(status)
 
   return (
     <button

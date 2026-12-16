@@ -257,7 +257,6 @@ declare global {
   }
 
   interface WindowEventMap {
-    'visible-cards': CustomEvent<{ appNames: string[] }>
     'controller-changed': CustomEvent<{ controllerId: string }>
     'steam-launch-target-changed': CustomEvent<{ appName: string }>
   }
@@ -303,6 +302,8 @@ export interface LibraryContextType {
   storesFilters: StoresFilters
   platformsFilters: PlatformsFilters
   filterText: string
+  enableVndbIntegration: boolean
+  showVndbActionsOnGameCards: boolean
   vndbMatches: Record<string, VndbGameMatch>
   setVndbMatches: (matches: Record<string, VndbGameMatch>) => void
   setStoresFilters: (filters: StoresFilters) => void

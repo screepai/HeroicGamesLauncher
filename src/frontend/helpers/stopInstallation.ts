@@ -1,3 +1,4 @@
+import { gameStatusKind } from 'common/gameStatus'
 import type { TFunction } from 'i18next'
 import type { ButtonOptions, InstallProgress, Status } from 'common/types'
 import type { DialogModalOptions } from 'frontend/types'
@@ -145,7 +146,7 @@ export function shouldCloseStopInstallationDialog(
   status: Status
 ): boolean {
   return (
-    ['error', 'done'].includes(status) &&
+    gameStatusKind[status] === 'terminal' &&
     Boolean(dialogModalOptions.showDialog) &&
     dialogModalOptions.stopInstallAppName === appName
   )

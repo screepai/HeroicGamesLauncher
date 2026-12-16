@@ -1,6 +1,7 @@
 import { useContext, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { GameInfo, GameStatus, Status } from 'common/types'
+import type { GameInfo, GameStatus } from 'common/types'
+import { isGameOperation } from 'common/gameStatus'
 import { Alert, Badge, Button } from 'frontend/components/UI'
 import {
   Modal,
@@ -27,22 +28,6 @@ type UninstallResult =
   | { status: 'error'; error: string }
 
 type SkipReason = 'notInstalled' | 'dlc' | 'epicInstall' | 'busy'
-
-const activeStatuses = new Set<Status>([
-  'installing',
-  'importing',
-  'updating',
-  'launching',
-  'playing',
-  'uninstalling',
-  'repairing',
-  'moving',
-  'queued',
-  'syncing-saves',
-  'redist',
-  'extracting',
-  'winetricks'
-])
 
 function getGameKey(game: Pick<GameInfo, 'runner' | 'app_name'>): string {
   return `${game.runner}:${game.app_name}`
@@ -82,7 +67,7 @@ function getSkipReason(
       (entry.runner === undefined || entry.runner === game.runner)
   )?.status
 
-  return currentStatus && activeStatuses.has(currentStatus) ? 'busy' : null
+  return currentStatus && isGameOperation(currentStatus) ? 'busy' : null
 }
 
 export default function BulkUninstallDialog({

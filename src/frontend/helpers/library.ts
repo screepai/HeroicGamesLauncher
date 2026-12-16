@@ -485,9 +485,7 @@ export const countGames = (list: GameInfo[] | undefined) => {
   return total > 0 ? total : 0
 }
 
-export const normalizeTitle = (title: string) => {
-  return title.replace(/[^\w\s]/g, '').toLowerCase()
-}
+export { normalizeTitle } from 'frontend/screens/Library/helpers/librarySearch'
 
 export const epicCategories = ['all', 'legendary', 'epic']
 export const gogCategories = ['all', 'gog']

@@ -1398,6 +1398,57 @@
         }
     },
     "Recent": "Played recently",
+    "screenshots": {
+        "editor": {
+            "blur": "Spoiler blur",
+            "bottomCaption": "Bottom caption (optional)",
+            "canvasLabelBlur": "Screenshot preview. Spoiler blur tool selected: drag on the image to blur a region.",
+            "canvasLabelCrop": "Screenshot preview. Crop tool selected: drag on the image to mark the area to keep.",
+            "canvasLabelPixelate": "Screenshot preview. Pixelate tool selected: drag on the image to pixelate a region.",
+            "captionPlaceholder": "Meme / note caption…",
+            "copied": "Copied to clipboard — ready to paste into Discord!",
+            "copyDiscord": "Copy to clipboard",
+            "copyFailed": "Could not copy to clipboard.",
+            "crop": "Crop",
+            "discardAction": "Discard",
+            "discardConfirm": "You have unsaved edits. Discard changes?",
+            "discardTitle": "Discard changes?",
+            "keepEditing": "Keep editing",
+            "overwrite": "Overwrite",
+            "overwriteAction": "Replace",
+            "overwriteConfirm": "Replace the original screenshot? This can't be undone.",
+            "overwriteTitle": "Overwrite screenshot",
+            "pixelate": "Pixelate",
+            "reset": "Reset",
+            "saveCopy": "Save copy",
+            "saveFailed": "Could not save the screenshot. Please try again.",
+            "strength": "Strength",
+            "title": "Spoiler & Screenshot Editor",
+            "topCaption": "Top caption (optional)",
+            "undo": "Undo"
+        },
+        "gallery": {
+            "captureError": "Capturing the screenshot failed.",
+            "captureFailed": "Could not capture a screenshot. Is the game window visible?",
+            "captureNow": "Capture now",
+            "capturing": "Capturing…",
+            "copied": "Copied to clipboard.",
+            "copy": "Copy",
+            "copyFailed": "Could not copy to clipboard.",
+            "delete": "Delete",
+            "deleteConfirm": "Delete this screenshot of {{title}}? This can’t be undone.",
+            "deleteFailed": "Could not delete the screenshot.",
+            "deleteTitle": "Delete screenshot",
+            "edit": "Edit / Blur",
+            "empty": "No screenshots captured yet. Press Ctrl+Shift+S while playing or click Capture now.",
+            "hotkeyHint": "Press Ctrl+Shift+S while reading a visual novel to capture a screenshot.",
+            "loadFailed": "Could not load screenshots.",
+            "loading": "Loading screenshots…",
+            "openEditor": "Open screenshot of {{title}} from {{date}} in the editor",
+            "openFailed": "Could not open the screenshot.",
+            "openFolder": "Open folder"
+        }
+    },
     "search": "Search for games",
     "setting": {
         "adddesktopshortcuts": "Add desktop shortcuts automatically",
@@ -1454,9 +1505,6 @@
         "autovkd3d": "Auto install/update VKD3D on prefix",
         "autovkd3d-description": "Translate DirectX 12 calls to Vulkan",
         "autoVndbSyncNewGames": "Automatically sync newly added visual novels with VNDB",
-        "backupSaves": "Back up saves on every sync",
-        "backupSaves-description": "Store a backup of changed save files on every sync",
-        "backupSize": "{{size}} GB",
         "backups": "Save backups",
         "backups-already-current-body": "This backup matches your current saves",
         "backups-already-current-title": "Saves already up to date",
@@ -1474,6 +1522,9 @@
         "backups-restored-body": "The save files were restored from the selected backup",
         "backups-restored-title": "Saves restored",
         "backups-summary": "{{changed}} changed, {{deleted}} deleted",
+        "backupSaves": "Back up saves on every sync",
+        "backupSaves-description": "Store a backup of changed save files on every sync",
+        "backupSize": "{{size}} GB",
         "before-launch-script-path": "Select a script to run before the game is launched",
         "change-target-exe": "Select an alternative EXE to run",
         "checkForUpdatesOnStartup": "Check for Heroic updates on startup",
@@ -1520,7 +1571,36 @@
         "discordRPC": "Enable Discord rich presence",
         "discordRPC-description": "Show the game you are playing on your Discord profile",
         "discordRpcBuilder": {
-            "title": "Discord Rich Presence Builder (Visual Novels)"
+            "coverArt": "VN Cover",
+            "coverHidden": "Hidden cover",
+            "detailsTemplate": "Line 1 (Details)",
+            "hideNsfwCovers": "Hide NSFW covers on Discord",
+            "hideNsfwCoversDescription": "Replace cover art flagged as suggestive/explicit on VNDB with a safe placeholder image.",
+            "imageTextTemplate": "Cover hover tooltip",
+            "insertTokenInto": "Insert variable into {{field}}:",
+            "playingHeader": "Playing a game",
+            "preset": {
+                "default": "Default",
+                "minimal": "Minimal",
+                "route-focus": "Route Focus",
+                "shiori": "Shiori Detailed"
+            },
+            "previewLabel": "Discord Rich Presence live preview",
+            "sampleElapsed": "00:42:15 elapsed",
+            "showElapsedTimer": "Show elapsed session timer",
+            "showVndbButton": "Show \"View on VNDB\" button",
+            "simulateNsfw": "Simulate NSFW cover",
+            "simulateRoute": "Simulate route",
+            "stateTemplate": "Line 2 (State)",
+            "title": "Discord Rich Presence Builder (Visual Novels)",
+            "titleSource": {
+                "game": "Heroic library title",
+                "original": "Original / Japanese title (VNDB)",
+                "vndb": "VNDB romanized title"
+            },
+            "titleSourceLabel": "Title source",
+            "windowTitleParsing": "Detect route / chapter from active game window",
+            "windowTitleParsingDescription": "Reads the running visual novel window title to populate {route} and {routeOrDeveloper} automatically."
         },
         "dlssUpgrade": "Upgrade DLSS / Streamline",
         "dlssUpgrade-description": "Use newer DLSS and Streamline DLLs, including multi-frame generation",
@@ -1779,6 +1859,34 @@
         },
         "scripts": "Scripts",
         "select_theme": "Select theme",
+        "shorekeeper": {
+            "autoSyncSaves": "Auto-sync VN saves on launch & exit",
+            "autoSyncSavesDescription": "Automatically creates a local safety backup before overwriting and stops on dual-sided conflicts.",
+            "clearToken": "Clear token",
+            "clearTokenConfirm": "The stored bearer token will be removed. Syncing with Shorekeeper will stop until you save a new one.",
+            "clearTokenTitle": "Clear Shorekeeper token?",
+            "connected_one": "Connected to {{host}} ({{count}} visual novels{{smb}}).",
+            "connected_other": "Connected to {{host}} ({{count}} visual novels{{smb}}).",
+            "deviceName": "Device name (e.g. demiurge, kagari)",
+            "enable": "Enable Shorekeeper Network Library",
+            "enableDescription": "Load visual novels, VNDB metadata, reading logs, screenshots, and saves from your Shorekeeper NAS server.",
+            "localCacheDir": "Local cache directory (for on-demand downloads)",
+            "saveToken": "Save token",
+            "selectCacheDir": "Select local cache directory",
+            "selectSmbMount": "Select mounted Shorekeeper NAS folder",
+            "smbMountPath": "SMB / NFS mounted library folder (optional, for direct NAS play)",
+            "synced": "Synced Shorekeeper: +{{added}} added, {{updated}} updated, metadata synced ({{up}}↑ / {{down}}↓ screenshots).",
+            "syncing": "Syncing…",
+            "syncNow": "Sync library & metadata now",
+            "syncScreenshots": "Sync captured screenshots across devices",
+            "testConnection": "Test connection",
+            "token": "Bearer token",
+            "tokenCleared": "Shorekeeper token cleared.",
+            "tokenConfigured": "Token stored (enter a new one to replace)",
+            "tokenPlaceholder": "Paste token from Shorekeeper data/token.txt",
+            "tokenSaved": "Shorekeeper bearer token saved securely.",
+            "url": "Shorekeeper server URL"
+        },
         "show_valve_proton": {
             "confirmation": {
                 "dont_show": "Don't show them",
@@ -1789,9 +1897,6 @@
             "info_label": "Valve Proton versions ignored",
             "label": "Allow using Valve Proton builds to run games",
             "wine_selector_warning": "Valve versions of Proton are ignored by default, enable them in the advanced global settings"
-        },
-        "shorekeeper": {
-            "enable": "Enable Shorekeeper Network Library"
         },
         "showfps": "Show FPS (DX9, 10 and 11)",
         "showfps-description": "Draw a frame rate counter on top of the game",
@@ -2135,6 +2240,42 @@
         }
     },
     "Settings": "Settings",
+    "shorekeeper": {
+        "error": {
+            "unauthorized": "Shorekeeper rejected the bearer token. Paste the current token from the server in Settings.",
+            "unreachable": "Could not reach the Shorekeeper server. Check that it is running and that the server URL in Settings is correct."
+        },
+        "mode": {
+            "cached": "Cached locally",
+            "nasDirect": "Direct play (NAS)",
+            "remote": "Remote on Shorekeeper"
+        },
+        "panel": {
+            "autoDetectSaves": "Auto-detect save folder",
+            "cachedSuccess": "Downloaded and cached locally at {{path}}.",
+            "cacheLocal": "Download & cache locally",
+            "conflictBody": "Both local saves and Shorekeeper saves (from {{device}} at {{time}}) changed since the last sync.",
+            "conflictTitle": "Save conflict detected",
+            "extracting": "Extracting archive…",
+            "failed": "Operation failed.",
+            "keepLocal": "Keep local & upload",
+            "nasLinked": "Configured for direct play from NAS ({{path}}).",
+            "progressLabel": "Shorekeeper transfer progress",
+            "reverifyCache": "Update / verify local cache",
+            "saveDetected": "Detected save folder: {{path}}",
+            "saveFolder": "Visual novel save folder (for Shorekeeper sync)",
+            "saveNotDetected": "No save folder configured.",
+            "savesDownloaded": "Downloaded saves from Shorekeeper.",
+            "savesDownloadedBackup": "Downloaded saves from Shorekeeper (previous local saves backed up).",
+            "savesUploaded": "Uploaded saves to Shorekeeper.",
+            "savesUpToDate": "Saves are already up to date.",
+            "selectSaveFolder": "Select save folder",
+            "syncSaves": "Sync saves now",
+            "title": "Shorekeeper NAS & Save Sync",
+            "useNas": "Play directly from NAS",
+            "useRemote": "Download Shorekeeper copy (backs up local)"
+        }
+    },
     "sidebar": {
         "console": "Console mode"
     },
@@ -2332,6 +2473,105 @@
             "sync-cancelled": "VNDB data sync cancelled after {{synced}} game(s).",
             "sync-existing-data": "Sync existing data",
             "title": "Sync VNDB Titles"
+        }
+    },
+    "vnHub": {
+        "forYou": {
+            "blurNsfw": "Blur NSFW covers",
+            "empty": "Match visual novels in your library with VNDB to unlock personalized \"For You\" recommendations.",
+            "error": "Could not load your recommendations.",
+            "loading": "Building your recommendations from VNDB…",
+            "refresh": "Refresh",
+            "refreshing": "Refreshing…",
+            "showNsfw": "Unblur NSFW covers",
+            "viewOnVndb": "View on VNDB"
+        },
+        "heatmap": {
+            "less": "Less",
+            "more": "More",
+            "summary": "{{days}} active days, {{total}} read in the last 26 weeks",
+            "title": "Daily reading activity (26 weeks)"
+        },
+        "length": {
+            "any": "Any length",
+            "group": "Filter by length",
+            "long": "Long (30h+)",
+            "medium": "Medium (10–30h)",
+            "short": "Short (<10h)"
+        },
+        "lists": {
+            "all_one": "All ({{count}})",
+            "all_other": "All ({{count}})",
+            "empty": "No visual novels in this list.",
+            "error": "Could not load your VNDB lists.",
+            "inLibrary": "In Library",
+            "labelsGroup": "List labels",
+            "loading": "Loading your VNDB lists…",
+            "noToken": "Add your VNDB API token in Settings → Advanced to view your Wishlist and VNDB lists here.",
+            "vote": "Your vote: {{vote}}"
+        },
+        "progress": {
+            "complete": "complete",
+            "empty": "No reading sessions logged yet. Launch a visual novel from Heroic to start tracking streaks and progress.",
+            "open": "Open",
+            "remaining": "~{{duration}} left",
+            "title": "Reading progress"
+        },
+        "random": {
+            "dismiss": "Dismiss",
+            "listPicked": "Random pick from this list",
+            "pickedForYou": "Random pick from your library",
+            "pickLibrary": "Pick random VN from library",
+            "pickList": "Pick random VN",
+            "reroll": "Roll again"
+        },
+        "reading": {
+            "error": "Could not load your reading data."
+        },
+        "retry": "Retry",
+        "sidebar": "VN Hub",
+        "stats": {
+            "currentStreak": "Current streak",
+            "days_one": "{{count}} day",
+            "days_other": "{{count}} days",
+            "longestStreak": "Longest streak",
+            "thisWeek": "Last 7 days",
+            "totalRead": "Total logged"
+        },
+        "subtitle": "Reading streaks, progress against VNDB lengths, and personalized recommendations",
+        "tab": {
+            "forYou": "For You",
+            "lists": "My VNDB lists",
+            "reading": "Reading tracker",
+            "screenshots": "Screenshots",
+            "wrapped": "VN Wrapped"
+        },
+        "tabsLabel": "Visual Novel Hub sections",
+        "title": "Visual Novel Hub",
+        "wrapped": {
+            "activeDays": "Active days",
+            "all": "All time",
+            "bestStreak": "Best streak",
+            "copied": "Copied PNG recap card to clipboard — ready to paste in Discord!",
+            "copyDiscord": "Copy PNG for Discord",
+            "copyFailed": "Could not copy image to clipboard.",
+            "download": "Download PNG",
+            "downloaded": "Saved VN Wrapped PNG recap.",
+            "downloadFailed": "Could not save the PNG recap.",
+            "empty": "No reading sessions logged in this period yet.",
+            "eyebrow": "Visual Novel Wrapped",
+            "month": "This month",
+            "peakDay": "Peak day: {{date}} ({{duration}})",
+            "periodLabel": "Recap period",
+            "sessionsCount_one": "{{count}} session logged",
+            "sessionsCount_other": "{{count}} sessions logged",
+            "streakDays_one": "{{count}}d",
+            "streakDays_other": "{{count}}d",
+            "timeRead": "Time read",
+            "topVns": "Top Visual Novels",
+            "vnsRead": "Visual novels",
+            "week": "This week",
+            "year": "This year"
         }
     },
     "webview": {

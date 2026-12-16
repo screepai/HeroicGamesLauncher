@@ -57,6 +57,7 @@ type Props = {
   onMatchesChange?: (matches: Record<string, VndbGameMatch>) => void
   autoOpen?: boolean
   hideTrigger?: boolean
+  onOpenChange?: (open: boolean) => void
   onClose?: () => void
 }
 
@@ -535,6 +536,7 @@ export default function VndbSyncButton({
   onMatchesChange,
   autoOpen = false,
   hideTrigger = false,
+  onOpenChange,
   onClose
 }: Props) {
   const { t, i18n } = useTranslation()
@@ -632,6 +634,7 @@ export default function VndbSyncButton({
   }
 
   const loadMatches = useCallback(async () => {
+    onOpenChange?.(true)
     setOpen(true)
     setLoadingMatches(true)
     setError(null)
@@ -730,7 +733,7 @@ export default function VndbSyncButton({
         setLoadingMatches(false)
       }
     }
-  }, [finishJob, matchableGames, startJob, t])
+  }, [finishJob, matchableGames, onOpenChange, startJob, t])
 
   useEffect(() => {
     if (autoOpen && !autoOpenStarted.current && matchableGames.length) {
@@ -745,6 +748,7 @@ export default function VndbSyncButton({
     }
     loadToken.current++
     activeJobId.current = null
+    onOpenChange?.(false)
     setOpen(false)
     onClose?.()
   }

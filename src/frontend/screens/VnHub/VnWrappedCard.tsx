@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
 import { Copy, Download, Sparkles } from 'lucide-react'
 import type { ReadingSession } from 'common/types/readingLog'
 import type { VndbGameMatch } from 'common/types/vndb'
@@ -11,6 +12,7 @@ import {
 } from 'common/readingStats'
 import { formatDurationForRpc } from 'common/discordRpc'
 import { Button } from 'frontend/components/UI'
+import { getIntlLocale } from 'frontend/helpers'
 import shioriIcon from 'frontend/assets/shiori-icon.png'
 import './VnWrappedCard.css'
 
@@ -54,8 +56,11 @@ function truncateText(
 
 async function renderWrappedCanvasBlob(
   wrapped: VnWrappedSummary,
-  matches: Record<string, VndbGameMatch>
+  matches: Record<string, VndbGameMatch>,
+  t: TFunction,
+  locale: string
 ): Promise<Blob> {
+  const upper = (text: string) => text.toLocaleUpperCase(locale)
   const width = 960
   const height = 540
   const canvas = document.createElement('canvas')
@@ -106,7 +111,11 @@ async function renderWrappedCanvasBlob(
 
   ctx.fillStyle = '#c4b5fd'
   ctx.font = '600 15px system-ui, -apple-system, sans-serif'
-  ctx.fillText('VISUAL NOVEL WRAPPED', 112, 57)
+  ctx.fillText(
+    upper(t('vnHub.wrapped.eyebrow', 'Visual Novel Wrapped')),
+    112,
+    57
+  )
 
   ctx.fillStyle = '#f8fafc'
   ctx.font = '700 30px system-ui, -apple-system, sans-serif'
@@ -114,10 +123,24 @@ async function renderWrappedCanvasBlob(
 
   // Stat tiles
   const stats = [
-    { label: 'TIME READ', value: formatDurationForRpc(wrapped.totalMinutes) },
-    { label: 'VISUAL NOVELS', value: String(wrapped.uniqueVns) },
-    { label: 'ACTIVE DAYS', value: String(wrapped.activeDays) },
-    { label: 'BEST STREAK', value: `${wrapped.longestStreak}d` }
+    {
+      label: upper(t('vnHub.wrapped.timeRead', 'Time read')),
+      value: formatDurationForRpc(wrapped.totalMinutes)
+    },
+    {
+      label: upper(t('vnHub.wrapped.vnsRead', 'Visual novels')),
+      value: String(wrapped.uniqueVns)
+    },
+    {
+      label: upper(t('vnHub.wrapped.activeDays', 'Active days')),
+      value: String(wrapped.activeDays)
+    },
+    {
+      label: upper(t('vnHub.wrapped.bestStreak', 'Best streak')),
+      value: t('vnHub.wrapped.streakDays', '{{count}}d', {
+        count: wrapped.longestStreak
+      })
+    }
   ]
 
   const tileW = 205
@@ -145,13 +168,20 @@ async function renderWrappedCanvasBlob(
   // Top Visual Novels section
   ctx.fillStyle = '#cbd5e1'
   ctx.font = '600 15px system-ui, -apple-system, sans-serif'
-  ctx.fillText('TOP VISUAL NOVELS', 44, 246)
+  ctx.fillText(upper(t('vnHub.wrapped.topVns', 'Top Visual Novels')), 44, 246)
 
   const maxMinutes = wrapped.topVns[0]?.minutes || 1
   if (wrapped.topVns.length === 0) {
     ctx.fillStyle = '#94a3b8'
     ctx.font = '400 18px system-ui, -apple-system, sans-serif'
-    ctx.fillText('No reading sessions logged in this period yet.', 44, 290)
+    ctx.fillText(
+      t(
+        'vnHub.wrapped.empty',
+        'No reading sessions logged in this period yet.'
+      ),
+      44,
+      290
+    )
   } else {
     wrapped.topVns.forEach((vn, idx) => {
       const rowY = 264 + idx * 46
@@ -195,9 +225,17 @@ async function renderWrappedCanvasBlob(
   // Footer
   ctx.fillStyle = '#64748b'
   ctx.font = '500 13px system-ui, -apple-system, sans-serif'
+  const sessionsText = t('vnHub.wrapped.sessionsCount', {
+    count: wrapped.totalSessions,
+    defaultValue_one: '{{count}} session logged',
+    defaultValue_other: '{{count}} sessions logged'
+  })
   const busiestText = wrapped.busiestDay
-    ? `Peak day: ${wrapped.busiestDay.dateKey} (${formatDurationForRpc(wrapped.busiestDay.minutes)})`
-    : `${wrapped.totalSessions} sessions logged`
+    ? t('vnHub.wrapped.peakDay', 'Peak day: {{date}} ({{duration}})', {
+        date: wrapped.busiestDay.dateKey,
+        duration: formatDurationForRpc(wrapped.busiestDay.minutes)
+      })
+    : sessionsText
   ctx.fillText(busiestText, 44, height - 24)
   ctx.textAlign = 'right'
   ctx.fillText('Heroic VN Hub', width - 44, height - 24)
@@ -212,9 +250,11 @@ async function renderWrappedCanvasBlob(
 }
 
 export default function VnWrappedCard({ sessions, matches }: Props) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = getIntlLocale(i18n.language)
   const [period, setPeriod] = useState<VnWrappedPeriod>('month')
   const [statusMessage, setStatusMessage] = useState<string>('')
+  const [statusIsError, setStatusIsError] = useState(false)
   const [exporting, setExporting] = useState(false)
 
   const wrapped = useMemo(
@@ -225,8 +265,9 @@ export default function VnWrappedCard({ sessions, matches }: Props) {
   const handleCopyForDiscord = async () => {
     setExporting(true)
     setStatusMessage('')
+    setStatusIsError(false)
     try {
-      const blob = await renderWrappedCanvasBlob(wrapped, matches)
+      const blob = await renderWrappedCanvasBlob(wrapped, matches, t, locale)
       await navigator.clipboard.write([
         new ClipboardItem({ 'image/png': blob })
       ])
@@ -237,6 +278,7 @@ export default function VnWrappedCard({ sessions, matches }: Props) {
         )
       )
     } catch (error) {
+      setStatusIsError(true)
       setStatusMessage(
         error instanceof Error
           ? error.message
@@ -250,8 +292,9 @@ export default function VnWrappedCard({ sessions, matches }: Props) {
   const handleDownloadPng = async () => {
     setExporting(true)
     setStatusMessage('')
+    setStatusIsError(false)
     try {
-      const blob = await renderWrappedCanvasBlob(wrapped, matches)
+      const blob = await renderWrappedCanvasBlob(wrapped, matches, t, locale)
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = url
@@ -260,6 +303,13 @@ export default function VnWrappedCard({ sessions, matches }: Props) {
       URL.revokeObjectURL(url)
       setStatusMessage(
         t('vnHub.wrapped.downloaded', 'Saved VN Wrapped PNG recap.')
+      )
+    } catch (error) {
+      setStatusIsError(true)
+      setStatusMessage(
+        error instanceof Error
+          ? error.message
+          : t('vnHub.wrapped.downloadFailed', 'Could not save the PNG recap.')
       )
     } finally {
       setExporting(false)
@@ -271,7 +321,11 @@ export default function VnWrappedCard({ sessions, matches }: Props) {
   return (
     <div className="vnWrapped">
       <div className="vnWrapped__toolbar">
-        <div className="vnWrapped__periods" role="group">
+        <div
+          className="vnWrapped__periods"
+          role="group"
+          aria-label={t('vnHub.wrapped.periodLabel', 'Recap period')}
+        >
           {(
             [
               ['week', t('vnHub.wrapped.week', 'This week')],
@@ -284,6 +338,7 @@ export default function VnWrappedCard({ sessions, matches }: Props) {
               key={value}
               size="sm"
               variant={period === value ? 'primary' : 'secondary'}
+              aria-pressed={period === value}
               onClick={() => setPeriod(value)}
             >
               {label}
@@ -312,7 +367,14 @@ export default function VnWrappedCard({ sessions, matches }: Props) {
         </div>
       </div>
 
-      {statusMessage && <p className="vnWrapped__status">{statusMessage}</p>}
+      {statusMessage && (
+        <p
+          role="status"
+          className={`vnWrapped__status${statusIsError ? ' vnWrapped__status--error' : ''}`}
+        >
+          {statusMessage}
+        </p>
+      )}
 
       <div className="vnWrapped__card">
         <div className="vnWrapped__cardHeader">
@@ -347,7 +409,11 @@ export default function VnWrappedCard({ sessions, matches }: Props) {
           </div>
           <div className="vnWrapped__tile">
             <span>{t('vnHub.wrapped.bestStreak', 'Best streak')}</span>
-            <strong>{wrapped.longestStreak}d</strong>
+            <strong>
+              {t('vnHub.wrapped.streakDays', '{{count}}d', {
+                count: wrapped.longestStreak
+              })}
+            </strong>
           </div>
         </div>
 
@@ -396,8 +462,10 @@ export default function VnWrappedCard({ sessions, matches }: Props) {
                     duration: formatDurationForRpc(wrapped.busiestDay.minutes)
                   }
                 )
-              : t('vnHub.wrapped.sessionsCount', '{{count}} sessions logged', {
-                  count: wrapped.totalSessions
+              : t('vnHub.wrapped.sessionsCount', {
+                  count: wrapped.totalSessions,
+                  defaultValue_one: '{{count}} session logged',
+                  defaultValue_other: '{{count}} sessions logged'
                 })}
           </span>
           <span>Heroic VN Hub</span>

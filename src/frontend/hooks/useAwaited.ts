@@ -1,10 +1,4 @@
-import {
-  useEffect,
-  useRef,
-  useState,
-  type Dispatch,
-  type SetStateAction
-} from 'react'
+import { useEffect, useState } from 'react'
 
 /**
  * Asynchronously invokes `getter` with `args` and returns either its return
@@ -27,16 +21,20 @@ export function useAwaited<T, Args extends unknown[]>(
   ...args: Args
 ): T | null {
   const [value, setValue] = useState<T | null>(null)
-  const setValueIfMounted = useRef<Dispatch<SetStateAction<T | null>>>(setValue)
 
   useEffect(() => {
-    void getter(...args).then((result) => setValueIfMounted.current(result))
-    return () => {
-      // TODO: Send signal to BE to abort the promise
-      setValueIfMounted.current = () => {
-        // We want to do nothing with the value here, since the component
-        // requesting it no longer exists
+    let current = true
+    setValue(null)
+    void getter(...args).then(
+      (result) => {
+        if (current) setValue(() => result)
+      },
+      (error) => {
+        if (current) console.error('Failed to load requested data', error)
       }
+    )
+    return () => {
+      current = false
     }
     // `args` is generated dynamically, so its identity will always change between function calls
     // Adding it to the dependency array directly will thus cause an infinite re-render

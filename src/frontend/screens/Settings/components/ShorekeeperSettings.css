@@ -23,3 +23,12 @@
   flex-wrap: wrap;
   margin-top: var(--space-xs);
 }
+
+/* Line the buttons up with the input box, not the field wrapper's padding */
+.shorekeeperSettings .shorekeeperSettings__tokenInput .textInputFieldWrapper {
+  padding-bottom: 0;
+}
+
+.shorekeeperSettings__tokenRow > button {
+  min-height: var(--field-height);
+}

@@ -1,5 +1,5 @@
 import { createWriteStream, existsSync } from 'graceful-fs'
-import { mkdir, rm, stat } from 'node:fs/promises'
+import { mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -21,6 +21,61 @@ import {
 
 function emitProgress(progress: ShorekeeperTransferProgress) {
   sendFrontendMessage('shorekeeperTransferProgress', progress)
+}
+
+async function findInstalledExecutable(
+  folder: string
+): Promise<string | undefined> {
+  const extensions = ['.exe', '.appimage', '.sh']
+  const ignoredPatterns = [
+    /unins/i,
+    /setup/i,
+    /install/i,
+    /redist/i,
+    /vcredist/i,
+    /directx/i,
+    /dxsetup/i,
+    /crashreport/i,
+    /config/i
+  ]
+  let visited = 0
+  let best: { relativePath: string; score: number } | undefined
+
+  async function walk(relativeDir: string, depth: number) {
+    let entries
+    try {
+      entries = await readdir(join(folder, relativeDir), {
+        withFileTypes: true
+      })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      // Bound traversal, including directories, and never follow symlinks.
+      if (++visited > 10000) return
+      if (entry.name.startsWith('.')) continue
+      const relativePath = relativeDir
+        ? `${relativeDir}/${entry.name}`
+        : entry.name
+      if (entry.isDirectory() && depth < 4) {
+        await walk(relativePath, depth + 1)
+      } else if (entry.isFile()) {
+        const lower = entry.name.toLowerCase()
+        if (!extensions.some((ext) => lower.endsWith(ext))) continue
+        const ignored = ignoredPatterns.some((pattern) =>
+          pattern.test(entry.name)
+        )
+        const score =
+          (ignored ? -100 : 0) -
+          (depth + 1) * 10 +
+          (lower.endsWith('.exe') ? 5 : 0)
+        if (!best || score > best.score) best = { relativePath, score }
+      }
+    }
+  }
+
+  await walk('', 0)
+  return best?.relativePath
 }
 
 export async function installShorekeeperGameLocally(
@@ -144,9 +199,17 @@ export async function installShorekeeperGameLocally(
       finalFolder = extracted.folderPath
     }
 
-    const executablePath = sk.executableRelPath
-      ? join(finalFolder, ...sk.executableRelPath.split('/').filter(Boolean))
-      : game.install.executable
+    let executableRelPath = sk.executableRelPath
+    let executablePath = executableRelPath
+      ? join(finalFolder, ...executableRelPath.split('/').filter(Boolean))
+      : undefined
+    if (!executablePath || !existsSync(executablePath)) {
+      const found = await findInstalledExecutable(finalFolder)
+      if (found) {
+        executableRelPath = found
+        executablePath = join(finalFolder, ...found.split('/'))
+      }
+    }
 
     games[index] = {
       ...game,
@@ -163,6 +226,7 @@ export async function installShorekeeperGameLocally(
       },
       shorekeeper: {
         ...sk,
+        executableRelPath,
         mode: 'cached',
         lastSyncedAt: new Date().toISOString()
       }

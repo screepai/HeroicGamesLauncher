@@ -129,6 +129,11 @@ jest.mock('backend/local_library_archive', () => ({
   extractLocalLibraryArchive: jest.fn()
 }))
 
+import {
+  extractLocalLibraryArchive,
+  listLocalLibraryArchive
+} from 'backend/local_library_archive'
+import * as client from '../client'
 import { testShorekeeperConnection } from '../client'
 import {
   installShorekeeperGameLocally,
@@ -339,4 +344,68 @@ describe('Shorekeeper hybrid client + daemon integration', () => {
       join(serverLibraryDir, 'White Album 2')
     )
   })
+})
+
+describe('Shorekeeper archive executable resolution', () => {
+  beforeEach(async () => {
+    mockInstallPath = await mkdtemp(join(tmpdir(), 'heroic-sk-executable-'))
+  })
+
+  afterEach(async () => {
+    jest.restoreAllMocks()
+    await rm(mockInstallPath, { recursive: true, force: true })
+  })
+
+  it.each([undefined, 'missing.exe', 'preferred.sh'])(
+    'resolves archive executables while preserving an existing path (%s)',
+    async (executableRelPath) => {
+      const game = {
+        app_name: 'moonlit',
+        title: 'Moonlit Archive',
+        install: {},
+        shorekeeper: {
+          id: 'moonlit',
+          isArchive: true,
+          relativePath: 'Moonlit Archive.zip'
+        }
+      } as GameInfo
+      mockGames = [game]
+      jest.spyOn(client, 'fetchShorekeeperManifest').mockResolvedValue({
+        isArchive: true,
+        files: [{ relativePath: 'Moonlit Archive.zip', size: 7 }]
+      } as Awaited<ReturnType<typeof client.fetchShorekeeperManifest>>)
+      jest
+        .spyOn(client, 'shorekeeperFetch')
+        .mockResolvedValue(new Response('archive'))
+      expect(game.shorekeeper?.isArchive).toBe(true)
+      game.shorekeeper!.executableRelPath = executableRelPath
+      jest.mocked(listLocalLibraryArchive).mockResolvedValue([])
+      const folderPath = join(mockInstallPath, game.title)
+      jest
+        .mocked(extractLocalLibraryArchive)
+        .mockImplementationOnce(async () => {
+          await mkdir(join(folderPath, 'bin'), { recursive: true })
+          for (const name of [
+            'Moonlit.exe',
+            'unins000.exe',
+            'preferred.sh',
+            'assets.pak',
+            'bin/Other.exe'
+          ]) {
+            await writeFile(join(folderPath, name), name)
+          }
+          return { folderPath, title: game.title }
+        })
+
+      const result = await installShorekeeperGameLocally(game.app_name)
+      expect(result.status).toBe('done')
+      const installed = mockGames.find(
+        (entry) => entry.app_name === game.app_name
+      )!
+      const expected =
+        executableRelPath === 'preferred.sh' ? 'preferred.sh' : 'Moonlit.exe'
+      expect(installed.install.executable).toBe(join(folderPath, expected))
+      expect(installed.shorekeeper?.executableRelPath).toBe(expected)
+    }
+  )
 })

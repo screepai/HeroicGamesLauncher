@@ -1,6 +1,13 @@
 import './index.css'
 
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Copy,
@@ -13,6 +20,7 @@ import {
 } from 'lucide-react'
 import type { CapturedScreenshot } from 'common/types/screenshots'
 import { Button, TextInputField } from 'frontend/components/UI'
+import ContextProvider from 'frontend/state/ContextProvider'
 import {
   Modal,
   ModalContent,
@@ -38,6 +46,10 @@ interface CropRect {
   h: number
 }
 
+type HistoryEntry =
+  | { kind: 'region' }
+  | { kind: 'crop'; previous: CropRect | null }
+
 interface Props {
   screenshot: CapturedScreenshot
   dataUrl: string
@@ -59,6 +71,80 @@ function normalizeRect(
   }
 }
 
+function applyRegion(
+  target: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  region: RectRegion
+) {
+  if (region.w < 4 || region.h < 4) {
+    return
+  }
+  const baseWidth = target.width
+  const baseHeight = target.height
+  const rx = Math.max(0, Math.floor(region.x))
+  const ry = Math.max(0, Math.floor(region.y))
+  const rw = Math.min(baseWidth - rx, Math.ceil(region.w))
+  const rh = Math.min(baseHeight - ry, Math.ceil(region.h))
+  if (rw <= 0 || rh <= 0) {
+    return
+  }
+
+  if (region.mode === 'blur') {
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(rx, ry, rw, rh)
+    ctx.clip()
+    ctx.filter = `blur(${Math.max(4, region.strength)}px)`
+    ctx.drawImage(img, 0, 0, baseWidth, baseHeight)
+    ctx.restore()
+  } else {
+    const blockSize = Math.max(6, Math.round(region.strength))
+    const smallW = Math.max(1, Math.ceil(rw / blockSize))
+    const smallH = Math.max(1, Math.ceil(rh / blockSize))
+    const tiny = document.createElement('canvas')
+    tiny.width = smallW
+    tiny.height = smallH
+    const tinyCtx = tiny.getContext('2d')
+    if (tinyCtx) {
+      tinyCtx.drawImage(target, rx, ry, rw, rh, 0, 0, smallW, smallH)
+      ctx.save()
+      ctx.imageSmoothingEnabled = false
+      ctx.drawImage(tiny, 0, 0, smallW, smallH, rx, ry, rw, rh)
+      ctx.restore()
+    }
+  }
+}
+
+// Draws the meme captions inside `area` (the full image, or the crop rect).
+// The export and the preview both go through here so they always match.
+function drawCaptions(
+  ctx: CanvasRenderingContext2D,
+  area: CropRect,
+  topCaption: string,
+  bottomCaption: string
+) {
+  const outW = Math.round(area.w)
+  const outH = Math.round(area.h)
+  const fontSize = Math.max(24, Math.round(outH * 0.065))
+  const draw = (text: string, y: number, baseline: CanvasTextBaseline) => {
+    const trimmed = text.trim()
+    if (!trimmed) return
+    ctx.save()
+    ctx.font = `900 ${fontSize}px Impact, "Arial Black", sans-serif`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = baseline
+    ctx.lineWidth = Math.max(3, Math.round(fontSize * 0.12))
+    ctx.strokeStyle = '#000000'
+    ctx.fillStyle = '#ffffff'
+    ctx.strokeText(trimmed.toUpperCase(), area.x + outW / 2, y, outW - 32)
+    ctx.fillText(trimmed.toUpperCase(), area.x + outW / 2, y, outW - 32)
+    ctx.restore()
+  }
+  draw(topCaption, area.y + Math.round(outH * 0.04), 'top')
+  draw(bottomCaption, area.y + Math.round(outH * 0.96), 'bottom')
+}
+
 export default function ScreenshotEditorModal({
   screenshot,
   dataUrl,
@@ -66,13 +152,15 @@ export default function ScreenshotEditorModal({
   onSaved
 }: Props) {
   const { t } = useTranslation()
-  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const { showDialogModal } = useContext(ContextProvider)
+  const [canvasEl, setCanvasEl] = useState<HTMLCanvasElement | null>(null)
   const imageRef = useRef<HTMLImageElement | null>(null)
 
   const [tool, setTool] = useState<EditorTool>('blur')
   const [strength, setStrength] = useState(18)
   const [regions, setRegions] = useState<RectRegion[]>([])
   const [cropRect, setCropRect] = useState<CropRect | null>(null)
+  const [history, setHistory] = useState<HistoryEntry[]>([])
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(
     null
   )
@@ -84,7 +172,14 @@ export default function ScreenshotEditorModal({
   const [bottomCaption, setBottomCaption] = useState('')
   const [saving, setSaving] = useState(false)
   const [statusMessage, setStatusMessage] = useState('')
+  const [statusIsError, setStatusIsError] = useState(false)
   const [imageReady, setImageReady] = useState(false)
+
+  const dirty =
+    regions.length > 0 ||
+    cropRect !== null ||
+    topCaption.trim() !== '' ||
+    bottomCaption.trim() !== ''
 
   useEffect(() => {
     const img = new Image()
@@ -95,160 +190,135 @@ export default function ScreenshotEditorModal({
     img.src = dataUrl
   }, [dataUrl])
 
+  // The image with all committed regions applied. Rebuilt only when the
+  // regions change, so pointer moves and caption typing stay cheap.
+  const processedCanvas = useMemo(() => {
+    const img = imageRef.current
+    if (!imageReady || !img) {
+      return null
+    }
+    const canvas = document.createElement('canvas')
+    canvas.width = img.naturalWidth || img.width
+    canvas.height = img.naturalHeight || img.height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) {
+      return null
+    }
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+    for (const region of regions) {
+      applyRegion(canvas, ctx, img, region)
+    }
+    return canvas
+  }, [imageReady, regions])
+
   const renderToCanvas = useCallback(
-    (
-      canvas: HTMLCanvasElement,
-      img: HTMLImageElement,
-      includeOverlay: boolean
-    ) => {
+    (canvas: HTMLCanvasElement, includeOverlay: boolean) => {
+      const img = imageRef.current
       const ctx = canvas.getContext('2d')
-      if (!ctx) {
+      if (!ctx || !img || !processedCanvas) {
         return
       }
 
-      const activeCrop =
-        !includeOverlay && cropRect && cropRect.w >= 10 && cropRect.h >= 10
-          ? cropRect
-          : null
+      const baseWidth = processedCanvas.width
+      const baseHeight = processedCanvas.height
+      const committedCrop =
+        cropRect && cropRect.w >= 10 && cropRect.h >= 10 ? cropRect : null
 
-      const baseWidth = img.naturalWidth || img.width
-      const baseHeight = img.naturalHeight || img.height
-
-      const workCanvas = document.createElement('canvas')
-      workCanvas.width = baseWidth
-      workCanvas.height = baseHeight
-      const workCtx = workCanvas.getContext('2d')
-      if (!workCtx) {
-        return
-      }
-
-      workCtx.drawImage(img, 0, 0, baseWidth, baseHeight)
-
-      const allRegions =
-        includeOverlay && dragStart && dragCurrent && tool !== 'crop'
-          ? [
-              ...regions,
-              {
-                ...normalizeRect(
-                  dragStart.x,
-                  dragStart.y,
-                  dragCurrent.x,
-                  dragCurrent.y
-                ),
-                mode: tool,
-                strength
-              }
-            ]
-          : regions
-
-      for (const region of allRegions) {
-        if (region.w < 4 || region.h < 4) {
-          continue
-        }
-        const rx = Math.max(0, Math.floor(region.x))
-        const ry = Math.max(0, Math.floor(region.y))
-        const rw = Math.min(baseWidth - rx, Math.ceil(region.w))
-        const rh = Math.min(baseHeight - ry, Math.ceil(region.h))
-        if (rw <= 0 || rh <= 0) {
-          continue
-        }
-
-        if (region.mode === 'blur') {
-          workCtx.save()
-          workCtx.beginPath()
-          workCtx.rect(rx, ry, rw, rh)
-          workCtx.clip()
-          workCtx.filter = `blur(${Math.max(4, region.strength)}px)`
-          workCtx.drawImage(img, 0, 0, baseWidth, baseHeight)
-          workCtx.restore()
+      if (!includeOverlay) {
+        // Export: crop first, captions relative to the crop.
+        const outW = committedCrop ? Math.round(committedCrop.w) : baseWidth
+        const outH = committedCrop ? Math.round(committedCrop.h) : baseHeight
+        canvas.width = outW
+        canvas.height = outH
+        ctx.clearRect(0, 0, outW, outH)
+        if (committedCrop) {
+          ctx.drawImage(
+            processedCanvas,
+            committedCrop.x,
+            committedCrop.y,
+            committedCrop.w,
+            committedCrop.h,
+            0,
+            0,
+            outW,
+            outH
+          )
         } else {
-          const blockSize = Math.max(6, Math.round(region.strength))
-          const smallW = Math.max(1, Math.ceil(rw / blockSize))
-          const smallH = Math.max(1, Math.ceil(rh / blockSize))
-          const tiny = document.createElement('canvas')
-          tiny.width = smallW
-          tiny.height = smallH
-          const tinyCtx = tiny.getContext('2d')
-          if (tinyCtx) {
-            tinyCtx.drawImage(workCanvas, rx, ry, rw, rh, 0, 0, smallW, smallH)
-            workCtx.save()
-            workCtx.imageSmoothingEnabled = false
-            workCtx.drawImage(tiny, 0, 0, smallW, smallH, rx, ry, rw, rh)
-            workCtx.restore()
-          }
+          ctx.drawImage(processedCanvas, 0, 0)
         }
-      }
-
-      const outW = activeCrop ? Math.round(activeCrop.w) : baseWidth
-      const outH = activeCrop ? Math.round(activeCrop.h) : baseHeight
-      canvas.width = outW
-      canvas.height = outH
-
-      ctx.clearRect(0, 0, outW, outH)
-      if (activeCrop) {
-        ctx.drawImage(
-          workCanvas,
-          activeCrop.x,
-          activeCrop.y,
-          activeCrop.w,
-          activeCrop.h,
-          0,
-          0,
-          outW,
-          outH
+        drawCaptions(
+          ctx,
+          { x: 0, y: 0, w: outW, h: outH },
+          topCaption,
+          bottomCaption
         )
-      } else {
-        ctx.drawImage(workCanvas, 0, 0)
+        return
       }
 
-      // Draw meme captions
-      const drawCaption = (
-        text: string,
-        y: number,
-        baseline: CanvasTextBaseline
-      ) => {
-        const trimmed = text.trim()
-        if (!trimmed) return
-        const fontSize = Math.max(24, Math.round(outH * 0.065))
+      // Preview: cached image plus only the in-progress region's effect.
+      if (canvas.width !== baseWidth || canvas.height !== baseHeight) {
+        canvas.width = baseWidth
+        canvas.height = baseHeight
+      }
+      ctx.clearRect(0, 0, baseWidth, baseHeight)
+      ctx.drawImage(processedCanvas, 0, 0)
+
+      if (dragStart && dragCurrent && tool !== 'crop') {
+        applyRegion(canvas, ctx, img, {
+          ...normalizeRect(
+            dragStart.x,
+            dragStart.y,
+            dragCurrent.x,
+            dragCurrent.y
+          ),
+          mode: tool,
+          strength
+        })
+      }
+
+      const previewCrop =
+        tool === 'crop' && dragStart && dragCurrent
+          ? normalizeRect(
+              dragStart.x,
+              dragStart.y,
+              dragCurrent.x,
+              dragCurrent.y
+            )
+          : cropRect
+      const hasPreviewCrop =
+        previewCrop !== null && previewCrop.w >= 4 && previewCrop.h >= 4
+
+      if (hasPreviewCrop) {
+        // Dim everything outside the area that will be kept.
         ctx.save()
-        ctx.font = `900 ${fontSize}px Impact, "Arial Black", sans-serif`
-        ctx.textAlign = 'center'
-        ctx.textBaseline = baseline
-        ctx.lineWidth = Math.max(3, Math.round(fontSize * 0.12))
-        ctx.strokeStyle = '#000000'
-        ctx.fillStyle = '#ffffff'
-        ctx.strokeText(trimmed.toUpperCase(), outW / 2, y, outW - 32)
-        ctx.fillText(trimmed.toUpperCase(), outW / 2, y, outW - 32)
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.55)'
+        ctx.beginPath()
+        ctx.rect(0, 0, baseWidth, baseHeight)
+        ctx.rect(previewCrop.x, previewCrop.y, previewCrop.w, previewCrop.h)
+        ctx.fill('evenodd')
         ctx.restore()
       }
 
-      drawCaption(topCaption, Math.round(outH * 0.04), 'top')
-      drawCaption(bottomCaption, Math.round(outH * 0.96), 'bottom')
+      // Same placement as the export: relative to the committed crop.
+      drawCaptions(
+        ctx,
+        committedCrop ?? { x: 0, y: 0, w: baseWidth, h: baseHeight },
+        topCaption,
+        bottomCaption
+      )
 
-      if (includeOverlay) {
-        const previewCrop =
-          tool === 'crop' && dragStart && dragCurrent
-            ? normalizeRect(
-                dragStart.x,
-                dragStart.y,
-                dragCurrent.x,
-                dragCurrent.y
-              )
-            : cropRect
-
-        if (previewCrop && previewCrop.w >= 4 && previewCrop.h >= 4) {
-          ctx.save()
-          ctx.strokeStyle = '#38bdf8'
-          ctx.lineWidth = 3
-          ctx.setLineDash([8, 6])
-          ctx.strokeRect(
-            previewCrop.x,
-            previewCrop.y,
-            previewCrop.w,
-            previewCrop.h
-          )
-          ctx.restore()
-        }
+      if (hasPreviewCrop) {
+        ctx.save()
+        ctx.strokeStyle = '#38bdf8'
+        ctx.lineWidth = 3
+        ctx.setLineDash([8, 6])
+        ctx.strokeRect(
+          previewCrop.x,
+          previewCrop.y,
+          previewCrop.w,
+          previewCrop.h
+        )
+        ctx.restore()
       }
     },
     [
@@ -256,7 +326,7 @@ export default function ScreenshotEditorModal({
       cropRect,
       dragCurrent,
       dragStart,
-      regions,
+      processedCanvas,
       strength,
       tool,
       topCaption
@@ -264,17 +334,14 @@ export default function ScreenshotEditorModal({
   )
 
   useEffect(() => {
-    if (!imageReady || !canvasRef.current || !imageRef.current) {
+    if (!canvasEl) {
       return
     }
-    renderToCanvas(canvasRef.current, imageRef.current, true)
-  }, [imageReady, renderToCanvas])
+    renderToCanvas(canvasEl, true)
+  }, [canvasEl, renderToCanvas])
 
   const getCanvasCoords = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current
-    if (!canvas) {
-      return { x: 0, y: 0 }
-    }
+    const canvas = event.currentTarget
     const rect = canvas.getBoundingClientRect()
     const scaleX = canvas.width / rect.width
     const scaleY = canvas.height / rect.height
@@ -298,10 +365,14 @@ export default function ScreenshotEditorModal({
     setDragCurrent(getCanvasCoords(event))
   }
 
+  const cancelDrag = () => {
+    setDragStart(null)
+    setDragCurrent(null)
+  }
+
   const handlePointerUp = () => {
     if (!dragStart || !dragCurrent) {
-      setDragStart(null)
-      setDragCurrent(null)
+      cancelDrag()
       return
     }
     const rect = normalizeRect(
@@ -312,13 +383,40 @@ export default function ScreenshotEditorModal({
     )
     if (rect.w >= 8 && rect.h >= 8) {
       if (tool === 'crop') {
+        setHistory((prev) => [...prev, { kind: 'crop', previous: cropRect }])
         setCropRect(rect)
       } else {
+        setHistory((prev) => [...prev, { kind: 'region' }])
         setRegions((prev) => [...prev, { ...rect, mode: tool, strength }])
       }
     }
-    setDragStart(null)
-    setDragCurrent(null)
+    cancelDrag()
+  }
+
+  const handleUndo = () => {
+    const last = history[history.length - 1]
+    if (!last) {
+      return
+    }
+    setHistory((prev) => prev.slice(0, -1))
+    if (last.kind === 'region') {
+      setRegions((prev) => prev.slice(0, -1))
+    } else {
+      setCropRect(last.previous)
+    }
+  }
+
+  const handleReset = () => {
+    setRegions([])
+    setCropRect(null)
+    setHistory([])
+    setTopCaption('')
+    setBottomCaption('')
+  }
+
+  const showStatus = (message: string, isError = false) => {
+    setStatusMessage(message)
+    setStatusIsError(isError)
   }
 
   const exportEditedDataUrl = (): string | null => {
@@ -326,33 +424,45 @@ export default function ScreenshotEditorModal({
       return null
     }
     const exportCanvas = document.createElement('canvas')
-    renderToCanvas(exportCanvas, imageRef.current, false)
+    renderToCanvas(exportCanvas, false)
     return exportCanvas.toDataURL('image/png')
   }
 
   const handleCopyToClipboard = async () => {
-    const exported = exportEditedDataUrl()
-    if (!exported) {
-      return
-    }
-    const ok = await window.api.screenshots.copyToClipboard(exported)
-    setStatusMessage(
-      ok
-        ? t(
+    try {
+      const exported = exportEditedDataUrl()
+      if (!exported) {
+        return
+      }
+      const ok = await window.api.screenshots.copyToClipboard(exported)
+      if (ok) {
+        showStatus(
+          t(
             'screenshots.editor.copied',
             'Copied to clipboard — ready to paste into Discord!'
           )
-        : t('screenshots.editor.copyFailed', 'Could not copy to clipboard.')
-    )
+        )
+      } else {
+        showStatus(
+          t('screenshots.editor.copyFailed', 'Could not copy to clipboard.'),
+          true
+        )
+      }
+    } catch {
+      showStatus(
+        t('screenshots.editor.copyFailed', 'Could not copy to clipboard.'),
+        true
+      )
+    }
   }
 
   const handleSaveCopy = async (replaceOriginal: boolean) => {
-    const exported = exportEditedDataUrl()
-    if (!exported) {
-      return
-    }
     setSaving(true)
     try {
+      const exported = exportEditedDataUrl()
+      if (!exported) {
+        return
+      }
       const saved = await window.api.screenshots.saveEdited({
         appName: screenshot.appName,
         runner: screenshot.runner,
@@ -362,13 +472,86 @@ export default function ScreenshotEditorModal({
       })
       onSaved(saved)
       onClose()
+    } catch {
+      showStatus(
+        t(
+          'screenshots.editor.saveFailed',
+          'Could not save the screenshot. Please try again.'
+        ),
+        true
+      )
     } finally {
       setSaving(false)
     }
   }
 
+  const handleOverwrite = () => {
+    showDialogModal({
+      title: t('screenshots.editor.overwriteTitle', 'Overwrite screenshot'),
+      message: t(
+        'screenshots.editor.overwriteConfirm',
+        "Replace the original screenshot? This can't be undone."
+      ),
+      type: 'MESSAGE',
+      buttons: [
+        {
+          text: t('screenshots.editor.overwriteAction', 'Replace'),
+          variant: 'dangerSubtle',
+          onClick: () => void handleSaveCopy(true)
+        },
+        { text: t('box.cancel', 'Cancel'), variant: 'secondary' }
+      ]
+    })
+  }
+
+  // Keeps the editor open and asks first when there are unsaved edits.
+  const handleCloseRequest = () => {
+    if (!dirty) return true
+    showDialogModal({
+      title: t('screenshots.editor.discardTitle', 'Discard changes?'),
+      message: t(
+        'screenshots.editor.discardConfirm',
+        'You have unsaved edits. Discard changes?'
+      ),
+      type: 'MESSAGE',
+      buttons: [
+        {
+          text: t('screenshots.editor.discardAction', 'Discard'),
+          variant: 'dangerSubtle',
+          onClick: onClose
+        },
+        {
+          text: t('screenshots.editor.keepEditing', 'Keep editing'),
+          variant: 'secondary'
+        }
+      ]
+    })
+    return false
+  }
+
+  const canvasLabel = {
+    blur: t(
+      'screenshots.editor.canvasLabelBlur',
+      'Screenshot preview. Spoiler blur tool selected: drag on the image to blur a region.'
+    ),
+    pixelate: t(
+      'screenshots.editor.canvasLabelPixelate',
+      'Screenshot preview. Pixelate tool selected: drag on the image to pixelate a region.'
+    ),
+    crop: t(
+      'screenshots.editor.canvasLabelCrop',
+      'Screenshot preview. Crop tool selected: drag on the image to mark the area to keep.'
+    )
+  }[tool]
+
   return (
-    <Modal onClose={onClose} showCloseButton size="lg">
+    <Modal
+      onClose={onClose}
+      onCloseRequest={handleCloseRequest}
+      showCloseButton
+      size="lg"
+      disableBackdropClose={dirty}
+    >
       <ModalHeader>
         {t('screenshots.editor.title', 'Spoiler & Screenshot Editor')} —{' '}
         {screenshot.title}
@@ -381,6 +564,7 @@ export default function ScreenshotEditorModal({
                 size="sm"
                 variant={tool === 'blur' ? 'primary' : 'secondary'}
                 icon={<EyeOff size={15} />}
+                aria-pressed={tool === 'blur'}
                 onClick={() => setTool('blur')}
               >
                 {t('screenshots.editor.blur', 'Spoiler blur')}
@@ -389,6 +573,7 @@ export default function ScreenshotEditorModal({
                 size="sm"
                 variant={tool === 'pixelate' ? 'primary' : 'secondary'}
                 icon={<Grid2x2 size={15} />}
+                aria-pressed={tool === 'pixelate'}
                 onClick={() => setTool('pixelate')}
               >
                 {t('screenshots.editor.pixelate', 'Pixelate')}
@@ -397,6 +582,7 @@ export default function ScreenshotEditorModal({
                 size="sm"
                 variant={tool === 'crop' ? 'primary' : 'secondary'}
                 icon={<Crop size={15} />}
+                aria-pressed={tool === 'crop'}
                 onClick={() => setTool('crop')}
               >
                 {t('screenshots.editor.crop', 'Crop')}
@@ -417,8 +603,8 @@ export default function ScreenshotEditorModal({
                 size="sm"
                 variant="ghost"
                 icon={<Undo2 size={15} />}
-                disabled={regions.length === 0}
-                onClick={() => setRegions((prev) => prev.slice(0, -1))}
+                disabled={history.length === 0}
+                onClick={handleUndo}
               >
                 {t('screenshots.editor.undo', 'Undo')}
               </Button>
@@ -426,12 +612,7 @@ export default function ScreenshotEditorModal({
                 size="sm"
                 variant="ghost"
                 icon={<RotateCcw size={15} />}
-                onClick={() => {
-                  setRegions([])
-                  setCropRect(null)
-                  setTopCaption('')
-                  setBottomCaption('')
-                }}
+                onClick={handleReset}
               >
                 {t('screenshots.editor.reset', 'Reset')}
               </Button>
@@ -440,11 +621,14 @@ export default function ScreenshotEditorModal({
 
           <div className="screenshotEditor__canvasWrap">
             <canvas
-              ref={canvasRef}
+              ref={setCanvasEl}
               className="screenshotEditor__canvas"
+              role="img"
+              aria-label={canvasLabel}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
+              onPointerCancel={cancelDrag}
             />
           </div>
 
@@ -477,9 +661,16 @@ export default function ScreenshotEditorModal({
             />
           </div>
 
-          {statusMessage && (
-            <span className="screenshotEditor__status">{statusMessage}</span>
-          )}
+          <span
+            className={
+              statusIsError
+                ? 'screenshotEditor__status screenshotEditor__status--error'
+                : 'screenshotEditor__status'
+            }
+            role="status"
+          >
+            {statusMessage}
+          </span>
         </div>
       </ModalContent>
       <ModalFooter>
@@ -494,7 +685,7 @@ export default function ScreenshotEditorModal({
           variant="secondary"
           disabled={saving}
           icon={<Save size={16} />}
-          onClick={() => void handleSaveCopy(true)}
+          onClick={handleOverwrite}
         >
           {t('screenshots.editor.overwrite', 'Overwrite')}
         </Button>

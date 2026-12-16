@@ -8,6 +8,8 @@ import { logWarning, LogPrefix } from 'backend/logger'
 
 const VNDB_CHARACTER_ENDPOINT = 'https://api.vndb.org/kana/character'
 const CACHE_TTL_MS = 30 * 60 * 1000
+// Up to 40 character descriptions and portrait URLs per novel.
+const MAX_CACHED_NOVELS = 32
 
 interface RawVndbCharacter {
   id: string
@@ -142,6 +144,9 @@ export async function getVndbCharacters(
     cached &&
     Date.now() - cached.fetchedAt < CACHE_TTL_MS
   ) {
+    // Move a cache hit to the end without extending its freshness.
+    characterCache.delete(vnId)
+    characterCache.set(vnId, cached)
     return { vnId, characters: cached.characters }
   }
 
@@ -167,7 +172,17 @@ export async function getVndbCharacters(
 
     const data = (await res.json()) as { results?: RawVndbCharacter[] }
     const characters = normalizeVndbCharacters(vnId, data.results ?? [])
-    characterCache.set(vnId, { fetchedAt: Date.now(), characters })
+    const fetchedAt = Date.now()
+    for (const [key, entry] of characterCache) {
+      if (key === vnId || fetchedAt - entry.fetchedAt >= CACHE_TTL_MS) {
+        characterCache.delete(key)
+      }
+    }
+    if (characterCache.size >= MAX_CACHED_NOVELS) {
+      const oldest = characterCache.keys().next().value
+      if (oldest) characterCache.delete(oldest)
+    }
+    characterCache.set(vnId, { fetchedAt, characters })
     return { vnId, characters }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)

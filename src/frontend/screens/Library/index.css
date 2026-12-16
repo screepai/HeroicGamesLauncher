@@ -137,3 +137,31 @@ body:has(.libraryStickyTop) {
   justify-content: flex-end;
   margin-inline-start: auto;
 }
+
+/* An out-of-flow cell measures the real cover or list row at this grid width. */
+.gameList,
+.gameListLayout {
+  position: relative;
+}
+
+.gameList > .cardSizeProbe,
+.gameListLayout > .cardSizeProbe {
+  position: absolute;
+  grid-column: 1 / 2;
+  inset-block-start: 0;
+  height: auto;
+  visibility: hidden;
+  pointer-events: none;
+  animation: none;
+}
+
+.gameListLayout > .cardSizeProbe::before {
+  content: '';
+  width: var(--list-thumb-width);
+  aspect-ratio: 16 / 9;
+}
+
+.gameListSpacer {
+  grid-column: 1 / -1;
+  overflow-anchor: none;
+}

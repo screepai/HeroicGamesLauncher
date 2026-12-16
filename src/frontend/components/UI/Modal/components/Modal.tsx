@@ -26,6 +26,8 @@ interface ModalProps {
   className?: string
   disableBackdropClose?: boolean
   disableEscapeKeyDown?: boolean
+  /** Called before closing; return false to keep the modal open. */
+  onCloseRequest?: () => boolean
 }
 
 export const Modal: React.FC<ModalProps> = ({
@@ -37,7 +39,8 @@ export const Modal: React.FC<ModalProps> = ({
   showCloseButton = false,
   className,
   disableBackdropClose = false,
-  disableEscapeKeyDown = false
+  disableEscapeKeyDown = false,
+  onCloseRequest
 }) => {
   const [open, setOpen] = useState(true)
   const { disableDialogBackdropClose } = useContext(ContextProvider)
@@ -58,9 +61,10 @@ export const Modal: React.FC<ModalProps> = ({
   }, [])
 
   const close = useCallback(() => {
+    if (onCloseRequest && !onCloseRequest()) return
     setOpen(false)
     onClose()
-  }, [onClose])
+  }, [onClose, onCloseRequest])
 
   return (
     <MuiDialog

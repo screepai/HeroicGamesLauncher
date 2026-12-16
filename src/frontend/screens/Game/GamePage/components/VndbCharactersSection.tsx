@@ -9,13 +9,6 @@ interface Props {
   vnId?: string | null
 }
 
-const ROLE_LABELS: Record<VndbCharacterRole, string> = {
-  main: 'Protagonist',
-  primary: 'Main',
-  side: 'Side',
-  appears: 'Appears'
-}
-
 function formatBirthday(birthday?: [number, number] | null): string | null {
   if (!birthday) return null
   const [month, day] = birthday
@@ -79,6 +72,15 @@ export default function VndbCharactersSection({ vnId }: Props) {
     })
   }, [characters, showSpoilers, roleFilter])
 
+  const roleLabels: Record<VndbCharacterRole, string> = {
+    main: t('vndb.characters.role.main', 'Protagonist'),
+    primary: t('vndb.characters.role.primary', 'Main'),
+    side: t('vndb.characters.role.side', 'Side'),
+    appears: t('vndb.characters.role.appears', 'Appears')
+  }
+
+  const spoilerToken = t('vndb.characters.spoilerHidden', '[spoiler hidden]')
+
   if (!vnId || (!loading && !error && characters.length === 0)) {
     return null
   }
@@ -98,12 +100,17 @@ export default function VndbCharactersSection({ vnId }: Props) {
           </h3>
         </div>
         <div className="vndbCharactersSection__controls">
-          <div className="vndbCharactersSection__filters" role="group">
+          <div
+            className="vndbCharactersSection__filters"
+            role="group"
+            aria-label={t('vndb.characters.filterLabel', 'Filter by role')}
+          >
             {(['all', 'main', 'side'] as const).map((filter) => (
               <Button
                 key={filter}
                 size="sm"
                 variant={roleFilter === filter ? 'primary' : 'ghost'}
+                aria-pressed={roleFilter === filter}
                 onClick={() => setRoleFilter(filter)}
               >
                 {filter === 'all'
@@ -154,39 +161,69 @@ export default function VndbCharactersSection({ vnId }: Props) {
               birthday
                 ? `${t('vndb.characters.birthday', 'B-day')}: ${birthday}`
                 : null,
-              char.height ? `${char.height} cm` : null,
-              char.bloodType ? `Type ${char.bloodType.toUpperCase()}` : null
+              char.height
+                ? t('vndb.characters.heightCm', '{{height}} cm', {
+                    height: char.height
+                  })
+                : null,
+              char.bloodType
+                ? t('vndb.characters.bloodType', 'Type {{type}}', {
+                    type: char.bloodType.toUpperCase()
+                  })
+                : null
             ].filter(Boolean)
 
             return (
               <article key={char.id} className="vndbCharacterCard">
-                <div
-                  className={`vndbCharacterCard__portrait ${isNsfwBlurred ? 'is-nsfw' : ''}`}
-                  onClick={() => {
-                    if (isNsfwBlurred) {
-                      setRevealedNsfw((prev) => ({ ...prev, [char.id]: true }))
-                    }
-                  }}
-                  title={
-                    isNsfwBlurred
-                      ? t(
-                          'vndb.characters.clickReveal',
-                          'Click to reveal NSFW portrait'
-                        )
-                      : undefined
-                  }
-                >
-                  {char.imageUrl ? (
-                    <img src={char.imageUrl} alt={char.name} loading="lazy" />
+                {(() => {
+                  const portraitContent = (
+                    <>
+                      {char.imageUrl ? (
+                        <img
+                          src={char.imageUrl}
+                          alt={isNsfwBlurred ? '' : char.name}
+                          loading="lazy"
+                        />
+                      ) : (
+                        <div className="vndbCharacterCard__placeholder">
+                          {char.name.slice(0, 1).toUpperCase()}
+                        </div>
+                      )}
+                      {isNsfwBlurred && (
+                        <span className="vndbCharacterCard__nsfwBadge">
+                          {t('vndb.characters.nsfw', 'NSFW')}
+                        </span>
+                      )}
+                    </>
+                  )
+                  return isNsfwBlurred ? (
+                    <button
+                      type="button"
+                      className="vndbCharacterCard__portrait vndbCharacterCard__portrait--button is-nsfw"
+                      aria-label={t(
+                        'vndb.characters.revealNsfw',
+                        'Reveal NSFW portrait of {{name}}',
+                        { name: char.name }
+                      )}
+                      title={t(
+                        'vndb.characters.clickReveal',
+                        'Click to reveal NSFW portrait'
+                      )}
+                      onClick={() =>
+                        setRevealedNsfw((prev) => ({
+                          ...prev,
+                          [char.id]: true
+                        }))
+                      }
+                    >
+                      {portraitContent}
+                    </button>
                   ) : (
-                    <div className="vndbCharacterCard__placeholder">
-                      {char.name.slice(0, 1).toUpperCase()}
+                    <div className="vndbCharacterCard__portrait">
+                      {portraitContent}
                     </div>
-                  )}
-                  {isNsfwBlurred && (
-                    <span className="vndbCharacterCard__nsfwBadge">NSFW</span>
-                  )}
-                </div>
+                  )
+                })()}
                 <div className="vndbCharacterCard__body">
                   <div className="vndbCharacterCard__nameRow">
                     <button
@@ -207,7 +244,7 @@ export default function VndbCharactersSection({ vnId }: Props) {
                           : 'neutral'
                       }
                     >
-                      {ROLE_LABELS[char.role]}
+                      {roleLabels[char.role]}
                     </Badge>
                     {char.spoiler > 0 && (
                       <Badge variant="warning">
@@ -230,12 +267,16 @@ export default function VndbCharactersSection({ vnId }: Props) {
                       <p
                         className={`vndbCharacterCard__desc ${isExpanded ? 'is-expanded' : ''}`}
                       >
-                        {char.description}
+                        {char.description.replaceAll(
+                          '[spoiler hidden]',
+                          spoilerToken
+                        )}
                       </p>
                       {char.description.length > 140 && (
                         <button
                           type="button"
                           className="vndbCharacterCard__moreBtn"
+                          aria-expanded={isExpanded}
                           onClick={() =>
                             setExpandedId(isExpanded ? null : char.id)
                           }

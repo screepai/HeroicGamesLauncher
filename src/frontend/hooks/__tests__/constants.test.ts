@@ -8,6 +8,18 @@ const t = ((key: string, fallback?: string) =>
   fallback ?? key) as unknown as TFunction<'gamepage'>
 
 describe('getStatusLabel', () => {
+  it('translates only the requested status', () => {
+    const translate = jest.fn(t)
+    expect(
+      getStatusLabel({
+        status: 'playing',
+        runner: 'gog',
+        t: translate as unknown as TFunction<'gamepage'>
+      })
+    ).toBe('Playing')
+    expect(translate).toHaveBeenCalledTimes(1)
+  })
+
   it('shows the download percent while installing', () => {
     expect(
       getStatusLabel({

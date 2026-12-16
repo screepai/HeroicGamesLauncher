@@ -17,9 +17,16 @@ interface Props {
   items: Item[]
   disabled?: boolean
   className?: string
+  onOpenChange?: (open: boolean) => void
 }
 
-function ContextMenu({ children, items, className, disabled = false }: Props) {
+function ContextMenu({
+  children,
+  items,
+  className,
+  disabled = false,
+  onOpenChange
+}: Props) {
   const [contextMenu, setContextMenu] = React.useState<{
     mouseX: number
     mouseY: number
@@ -35,6 +42,7 @@ function ContextMenu({ children, items, className, disabled = false }: Props) {
     }
 
     event.preventDefault()
+    onOpenChange?.(contextMenu === null)
     setContextMenu(
       contextMenu === null
         ? {
@@ -46,6 +54,7 @@ function ContextMenu({ children, items, className, disabled = false }: Props) {
   }
 
   const handleClose = () => {
+    onOpenChange?.(false)
     setContextMenu(null)
   }
 

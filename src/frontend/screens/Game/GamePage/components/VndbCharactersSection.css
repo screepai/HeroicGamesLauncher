@@ -1,4 +1,5 @@
 .vndbCharactersSection {
+  text-align: start;
   display: flex;
   flex-direction: column;
   gap: var(--space-md);
@@ -52,7 +53,7 @@
 }
 
 .vndbCharactersSection__status--error {
-  color: var(--text-danger);
+  color: var(--danger);
 }
 
 .vndbCharactersSection__grid {
@@ -79,6 +80,19 @@
   overflow: hidden;
   flex-shrink: 0;
   background: color-mix(in oklab, var(--on-panel) 8%, transparent);
+}
+
+.vndbCharacterCard__portrait--button {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+}
+
+.vndbCharacterCard__portrait--button:focus-visible {
+  outline: 2px solid var(--bg-brand);
+  outline-offset: 2px;
 }
 
 .vndbCharacterCard__portrait img {

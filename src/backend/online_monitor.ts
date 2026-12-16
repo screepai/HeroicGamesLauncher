@@ -6,8 +6,8 @@ import axios from 'axios'
 import EventEmitter from 'node:events'
 
 let status: ConnectivityStatus
-let abortController: AbortController
-let retryTimer: NodeJS.Timeout
+let abortController: AbortController | undefined
+let retryTimer: NodeJS.Timeout | undefined
 let retryIn = 0
 const defaultTimeBetweenRetries = 5
 let timeBetweenRetries = defaultTimeBetweenRetries
@@ -17,23 +17,13 @@ const connectivityEmitter = new EventEmitter()
 const setStatus = (newStatus: ConnectivityStatus) => {
   logInfo(`Connectivity: ${newStatus}`, LogPrefix.Connection)
 
+  // Every explicit change supersedes both the current probe and its countdown.
+  abortController?.abort()
+  clearTimeout(retryTimer)
+  retryIn = 0
+  timeBetweenRetries = defaultTimeBetweenRetries
   status = newStatus
-
-  // start pinging if needed or cancel pings
-  switch (status) {
-    case 'check-online':
-      pingSites()
-      break
-    default:
-      retryIn = 0
-      timeBetweenRetries = defaultTimeBetweenRetries
-      if (abortController) {
-        abortController.abort()
-      }
-      if (retryTimer) {
-        clearTimeout(retryTimer)
-      }
-  }
+  if (status === 'check-online') pingSites()
 
   // events
   sendFrontendMessage('connectivity-changed', { status, retryIn })
@@ -50,9 +40,6 @@ const retry = (seconds: number) => {
 
   if (seconds) {
     // if still counting down, repeat
-    if (retryTimer) {
-      clearTimeout(retryTimer)
-    }
     retryTimer = setTimeout(() => retry(seconds - 1), 1000)
   } else {
     // else, retry pings
@@ -76,19 +63,19 @@ const pingSites = () => {
 
   logInfo(`Pinging external endpoints`, LogPrefix.Connection)
   abortController = new AbortController()
+  const { signal } = abortController
 
-  const ping1 = ping('https://github.com', abortController.signal)
-  const ping2 = ping('https://store.epicgames.com', abortController.signal)
-  const ping3 = ping('https://gog.com', abortController.signal)
-  const ping4 = ping('https://cloudflare-dns.com/', abortController.signal)
+  const ping1 = ping('https://github.com', signal)
+  const ping2 = ping('https://store.epicgames.com', signal)
+  const ping3 = ping('https://gog.com', signal)
+  const ping4 = ping('https://cloudflare-dns.com/', signal)
 
   Promise.any([ping1, ping2, ping3, ping4])
     .then(() => {
-      setStatus('online')
-      abortController.abort() // abort the rest
-      timeBetweenRetries = defaultTimeBetweenRetries
+      if (!signal.aborted) setStatus('online')
     })
     .catch((error) => {
+      if (signal.aborted) return
       logInfo('All ping requests failed:', LogPrefix.Connection)
       logInfo(error, LogPrefix.Connection)
       retry(timeBetweenRetries)

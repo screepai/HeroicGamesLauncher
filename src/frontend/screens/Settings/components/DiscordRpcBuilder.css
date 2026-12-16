@@ -167,6 +167,11 @@
   background: var(--bg-brand-subtle);
 }
 
+.discordRpcBuilder__tokenChip:focus-visible {
+  outline: 2px solid var(--bg-brand);
+  outline-offset: 2px;
+}
+
 .discordRpcBuilder__tokenChip:disabled {
   opacity: 0.5;
   cursor: not-allowed;

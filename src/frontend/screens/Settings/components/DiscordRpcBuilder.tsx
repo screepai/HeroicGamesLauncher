@@ -121,6 +121,31 @@ export default function DiscordRpcBuilder() {
   )
   const disabled = !discordRPC
 
+  const fieldLabels: Record<TemplateFieldKey, string> = {
+    detailsTemplate: t(
+      'setting.discordRpcBuilder.detailsTemplate',
+      'Line 1 (Details)'
+    ),
+    stateTemplate: t(
+      'setting.discordRpcBuilder.stateTemplate',
+      'Line 2 (State)'
+    ),
+    largeImageTextTemplate: t(
+      'setting.discordRpcBuilder.imageTextTemplate',
+      'Cover hover tooltip'
+    )
+  }
+
+  const presetLabels: Record<string, string> = {
+    default: t('setting.discordRpcBuilder.preset.default', 'Default'),
+    shiori: t('setting.discordRpcBuilder.preset.shiori', 'Shiori Detailed'),
+    'route-focus': t(
+      'setting.discordRpcBuilder.preset.route-focus',
+      'Route Focus'
+    ),
+    minimal: t('setting.discordRpcBuilder.preset.minimal', 'Minimal')
+  }
+
   const updateConfig = (patch: Partial<DiscordRpcConfig>) => {
     setStoredConfig({ ...config, ...patch })
   }
@@ -184,7 +209,7 @@ export default function DiscordRpcBuilder() {
               disabled={disabled}
               onClick={() => updateConfig(preset.config)}
             >
-              {preset.label}
+              {presetLabels[preset.id] ?? preset.label}
             </Button>
           ))}
         </div>
@@ -193,6 +218,7 @@ export default function DiscordRpcBuilder() {
       {previewActivity && (
         <div
           className="discordRpcBuilder__previewCard"
+          role="group"
           aria-label={t(
             'setting.discordRpcBuilder.previewLabel',
             'Discord Rich Presence live preview'
@@ -273,7 +299,10 @@ export default function DiscordRpcBuilder() {
       <div className="discordRpcBuilder__fields">
         <SelectField
           htmlId="discordRpcTitleSource"
-          label={t('setting.discordRpcBuilder.titleSource', 'Title source')}
+          label={t(
+            'setting.discordRpcBuilder.titleSourceLabel',
+            'Title source'
+          )}
           value={config.titleSource}
           disabled={disabled}
           onChange={(event) =>
@@ -348,7 +377,11 @@ export default function DiscordRpcBuilder() {
 
         <div className="discordRpcBuilder__tokens">
           <span className="discordRpcBuilder__tokensLabel">
-            {t('setting.discordRpcBuilder.insertToken', 'Insert variable:')}
+            {t(
+              'setting.discordRpcBuilder.insertTokenInto',
+              'Insert variable into {{field}}:',
+              { field: fieldLabels[focusedField] }
+            )}
           </span>
           {TOKENS.map((token) => (
             <button

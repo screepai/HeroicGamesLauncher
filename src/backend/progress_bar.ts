@@ -1,3 +1,4 @@
+import { gameStatusKind } from 'common/gameStatus'
 import { GameStatus } from 'common/types'
 import { backendEvents } from './backend_events'
 import { getMainWindow } from './main_window'
@@ -9,11 +10,11 @@ const handleProgressUpdate = ({ progress }: GameStatus) => {
 }
 
 backendEvents.on('gameStatusUpdate', ({ appName, status, context }) => {
-  if (status === 'done') {
+  if (gameStatusKind[status] === 'terminal') {
     getMainWindow()?.setProgressBar(-1) // reset progress bar
     // stop listening for progress updates
     backendEvents.off(`progressUpdate-${appName}`, handleProgressUpdate)
-  } else if (status !== 'queued') {
+  } else if (gameStatusKind[status] === 'operation' && status !== 'queued') {
     // ignore 'queued' events as download may be in progress
     // replace the listener: each install starts a new one
     backendEvents.off(`progressUpdate-${appName}`, handleProgressUpdate)

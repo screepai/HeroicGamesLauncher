@@ -4,11 +4,12 @@ import { useInstallProgress } from 'frontend/state/InstallProgress'
 
 const storage: Storage = window.localStorage
 
-export const hasProgress = (appName: string, runner: Runner) => {
+function useGameProgress(appName: string, runner: Runner) {
   const [previousProgress] = useState<InstallProgress>(
-    JSON.parse(
-      storage.getItem(`${appName}_${runner}_progress`) || '{}'
-    ) as InstallProgress
+    () =>
+      JSON.parse(
+        storage.getItem(`${appName}_${runner}_progress`) || '{}'
+      ) as InstallProgress
   )
 
   const [currentProgress, setProgress] = useState<InstallProgress>(
@@ -79,3 +80,5 @@ export const hasProgress = (appName: string, runner: Runner) => {
 
   return [currentProgress, previousProgress]
 }
+
+export { useGameProgress as hasProgress }

@@ -1,16 +1,20 @@
-import { useEffect, useState } from 'react'
+import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CloudDownload, HardDrive, RefreshCw, Server } from 'lucide-react'
 import type { GameInfo } from 'common/types'
-import type {
-  ShorekeeperRemoteSaveMeta,
-  ShorekeeperTransferProgress
-} from 'common/types/shorekeeper'
+import type { ShorekeeperRemoteSaveMeta } from 'common/types/shorekeeper'
 import { formatSize } from 'common/format'
 import { Alert, Badge, Button, PathSelectionBox } from 'frontend/components/UI'
 import useAppSetting from 'frontend/hooks/useAppSetting'
 import useSetting from 'frontend/hooks/useSetting'
+import ContextProvider from 'frontend/state/ContextProvider'
 import { useDisplayUnits } from 'frontend/state/DisplayUnits'
+import {
+  isShorekeeperTransferActive,
+  runShorekeeperAction,
+  useShorekeeperTransfers
+} from 'frontend/state/ShorekeeperTransfers'
+import { describeShorekeeperError } from 'frontend/helpers/shorekeeperErrors'
 import './ShorekeeperPanel.css'
 
 interface Props {
@@ -19,109 +23,131 @@ interface Props {
 
 export default function ShorekeeperPanel({ gameInfo }: Props) {
   const { t } = useTranslation()
+  const { refreshLibrary } = useContext(ContextProvider)
   const shorekeeperEnabled = useAppSetting('shorekeeperEnabled', false)
   const units = useDisplayUnits((state) => state.units)
   const [savePath, setSavePath] = useSetting('shorekeeperSavePath', '')
 
-  const [progress, setProgress] = useState<ShorekeeperTransferProgress | null>(
-    null
+  const appName = gameInfo.app_name
+  const progress = useShorekeeperTransfers((state) => state.progress[appName])
+  const busy = useShorekeeperTransfers((state) =>
+    isShorekeeperTransferActive(state, appName)
   )
-  const [busy, setBusy] = useState(false)
   const [statusMessage, setStatusMessage] = useState<string>('')
+  const [statusIsError, setStatusIsError] = useState(false)
   const [conflict, setConflict] = useState<ShorekeeperRemoteSaveMeta | null>(
     null
   )
-
-  useEffect(() => {
-    return window.api.shorekeeper.onTransferProgress((_e, next) => {
-      if (next.appName === gameInfo.app_name) {
-        setProgress(next)
-      }
-    })
-  }, [gameInfo.app_name])
 
   const sk = gameInfo.shorekeeper
   if (!sk && !(shorekeeperEnabled && gameInfo.isVisualNovel)) {
     return null
   }
 
+  const showStatus = (message: string, isError = false) => {
+    setStatusMessage(message)
+    setStatusIsError(isError)
+  }
+
+  const showFailure = (error: unknown) =>
+    showStatus(describeShorekeeperError(error, t), true)
+
+  const refreshSideloadLibrary = () =>
+    refreshLibrary({ library: 'sideload', runInBackground: true })
+
   const handleInstallLocal = async () => {
-    setBusy(true)
-    setStatusMessage('')
+    showStatus('')
     try {
-      const res = await window.api.shorekeeper.installLocal(gameInfo.app_name)
-      setStatusMessage(
-        res.status === 'done'
-          ? t(
-              'shorekeeper.panel.cachedSuccess',
-              'Downloaded and cached locally at {{path}}.',
-              { path: res.installPath }
-            )
-          : res.error || t('shorekeeper.panel.failed', 'Operation failed.')
+      const res = await runShorekeeperAction(appName, () =>
+        window.api.shorekeeper.installLocal(appName)
       )
-    } finally {
-      setBusy(false)
+      if (res.status === 'done') {
+        showStatus(
+          t(
+            'shorekeeper.panel.cachedSuccess',
+            'Downloaded and cached locally at {{path}}.',
+            { path: res.installPath }
+          )
+        )
+        await refreshSideloadLibrary()
+      } else {
+        showStatus(describeShorekeeperError(res.error, t), true)
+      }
+    } catch (error) {
+      showFailure(error)
     }
   }
 
   const handleUseNas = async () => {
-    setBusy(true)
-    setStatusMessage('')
+    showStatus('')
     try {
-      const res = await window.api.shorekeeper.useNasDirect(gameInfo.app_name)
-      setStatusMessage(
-        res.status === 'done'
-          ? t(
-              'shorekeeper.panel.nasLinked',
-              'Configured for direct play from NAS ({{path}}).',
-              { path: res.installPath }
-            )
-          : res.error || t('shorekeeper.panel.failed', 'Operation failed.')
+      const res = await runShorekeeperAction(appName, async () =>
+        window.api.shorekeeper.useNasDirect(appName)
       )
-    } finally {
-      setBusy(false)
+      if (res.status === 'done') {
+        showStatus(
+          t(
+            'shorekeeper.panel.nasLinked',
+            'Configured for direct play from NAS ({{path}}).',
+            { path: res.installPath }
+          )
+        )
+        await refreshSideloadLibrary()
+      } else {
+        showStatus(describeShorekeeperError(res.error, t), true)
+      }
+    } catch (error) {
+      showFailure(error)
     }
   }
 
   const handleDetectSaveFolder = async () => {
-    const detected = await window.api.shorekeeper.detectSaveFolder(
-      gameInfo.app_name
-    )
-    if (detected) {
-      setSavePath(detected)
-      setStatusMessage(
-        t('shorekeeper.panel.saveDetected', 'Detected save folder: {{path}}', {
-          path: detected
-        })
+    showStatus('')
+    try {
+      const detected = await runShorekeeperAction(appName, async () =>
+        window.api.shorekeeper.detectSaveFolder(appName)
       )
-    } else {
-      setStatusMessage(
-        t(
-          'shorekeeper.panel.saveNotDetected',
-          'Could not auto-detect a save folder; choose one manually.'
+      if (detected) {
+        setSavePath(detected)
+        showStatus(
+          t(
+            'shorekeeper.panel.saveDetected',
+            'Detected save folder: {{path}}',
+            { path: detected }
+          )
         )
-      )
+      } else {
+        showStatus(
+          t(
+            'shorekeeper.panel.saveNotDetected',
+            'Could not auto-detect a save folder; choose one manually.'
+          )
+        )
+      }
+    } catch (error) {
+      showFailure(error)
     }
   }
 
   const handleSyncSaves = async (
     resolution: 'auto' | 'upload' | 'download' = 'auto'
   ) => {
-    setBusy(true)
     setConflict(null)
-    setStatusMessage('')
+    showStatus('')
     try {
-      const res = await window.api.shorekeeper.syncSaves({
-        appName: gameInfo.app_name,
-        saveFolderOverride: savePath || undefined,
-        resolution
-      })
+      const res = await runShorekeeperAction(appName, async () =>
+        window.api.shorekeeper.syncSaves({
+          appName,
+          saveFolderOverride: savePath || undefined,
+          resolution
+        })
+      )
       if (res.status === 'conflict') {
         setConflict(res.remoteMeta)
       } else if (res.status === 'error') {
-        setStatusMessage(res.error)
+        showStatus(describeShorekeeperError(res.error, t), true)
       } else if (res.status === 'downloaded') {
-        setStatusMessage(
+        showStatus(
           res.backupPath
             ? t(
                 'shorekeeper.panel.savesDownloadedBackup',
@@ -133,21 +159,21 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
               )
         )
       } else if (res.status === 'uploaded') {
-        setStatusMessage(
+        showStatus(
           t('shorekeeper.panel.savesUploaded', 'Uploaded saves to Shorekeeper.')
         )
       } else if (res.status === 'no-save-folder') {
-        setStatusMessage(
+        showStatus(
           res.message ||
             t('shorekeeper.panel.saveNotDetected', 'No save folder configured.')
         )
       } else {
-        setStatusMessage(
+        showStatus(
           t('shorekeeper.panel.savesUpToDate', 'Saves are already up to date.')
         )
       }
-    } finally {
-      setBusy(false)
+    } catch (error) {
+      showFailure(error)
     }
   }
 
@@ -158,7 +184,7 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
           {t('shorekeeper.panel.title', 'Shorekeeper NAS & Save Sync')}
         </h3>
         {sk && (
-          <Badge variant={sk.mode === 'remote' ? 'warning' : 'accent'}>
+          <Badge variant={sk.mode === 'remote' ? 'neutral' : 'accent'}>
             {sk.mode === 'cached'
               ? t('shorekeeper.mode.cached', 'Cached locally')
               : sk.mode === 'nas-direct'
@@ -190,7 +216,7 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
               size="sm"
               variant="secondary"
               icon={<Server size={15} />}
-              disabled={busy}
+              disabled={busy || sk.mode === 'nas-direct'}
               onClick={() => void handleUseNas()}
             >
               {t('shorekeeper.panel.useNas', 'Play directly from NAS')}
@@ -199,21 +225,33 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
         </div>
       )}
 
-      {progress && progress.status !== 'done' && (
-        <div className="shorekeeperPanel__progress">
-          <span className="shorekeeperPanel__meta">
-            {progress.status === 'extracting'
-              ? t('shorekeeper.panel.extracting', 'Extracting archive…')
-              : `${progress.percent}% • ${formatSize(progress.downloadedBytes, units)} / ${formatSize(progress.totalBytes, units)} (${progress.currentFile})`}
-          </span>
-          <div className="shorekeeperPanel__progressTrack">
+      {progress &&
+        (progress.status === 'downloading' ||
+          progress.status === 'extracting') && (
+          <div className="shorekeeperPanel__progress">
+            <span className="shorekeeperPanel__meta">
+              {progress.status === 'extracting'
+                ? t('shorekeeper.panel.extracting', 'Extracting archive…')
+                : `${progress.percent}% • ${formatSize(progress.downloadedBytes, units)} / ${formatSize(progress.totalBytes, units)} (${progress.currentFile})`}
+            </span>
             <div
-              className="shorekeeperPanel__progressFill"
-              style={{ width: `${progress.percent}%` }}
-            />
+              className="shorekeeperPanel__progressTrack"
+              role="progressbar"
+              aria-label={t(
+                'shorekeeper.panel.progressLabel',
+                'Shorekeeper transfer progress'
+              )}
+              aria-valuenow={progress.percent}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <div
+                className="shorekeeperPanel__progressFill"
+                style={{ width: `${progress.percent}%` }}
+              />
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
       {shorekeeperEnabled && (
         <>
@@ -296,9 +334,17 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
         </Alert>
       )}
 
-      {statusMessage && (
-        <span className="shorekeeperPanel__meta">{statusMessage}</span>
-      )}
+      <span
+        role="status"
+        aria-live="polite"
+        className={
+          statusIsError
+            ? 'shorekeeperPanel__meta shorekeeperPanel__meta--error'
+            : 'shorekeeperPanel__meta'
+        }
+      >
+        {statusMessage}
+      </span>
     </section>
   )
 }

@@ -1,12 +1,26 @@
 .vnHub {
   display: flex;
   flex-direction: column;
+  /* .App centers text globally; the hub reads as a left-aligned dashboard */
+  text-align: start;
   gap: var(--space-lg);
   padding: var(--space-xl);
   max-width: 1280px;
   width: 100%;
   margin: 0 auto;
   box-sizing: border-box;
+}
+
+.vnHub [role='tabpanel'] > div {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  padding-top: var(--space-md);
+}
+
+.vnHub [role='tabpanel'] h3 {
+  margin: 0 0 var(--space-sm);
+  font-size: var(--title-sm);
 }
 
 .vnHub__statsGrid {
@@ -58,7 +72,55 @@
   width: 14px;
   height: 14px;
   border-radius: 3px;
-  background: color-mix(in oklab, var(--on-panel) 8%, transparent);
+  background: color-mix(in oklab, var(--on-panel) 12%, transparent);
+  box-shadow: inset 0 0 0 1px
+    color-mix(in oklab, var(--on-panel) 6%, transparent);
+}
+
+.vnHub__heatCell--empty {
+  visibility: hidden;
+}
+
+.vnHub__heatmapBody {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.vnHub__heatmapLabels {
+  display: grid;
+  grid-template-rows: repeat(7, 14px);
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: var(--text-xs);
+  line-height: 14px;
+  color: var(--text-neutral-muted);
+}
+
+.vnHub__heatmapBody .vnHub__heatmap {
+  flex: 1;
+  min-width: 0;
+}
+
+.vnHub__heatLegend {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-xs);
+  color: var(--text-neutral-muted);
+}
+
+.vnHub__error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-xs);
+}
+
+.vnHub__error .vnHub__empty {
+  padding-bottom: 0;
+  color: var(--danger);
 }
 
 .vnHub__heatCell--1 {
@@ -142,7 +204,7 @@
 
 .vnHub__recGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(290px, 100%), 1fr));
   gap: var(--space-md);
 }
 
@@ -217,6 +279,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-md);
+  flex-wrap: wrap;
   padding: var(--space-md);
   border-radius: var(--radius-md);
   background: color-mix(
@@ -263,4 +326,14 @@
   gap: var(--space-xs);
   flex-wrap: wrap;
   margin-top: var(--space-3xs);
+}
+
+@media (max-width: 720px) {
+  .vnHub {
+    padding: var(--space-md);
+  }
+}
+
+.vnHub .vnHub__heatmapWrap h3 {
+  margin: 0;
 }

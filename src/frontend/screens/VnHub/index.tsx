@@ -25,7 +25,7 @@ import {
   Tabs
 } from 'frontend/components/UI'
 import type { TabItem } from 'frontend/components/UI/Tabs'
-import { createNewWindow } from 'frontend/helpers'
+import { createNewWindow, getIntlLocale } from 'frontend/helpers'
 import ScreenshotGallery from 'frontend/components/UI/ScreenshotGallery'
 import ContextProvider from 'frontend/state/ContextProvider'
 import fallbackImage from 'frontend/assets/heroic_card.jpg'
@@ -56,7 +56,8 @@ function getHeatLevel(minutes: number): number {
 }
 
 export default function VnHub() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = getIntlLocale(i18n.language)
   const navigate = useNavigate()
   const {
     sideloadedLibrary,
@@ -86,6 +87,9 @@ export default function VnHub() {
     null
   )
   const [blurNsfw, setBlurNsfw] = useState(false)
+  const [readingError, setReadingError] = useState(false)
+  const [recsError, setRecsError] = useState(false)
+  const [listsError, setListsError] = useState(false)
 
   const allGamesByKey = useMemo(() => {
     const all = [
@@ -111,24 +115,32 @@ export default function VnHub() {
   ])
 
   const loadReadingData = useCallback(async () => {
-    const [nextSummary, nextSessions, nextMatches] = await Promise.all([
-      window.api.readingLog.getSummary(),
-      window.api.readingLog.getSessions(),
-      window.api.vndb.getAllGameMatches()
-    ])
-    setSummary(nextSummary)
-    setSessions(nextSessions)
-    setMatches(nextMatches)
+    setReadingError(false)
+    try {
+      const [nextSummary, nextSessions, nextMatches] = await Promise.all([
+        window.api.readingLog.getSummary(),
+        window.api.readingLog.getSessions(),
+        window.api.vndb.getAllGameMatches()
+      ])
+      setSummary(nextSummary)
+      setSessions(nextSessions)
+      setMatches(nextMatches)
+    } catch {
+      setReadingError(true)
+    }
   }, [])
 
   const loadRecommendations = useCallback(async (forceRefresh = false) => {
     setLoadingRecs(true)
+    setRecsError(false)
     try {
       const result = await window.api.vndb.getRecommendations({
         limit: 18,
         forceRefresh
       })
       setRecommendations(result)
+    } catch {
+      setRecsError(true)
     } finally {
       setLoadingRecs(false)
     }
@@ -136,9 +148,12 @@ export default function VnHub() {
 
   const loadUserLists = useCallback(async (forceRefresh = false) => {
     setLoadingLists(true)
+    setListsError(false)
     try {
       const result = await window.api.vndb.getUserLists({ forceRefresh })
       setUserLists(result)
+    } catch {
+      setListsError(true)
     } finally {
       setLoadingLists(false)
     }
@@ -211,10 +226,17 @@ export default function VnHub() {
     setRandomLibraryPick(chosen ?? null)
   }, [libraryVisualNovels, randomLibraryPick])
 
-  const heatmapCells = useMemo(() => {
+  const heatmap = useMemo(() => {
     const daily = summary?.dailyMinutes ?? {}
     const today = new Date()
-    const cells: Array<{ dateKey: string; minutes: number; level: number }> = []
+    const cells: Array<{
+      dateKey: string
+      date: Date
+      minutes: number
+      level: number
+    }> = []
+    let activeDays = 0
+    let totalMinutes = 0
     for (let offset = HEATMAP_DAYS - 1; offset >= 0; offset -= 1) {
       const d = new Date(
         today.getFullYear(),
@@ -223,10 +245,28 @@ export default function VnHub() {
       )
       const dateKey = formatLocalDateKey(d)
       const minutes = daily[dateKey] ?? 0
-      cells.push({ dateKey, minutes, level: getHeatLevel(minutes) })
+      if (minutes > 0) activeDays += 1
+      totalMinutes += minutes
+      cells.push({ dateKey, date: d, minutes, level: getHeatLevel(minutes) })
     }
-    return cells
+    // Monday-first: number of placeholder cells before the first real cell
+    const padding = cells.length ? (cells[0].date.getDay() + 6) % 7 : 0
+    return { cells, padding, activeDays, totalMinutes }
   }, [summary])
+
+  const weekdayLabels = useMemo(() => {
+    const fmt = new Intl.DateTimeFormat(locale, { weekday: 'short' })
+    // 2024-01-01 is a Monday; rows 0, 2, 4 are Mon, Wed, Fri
+    return [0, 2, 4].map((row) => ({
+      row,
+      label: fmt.format(new Date(2024, 0, 1 + row))
+    }))
+  }, [locale])
+
+  const dateFormatter = useMemo(
+    () => new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }),
+    [locale]
+  )
 
   const tabs: TabItem<HubTab>[] = [
     { value: 'reading', label: t('vnHub.tab.reading', 'Reading tracker') },
@@ -327,126 +367,197 @@ export default function VnHub() {
             </div>
           )}
 
-          <div className="vnHub__statsGrid">
-            <div className="vnHub__statCard">
-              <span className="vnHub__statLabel">
-                {t('vnHub.stats.currentStreak', 'Current streak')}
-              </span>
-              <span className="vnHub__statValue">
-                {t('vnHub.stats.days', '{{count}} days', {
-                  count: summary?.currentStreak ?? 0
-                })}
-              </span>
-            </div>
-            <div className="vnHub__statCard">
-              <span className="vnHub__statLabel">
-                {t('vnHub.stats.longestStreak', 'Longest streak')}
-              </span>
-              <span className="vnHub__statValue">
-                {t('vnHub.stats.days', '{{count}} days', {
-                  count: summary?.longestStreak ?? 0
-                })}
-              </span>
-            </div>
-            <div className="vnHub__statCard">
-              <span className="vnHub__statLabel">
-                {t('vnHub.stats.thisWeek', 'Last 7 days')}
-              </span>
-              <span className="vnHub__statValue">
-                {formatDurationForRpc(summary?.thisWeekMinutes ?? 0)}
-              </span>
-            </div>
-            <div className="vnHub__statCard">
-              <span className="vnHub__statLabel">
-                {t('vnHub.stats.totalRead', 'Total logged')}
-              </span>
-              <span className="vnHub__statValue">
-                {formatDurationForRpc(summary?.totalMinutes ?? 0)}
-              </span>
-            </div>
-          </div>
-
-          <div className="vnHub__heatmapWrap">
-            <h3>
-              {t('vnHub.heatmap.title', 'Daily reading activity (26 weeks)')}
-            </h3>
-            <div className="vnHub__heatmap">
-              {heatmapCells.map((cell) => (
-                <div
-                  key={cell.dateKey}
-                  className={`vnHub__heatCell${cell.level ? ` vnHub__heatCell--${cell.level}` : ''}`}
-                  title={`${cell.dateKey}: ${formatDurationForRpc(cell.minutes)}`}
-                />
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <h3>{t('vnHub.progress.title', 'Reading progress')}</h3>
-            {summary?.byGame.length ? (
-              <div className="vnHub__progressList">
-                {summary.byGame.map((entry) => {
-                  const match = matches[entry.key]
-                  const progress = computeVndbProgress(
-                    entry.totalMinutes,
-                    match?.lengthMinutes
-                  )
-                  const gameInfo = allGamesByKey.get(entry.key)
-
-                  return (
-                    <div key={entry.key} className="vnHub__progressRow">
-                      <div className="vnHub__progressTop">
-                        <span className="vnHub__progressTitle">
-                          {match?.vndbTitle || entry.title}
-                        </span>
-                        <span className="vnHub__progressMeta">
-                          {formatDurationForRpc(entry.totalMinutes)}
-                          {progress &&
-                            ` • ${progress.percent}% (${
-                              progress.remainingMinutes > 0
-                                ? `~${formatDurationForRpc(progress.remainingMinutes)} left`
-                                : t('vnHub.progress.complete', 'complete')
-                            })`}
-                          {gameInfo && (
-                            <>
-                              {' '}
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() =>
-                                  navigate(
-                                    `/gamepage/${gameInfo.runner}/${gameInfo.app_name}`,
-                                    { state: { gameInfo } }
-                                  )
-                                }
-                              >
-                                {t('vnHub.progress.open', 'Open')}
-                              </Button>
-                            </>
-                          )}
-                        </span>
-                      </div>
-                      {progress && (
-                        <div className="vnHub__progressTrack">
-                          <div
-                            className="vnHub__progressFill"
-                            style={{ width: `${progress.percent}%` }}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            ) : (
+          {readingError ? (
+            <div className="vnHub__error" role="alert">
               <p className="vnHub__empty">
-                {t(
-                  'vnHub.progress.empty',
-                  'No reading sessions logged yet. Launch a visual novel from Heroic to start tracking streaks and progress.'
-                )}
+                {t('vnHub.reading.error', 'Could not load your reading data.')}
               </p>
-            )}
-          </div>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<RefreshCw size={16} />}
+                onClick={() => void loadReadingData()}
+              >
+                {t('vnHub.retry', 'Retry')}
+              </Button>
+            </div>
+          ) : (
+            <>
+              <div className="vnHub__statsGrid">
+                <div className="vnHub__statCard">
+                  <span className="vnHub__statLabel">
+                    {t('vnHub.stats.currentStreak', 'Current streak')}
+                  </span>
+                  <span className="vnHub__statValue">
+                    {t('vnHub.stats.days', {
+                      count: summary?.currentStreak ?? 0,
+                      defaultValue_one: '{{count}} day',
+                      defaultValue_other: '{{count}} days'
+                    })}
+                  </span>
+                </div>
+                <div className="vnHub__statCard">
+                  <span className="vnHub__statLabel">
+                    {t('vnHub.stats.longestStreak', 'Longest streak')}
+                  </span>
+                  <span className="vnHub__statValue">
+                    {t('vnHub.stats.days', {
+                      count: summary?.longestStreak ?? 0,
+                      defaultValue_one: '{{count}} day',
+                      defaultValue_other: '{{count}} days'
+                    })}
+                  </span>
+                </div>
+                <div className="vnHub__statCard">
+                  <span className="vnHub__statLabel">
+                    {t('vnHub.stats.thisWeek', 'Last 7 days')}
+                  </span>
+                  <span className="vnHub__statValue">
+                    {formatDurationForRpc(summary?.thisWeekMinutes ?? 0)}
+                  </span>
+                </div>
+                <div className="vnHub__statCard">
+                  <span className="vnHub__statLabel">
+                    {t('vnHub.stats.totalRead', 'Total logged')}
+                  </span>
+                  <span className="vnHub__statValue">
+                    {formatDurationForRpc(summary?.totalMinutes ?? 0)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="vnHub__heatmapWrap">
+                <h3>
+                  {t(
+                    'vnHub.heatmap.title',
+                    'Daily reading activity (26 weeks)'
+                  )}
+                </h3>
+                <div
+                  className="vnHub__heatmapBody"
+                  role="img"
+                  aria-label={t(
+                    'vnHub.heatmap.summary',
+                    '{{days}} active days, {{total}} read in the last 26 weeks',
+                    {
+                      days: heatmap.activeDays,
+                      total: formatDurationForRpc(heatmap.totalMinutes)
+                    }
+                  )}
+                >
+                  <div className="vnHub__heatmapLabels" aria-hidden="true">
+                    {weekdayLabels.map(({ row, label }) => (
+                      <span key={row} style={{ gridRow: row + 1 }}>
+                        {label}
+                      </span>
+                    ))}
+                  </div>
+                  <div className="vnHub__heatmap" aria-hidden="true">
+                    {Array.from({ length: heatmap.padding }, (_, i) => (
+                      <div
+                        key={`pad-${i}`}
+                        className="vnHub__heatCell vnHub__heatCell--empty"
+                        aria-hidden="true"
+                      />
+                    ))}
+                    {heatmap.cells.map((cell) => (
+                      <div
+                        key={cell.dateKey}
+                        className={`vnHub__heatCell${cell.level ? ` vnHub__heatCell--${cell.level}` : ''}`}
+                        aria-hidden="true"
+                        title={`${dateFormatter.format(cell.date)}: ${formatDurationForRpc(cell.minutes)}`}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div className="vnHub__heatLegend" aria-hidden="true">
+                  <span>{t('vnHub.heatmap.less', 'Less')}</span>
+                  {[0, 1, 2, 3, 4].map((level) => (
+                    <div
+                      key={level}
+                      className={`vnHub__heatCell${level ? ` vnHub__heatCell--${level}` : ''}`}
+                    />
+                  ))}
+                  <span>{t('vnHub.heatmap.more', 'More')}</span>
+                </div>
+              </div>
+
+              <div>
+                <h3>{t('vnHub.progress.title', 'Reading progress')}</h3>
+                {summary?.byGame.length ? (
+                  <div className="vnHub__progressList">
+                    {summary.byGame.map((entry) => {
+                      const match = matches[entry.key]
+                      const progress = computeVndbProgress(
+                        entry.totalMinutes,
+                        match?.lengthMinutes
+                      )
+                      const gameInfo = allGamesByKey.get(entry.key)
+
+                      return (
+                        <div key={entry.key} className="vnHub__progressRow">
+                          <div className="vnHub__progressTop">
+                            <span className="vnHub__progressTitle">
+                              {match?.vndbTitle || entry.title}
+                            </span>
+                            <span className="vnHub__progressMeta">
+                              {formatDurationForRpc(entry.totalMinutes)}
+                              {progress &&
+                                ` • ${progress.percent}% (${
+                                  progress.remainingMinutes > 0
+                                    ? t(
+                                        'vnHub.progress.remaining',
+                                        '~{{duration}} left',
+                                        {
+                                          duration: formatDurationForRpc(
+                                            progress.remainingMinutes
+                                          )
+                                        }
+                                      )
+                                    : t('vnHub.progress.complete', 'complete')
+                                })`}
+                              {gameInfo && (
+                                <>
+                                  {' '}
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() =>
+                                      navigate(
+                                        `/gamepage/${gameInfo.runner}/${gameInfo.app_name}`,
+                                        { state: { gameInfo } }
+                                      )
+                                    }
+                                  >
+                                    {t('vnHub.progress.open', 'Open')}
+                                  </Button>
+                                </>
+                              )}
+                            </span>
+                          </div>
+                          {progress && (
+                            <div className="vnHub__progressTrack">
+                              <div
+                                className="vnHub__progressFill"
+                                style={{ width: `${progress.percent}%` }}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <p className="vnHub__empty">
+                    {t(
+                      'vnHub.progress.empty',
+                      'No reading sessions logged yet. Launch a visual novel from Heroic to start tracking streaks and progress.'
+                    )}
+                  </p>
+                )}
+              </div>
+            </>
+          )}
         </TabPanel>
 
         <TabPanel value={tab} index="wrapped">
@@ -454,7 +565,25 @@ export default function VnHub() {
         </TabPanel>
 
         <TabPanel value={tab} index="lists">
-          {!userLists?.hasToken ? (
+          {listsError && !userLists ? (
+            <div className="vnHub__error" role="alert">
+              <p className="vnHub__empty">
+                {t('vnHub.lists.error', 'Could not load your VNDB lists.')}
+              </p>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<RefreshCw size={16} />}
+                onClick={() => void loadUserLists(true)}
+              >
+                {t('vnHub.retry', 'Retry')}
+              </Button>
+            </div>
+          ) : !userLists ? (
+            <p className="vnHub__empty" role="status">
+              {t('vnHub.lists.loading', 'Loading your VNDB lists…')}
+            </p>
+          ) : !userLists.hasToken ? (
             <p className="vnHub__empty">
               {t(
                 'vnHub.lists.noToken',
@@ -463,10 +592,22 @@ export default function VnHub() {
             </p>
           ) : (
             <>
+              {listsError && (
+                <div className="vnHub__error" role="alert">
+                  <p className="vnHub__empty">
+                    {t('vnHub.lists.error', 'Could not load your VNDB lists.')}
+                  </p>
+                </div>
+              )}
               <div className="vnHub__tasteBar">
-                <div className="vnHub__chips">
+                <div
+                  className="vnHub__chips"
+                  role="group"
+                  aria-label={t('vnHub.lists.labelsGroup', 'List labels')}
+                >
                   <Button
                     size="sm"
+                    aria-pressed={selectedLabelId === 'all'}
                     variant={
                       selectedLabelId === 'all' ? 'primary' : 'secondary'
                     }
@@ -482,6 +623,7 @@ export default function VnHub() {
                       <Button
                         key={label.id}
                         size="sm"
+                        aria-pressed={selectedLabelId === label.id}
                         variant={
                           selectedLabelId === label.id ? 'primary' : 'secondary'
                         }
@@ -496,23 +638,30 @@ export default function VnHub() {
                     ))}
                 </div>
                 <div className="vnHub__chips">
-                  {(
-                    [
-                      ['any', t('vnHub.length.any', 'Any length')],
-                      ['short', t('vnHub.length.short', 'Short (<10h)')],
-                      ['medium', t('vnHub.length.medium', 'Medium (10–30h)')],
-                      ['long', t('vnHub.length.long', 'Long (30h+)')]
-                    ] as const
-                  ).map(([val, label]) => (
-                    <Button
-                      key={val}
-                      size="sm"
-                      variant={lengthFilter === val ? 'primary' : 'ghost'}
-                      onClick={() => setLengthFilter(val)}
-                    >
-                      {label}
-                    </Button>
-                  ))}
+                  <div
+                    className="vnHub__chips"
+                    role="group"
+                    aria-label={t('vnHub.length.group', 'Filter by length')}
+                  >
+                    {(
+                      [
+                        ['any', t('vnHub.length.any', 'Any length')],
+                        ['short', t('vnHub.length.short', 'Short (<10h)')],
+                        ['medium', t('vnHub.length.medium', 'Medium (10–30h)')],
+                        ['long', t('vnHub.length.long', 'Long (30h+)')]
+                      ] as const
+                    ).map(([val, label]) => (
+                      <Button
+                        key={val}
+                        size="sm"
+                        aria-pressed={lengthFilter === val}
+                        variant={lengthFilter === val ? 'primary' : 'ghost'}
+                        onClick={() => setLengthFilter(val)}
+                      >
+                        {label}
+                      </Button>
+                    ))}
+                  </div>
                   <Button
                     size="sm"
                     variant="primary"
@@ -719,9 +868,7 @@ export default function VnHub() {
                 </div>
               ) : (
                 <p className="vnHub__empty">
-                  {loadingLists
-                    ? t('vnHub.lists.loading', 'Loading your VNDB lists…')
-                    : t('vnHub.lists.empty', 'No visual novels in this list.')}
+                  {t('vnHub.lists.empty', 'No visual novels in this list.')}
                 </p>
               )}
             </>
@@ -825,9 +972,30 @@ export default function VnHub() {
                 )
               })}
             </div>
+          ) : recsError ? (
+            <div className="vnHub__error" role="alert">
+              <p className="vnHub__empty">
+                {t(
+                  'vnHub.forYou.error',
+                  'Could not load your recommendations.'
+                )}
+              </p>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<RefreshCw size={16} />}
+                disabled={loadingRecs}
+                onClick={() => void loadRecommendations(true)}
+              >
+                {t('vnHub.retry', 'Retry')}
+              </Button>
+            </div>
           ) : (
-            <p className="vnHub__empty">
-              {loadingRecs
+            <p
+              className="vnHub__empty"
+              role={loadingRecs ? 'status' : undefined}
+            >
+              {loadingRecs || !recommendations
                 ? t(
                     'vnHub.forYou.loading',
                     'Building your recommendations from VNDB…'

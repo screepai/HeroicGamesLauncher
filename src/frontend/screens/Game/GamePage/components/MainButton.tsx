@@ -19,6 +19,13 @@ import { openInstallGameModal } from 'frontend/state/InstallGameModal'
 import { Button, Icon } from 'frontend/components/UI'
 import type { ButtonVariant } from 'frontend/components/UI/Button'
 import useSetting from 'frontend/hooks/useSetting'
+import ContextProvider from 'frontend/state/ContextProvider'
+import { describeShorekeeperError } from 'frontend/helpers/shorekeeperErrors'
+import {
+  isShorekeeperTransferActive,
+  runShorekeeperAction,
+  useShorekeeperTransfers
+} from 'frontend/state/ShorekeeperTransfers'
 import GameContext from '../../GameContext'
 
 interface Props {
@@ -39,6 +46,10 @@ interface ButtonContent {
 const MainButton = ({ gameInfo, handlePlay, handleInstall }: Props) => {
   const { t } = useTranslation('gamepage')
   const { is } = useContext(GameContext)
+  const { refreshLibrary, showDialogModal } = useContext(ContextProvider)
+  const shorekeeperBusy = useShorekeeperTransfers((state) =>
+    isShorekeeperTransferActive(state, gameInfo.app_name)
+  )
   const [verboseLogs, setVerboseLogs] = useSetting('verboseLogs', true)
   const is_installed = gameInfo.is_installed
   const disabledPlayButtons =
@@ -49,7 +60,8 @@ const MainButton = ({ gameInfo, handlePlay, handleInstall }: Props) => {
     is.syncing ||
     is.launching ||
     is.installingWinetricksPackages ||
-    is.installingRedist
+    is.installingRedist ||
+    shorekeeperBusy
 
   const disabledInstallButtons =
     is.playing ||
@@ -59,7 +71,38 @@ const MainButton = ({ gameInfo, handlePlay, handleInstall }: Props) => {
     is.uninstalling ||
     is.notSupportedGame ||
     is.notInstallable ||
-    is.importing
+    is.importing ||
+    shorekeeperBusy
+
+  const showShorekeeperError = (message: string) =>
+    showDialogModal({
+      title: t(
+        'shorekeeper.install.failedTitle',
+        'Shorekeeper download failed'
+      ),
+      message,
+      type: 'ERROR',
+      buttons: [{ text: t('translation:box.ok', 'OK') }]
+    })
+
+  const installFromShorekeeper = async () => {
+    try {
+      const res = await runShorekeeperAction(gameInfo.app_name, () =>
+        window.api.shorekeeper.installLocal(gameInfo.app_name)
+      )
+      if (res.status !== 'done') {
+        showShorekeeperError(
+          res.error
+            ? describeShorekeeperError(res.error, t)
+            : t('shorekeeper.install.failed', 'The download did not complete.')
+        )
+        return
+      }
+      await refreshLibrary({ library: 'sideload', runInBackground: true })
+    } catch (error) {
+      showShorekeeperError(describeShorekeeperError(error, t))
+    }
+  }
 
   function getPlayContent(): ButtonContent {
     if (is.syncing) {
@@ -220,7 +263,7 @@ const MainButton = ({ gameInfo, handlePlay, handleInstall }: Props) => {
           autoFocus: true,
           onClick: async () => {
             if (isShorekeeperRemote) {
-              await window.api.shorekeeper.installLocal(gameInfo.app_name)
+              await installFromShorekeeper()
               return
             }
             if (!is_installed && !is.queued && !is.installing) {

@@ -8,6 +8,9 @@
         },
         "choose": "Choose",
         "close": "Close",
+        "error": {
+            "generic": "Error"
+        },
         "importpath": "Choose Game Folder to import",
         "move": {
             "message": "This can take a long time, are you sure?",
@@ -556,12 +559,30 @@
         "title": "Select components to Install"
     },
     "setting": {
+        "discord-privacy": {
+            "hidden": "Hidden (do not show on Discord)",
+            "hide-cover": "Hide cover art",
+            "label": "Discord Rich Presence",
+            "public": "Public (show everything)",
+            "title-only": "Title only"
+        },
         "jp-locale": "JP locale",
         "jp-locale-bulk-description": "Enable the Japanese locale launch setting for these games.",
         "show-wine-settings": "Show Wine settings",
         "use-shared-wine-config": "Use shared Wine prefix",
         "warn-use-shared-wine-config": "Only use this option if you know what you are doing.<br />Sharing the same prefix for multiple games can create problems if their dependencies are incompatible.",
         "winecrossoverbottle": "CrossOver Bottle"
+    },
+    "shorekeeper": {
+        "badge": {
+            "cached": "Cached",
+            "nas": "NAS",
+            "remote": "Shorekeeper"
+        },
+        "install": {
+            "failed": "The download did not complete.",
+            "failedTitle": "Shorekeeper download failed"
+        }
     },
     "sideload": {
         "advanced": {
@@ -817,6 +838,33 @@
             "remove": "Remove \"{{title}}\" from \"{{fromCategory}}\" because it no longer has that VNDB label?",
             "title": "Update library category?"
         },
+        "characters": {
+            "birthday": "B-day",
+            "bloodType": "Type {{type}}",
+            "clickReveal": "Click to reveal NSFW portrait",
+            "filterAll": "All",
+            "filterLabel": "Filter by role",
+            "filterMain": "Main cast",
+            "filterSide": "Supporting",
+            "heightCm": "{{height}} cm",
+            "hideSpoilers": "Hide spoilers",
+            "loading": "Loading characters from VNDB…",
+            "nsfw": "NSFW",
+            "readMore": "Read more",
+            "revealNsfw": "Reveal NSFW portrait of {{name}}",
+            "role": {
+                "appears": "Appears",
+                "main": "Protagonist",
+                "primary": "Main",
+                "side": "Side"
+            },
+            "showLess": "Show less",
+            "showSpoilers_one": "Show spoiler characters ({{count}})",
+            "showSpoilers_other": "Show spoiler characters ({{count}})",
+            "spoiler": "Spoiler",
+            "spoilerHidden": "[spoiler hidden]",
+            "title": "Characters"
+        },
         "downloaded-releases-title": "Downloaded releases",
         "downloaded-version": "Downloaded version",
         "entry-type": "VNDB entry type",
@@ -832,6 +880,8 @@
         "official": "Official",
         "patch": "Patch",
         "platforms": "Platforms",
+        "readingProgress": "VNDB progress",
+        "readingProgressRemaining": "{{percent}}% (~{{remaining}} left)",
         "related-title": "Related title",
         "relations": "Relations",
         "release-date": "Release date",

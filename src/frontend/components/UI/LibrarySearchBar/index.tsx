@@ -5,11 +5,10 @@ import { GameInfo, Runner } from 'common/types'
 import SearchBar from '../SearchBar'
 import { useTranslation } from 'react-i18next'
 import LibraryContext from 'frontend/screens/Library/LibraryContext'
-import { normalizeTitle } from 'frontend/helpers/library'
 import {
-  getGameVndbMatchKey,
-  getVndbSearchNames
-} from 'frontend/screens/Library/helpers/vndbSearchNames'
+  matchesLibrarySearch,
+  normalizeTitle
+} from 'frontend/screens/Library/helpers/librarySearch'
 
 function fixFilter(text: string) {
   const regex = new RegExp(/([?\\|*|+|(|)|[|]|])+/, 'g')
@@ -46,7 +45,9 @@ export default function LibrarySearchBar() {
     [filterText]
   )
 
+  const hasInput = filterText.length > 0
   const list = useMemo(() => {
+    if (!hasInput) return []
     return [
       ...(epic.library ?? []),
       ...(gog.library ?? []),
@@ -57,19 +58,12 @@ export default function LibrarySearchBar() {
       ...(steam.library ?? []),
       ...(humbleBundle.library ?? [])
     ]
-      .filter(Boolean)
-      .filter((el) => {
-        const title = el.overrides?.title || el.title
-        const vndbSearchNames = el.isVisualNovel
-          ? getVndbSearchNames(vndbMatches[getGameVndbMatchKey(el)])
-          : []
-        return (
-          !el.install.is_dlc &&
-          [title, ...vndbSearchNames].some((title) =>
-            normalizeTitle(title).includes(normalizedFilterText)
-          )
-        )
-      })
+      .filter(
+        (game) =>
+          game &&
+          !game.install.is_dlc &&
+          matchesLibrarySearch(game, normalizedFilterText, vndbMatches)
+      )
       .sort((g1, g2) => (g1.title < g2.title ? -1 : 1))
   }, [
     amazon.library,
@@ -81,6 +75,7 @@ export default function LibrarySearchBar() {
     itchio.library,
     steam.library,
     humbleBundle.library,
+    hasInput,
     normalizedFilterText
   ])
 

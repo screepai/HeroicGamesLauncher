@@ -10,8 +10,7 @@ import {
   Runner,
   WineVersionInfo,
   LibraryTopSectionOptions,
-  ExperimentalFeatures,
-  Status
+  ExperimentalFeatures
 } from 'common/types'
 import {
   DialogModalOptions,
@@ -21,9 +20,11 @@ import {
 } from 'frontend/types'
 import { withTranslation } from 'react-i18next'
 import { getGameInfo, getLegendaryConfig } from '../helpers'
-import { shouldCloseStopInstallationDialog } from '../helpers/stopInstallation'
+import { preventsSleep } from 'common/gameStatus'
+import { transitionGameStatus } from './gameStatus'
 import { i18n, t, TFunction } from 'i18next'
 
+import { getStoredStringArray } from 'frontend/helpers/localStorage'
 import ContextProvider from './ContextProvider'
 import { clearInstallProgress } from './InstallProgress'
 
@@ -59,23 +60,6 @@ const storage: Storage = window.localStorage
 const globalSettings = configStore.get_nodefault('settings')
 
 const RTL_LANGUAGES = ['fa', 'ar']
-
-function getStoredStringArray(key: string): string[] {
-  const value = storage.getItem(key)
-  if (!value) {
-    return []
-  }
-
-  try {
-    const parsed: unknown = JSON.parse(value)
-    return Array.isArray(parsed) &&
-      parsed.every((item) => typeof item === 'string')
-      ? parsed
-      : []
-  } catch {
-    return []
-  }
-}
 
 function getStoredNullableString(key: string): string | null {
   const value = storage.getItem(key)
@@ -1425,105 +1409,26 @@ class GlobalState extends PureComponent<Props> {
       await window.api.refreshLibrary(library)
       return await this.refresh(library, checkForUpdates)
     } catch (error) {
+      this.setState({ refreshing: false, refreshingInTheBackground: true })
       window.api.logError(`Library refresh failed: ${String(error)}`)
     }
   }
 
-  handleGameStatus = async ({
-    appName,
-    status,
-    folder,
-    context,
-    progress,
-    runner
-  }: GameStatus) => {
-    const { libraryStatus, gameUpdates } = this.state
-    const currentApp = libraryStatus.find((game) => game.appName === appName)
-
-    // add app to libraryStatus if it was not present
-    if (!currentApp) {
-      if (['error', 'done'].includes(status)) {
-        clearInstallProgress(appName, runner)
+  handleGameStatus = (event: GameStatus) => {
+    // IPC events can be batched. Each event must see the previous event's patch.
+    let transition: ReturnType<typeof transitionGameStatus>
+    this.setState(
+      (prev) => {
+        transition = transitionGameStatus(prev as StateProps, event)
+        return transition.patch
+      },
+      () => {
+        if (transition.clearProgressFor) {
+          clearInstallProgress(event.appName, transition.clearProgressFor)
+        }
+        if (transition.refresh) void this.refreshLibrary(transition.refresh)
       }
-      return this.setState({
-        libraryStatus: [
-          ...libraryStatus,
-          { appName, status, folder, context, progress, runner }
-        ]
-      })
-    }
-
-    // if the app's status didn't change, do nothing
-    if (currentApp.status === status && currentApp.context === context) {
-      return
-    }
-
-    // if the app's status did change, remove it from the current list and then handle the new status
-    const newLibraryStatus = libraryStatus.filter(
-      (game) => game.appName !== appName
     )
-
-    // in these cases we just add the new status
-    if (
-      [
-        'installing',
-        'updating',
-        'playing',
-        'extracting',
-        'launching',
-        'moving',
-        'winetricks',
-        'redist',
-        'queued'
-      ].includes(status)
-    ) {
-      newLibraryStatus.push({
-        appName,
-        status,
-        folder,
-        context,
-        progress,
-        runner
-      })
-      this.setState({ libraryStatus: newLibraryStatus })
-    }
-
-    // when error or done we remove it from the status info
-    if (['error', 'done'].includes(status)) {
-      clearInstallProgress(appName, currentApp.runner ?? runner)
-      const shouldCloseDialog = shouldCloseStopInstallationDialog(
-        this.state.dialogModalOptions,
-        appName,
-        status
-      )
-      const closedDialogState = shouldCloseDialog
-        ? { dialogModalOptions: { showDialog: false } }
-        : {}
-
-      // also remove from updates if it was updating; GOG updates end with a redist setup step
-      if (['updating', 'redist'].includes(currentApp.status)) {
-        const updatedGamesUpdates = gameUpdates.filter(
-          (game) => game !== appName
-        )
-        // This avoids calling legendary again before the previous process is killed when canceling
-        this.refreshLibrary({
-          checkForUpdates: true,
-          runInBackground: true,
-          library: runner
-        })
-
-        storage.setItem('updates', JSON.stringify(updatedGamesUpdates))
-        return this.setState({
-          gameUpdates: updatedGamesUpdates,
-          libraryStatus: newLibraryStatus,
-          ...closedDialogState
-        })
-      }
-
-      this.refreshLibrary({ runInBackground: true, library: runner })
-
-      this.setState({ libraryStatus: newLibraryStatus, ...closedDialogState })
-    }
   }
 
   async componentDidMount() {
@@ -1535,7 +1440,6 @@ class GlobalState extends PureComponent<Props> {
       steam,
       humbleBundle,
       gameUpdates = [],
-      libraryStatus,
       platform
     } = this.state
 
@@ -1565,10 +1469,10 @@ class GlobalState extends PureComponent<Props> {
     }
 
     window.api.handleInstallGame(async (e, appName, runner) => {
-      const currentApp = libraryStatus.filter(
+      const currentApp = this.state.libraryStatus.find(
         (game) => game.appName === appName
-      )[0]
-      if (!currentApp || (currentApp && currentApp.status !== 'installing')) {
+      )
+      if (currentApp?.status !== 'installing') {
         const gameInfo = await getGameInfo(appName, runner)
         if (!gameInfo || gameInfo.runner === 'sideload') {
           return
@@ -1793,25 +1697,8 @@ class GlobalState extends PureComponent<Props> {
     storage.setItem('hide_changelogs', JSON.stringify(hideChangelogsOnStartup))
     storage.setItem('last_changelog', JSON.stringify(lastChangelogShown))
 
-    const allowedPendingOps: Status[] = [
-      'installing',
-      'updating',
-      'launching',
-      'playing',
-      'redist',
-      'winetricks',
-      'extracting',
-      'repairing',
-      'moving',
-      'syncing-saves',
-      'uninstalling'
-    ]
-
-    const pendingOps = libraryStatus.filter((game) =>
-      allowedPendingOps.includes(game.status)
-    ).length
-    const playing =
-      libraryStatus.filter((game) => game.status === 'playing').length > 0
+    const pendingOps = libraryStatus.some((game) => preventsSleep(game.status))
+    const playing = libraryStatus.some((game) => game.status === 'playing')
 
     if (pendingOps) {
       window.api.lock(playing)

@@ -39,7 +39,15 @@ describe('progress_bar', () => {
     })
   })
 
-  describe('on gameStatusUpdate with status other than "done"', () => {
+  it.each(['error', 'canceled'] as const)('resets progress on %s', (status) => {
+    const appName = 'Failed'
+    sendGameStatusUpdate({ appName, status: 'installing' })
+    sendGameStatusUpdate({ appName, status })
+    expect(window.setProgressBar).toHaveBeenLastCalledWith(-1)
+    expect(backendEvents.listenerCount('progressUpdate-Failed')).toBe(0)
+  })
+
+  describe('on gameStatusUpdate for an active operation', () => {
     it('sets progress bar to indeterminate', () => {
       sendGameStatusUpdate({
         appName: 'Test',

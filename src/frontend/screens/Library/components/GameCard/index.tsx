@@ -1,6 +1,8 @@
 import './index.css'
 
 import {
+  memo,
+  useLayoutEffect,
   useContext,
   CSSProperties,
   useMemo,
@@ -53,7 +55,6 @@ import {
   Tooltip
 } from 'frontend/components/UI'
 import ContextMenu, { Item } from '../ContextMenu'
-import { hasProgress } from 'frontend/hooks/hasProgress'
 
 import classNames from 'classnames'
 import CloudSyncStatus from 'frontend/components/UI/CloudSyncStatus'
@@ -73,11 +74,14 @@ import VndbSyncButton from '../LibraryHeader/VndbSyncButton'
 import BulkGameMigrationDialog, {
   isMigratableGame
 } from '../LibraryHeader/BulkGameMigrationDialog'
-import useAppSetting from 'frontend/hooks/useAppSetting'
 import { getGameVndbMatchKey } from 'common/vndb'
 
 interface Card {
-  buttonClick: () => void
+  handleGameCardClick: (appName: string, runner: Runner, game: GameInfo) => void
+  pin: (key: string, index?: number) => void
+  index: number
+  total: number
+  cardKey: string
   hasUpdate: boolean
   isRecent: boolean
   justPlayed: boolean
@@ -92,37 +96,48 @@ const PENDING_STATUSES = ['launching', 'syncing-saves', 'uninstalling']
 
 const GameCard = ({
   hasUpdate,
-  buttonClick,
+  handleGameCardClick,
+  pin,
+  cardKey,
+  index,
+  total,
   forceCard,
   isRecent = false,
   justPlayed = false,
   gameInfo: gameInfoFromProps,
   dataTour
 }: Card) => {
-  const [visible, setVisible] = useState(false)
-
-  useEffect(() => {
-    // render an empty div until the card enters the viewport
-    // check GameList for the other side of this detection
-    const callback = (e: CustomEvent<{ appNames: string[] }>) => {
-      if (e.detail.appNames.includes(gameInfoFromProps.app_name)) {
-        setVisible(true)
-      }
-    }
-
-    window.addEventListener('visible-cards', callback)
-
-    return () => {
-      window.removeEventListener('visible-cards', callback)
-    }
-  }, [])
-
   const [gameInfo, setGameInfo] = useState<GameInfo>(gameInfoFromProps)
   const [showUninstallModal, setShowUninstallModal] = useState(false)
   const [uninstallAction, setUninstallAction] = useState<UninstallAction>()
   const [showVndbSyncDialog, setShowVndbSyncDialog] = useState(false)
   const [showMigrationDialog, setShowMigrationDialog] = useState(false)
   const [isLaunching, setIsLaunching] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [syncOpen, setSyncOpen] = useState(false)
+
+  // A menu/dialog may move focus into a portal outside the scrolling grid.
+  const keepMounted =
+    focused ||
+    menuOpen ||
+    syncOpen ||
+    showVndbSyncDialog ||
+    showUninstallModal ||
+    showMigrationDialog ||
+    isLaunching
+  useLayoutEffect(() => {
+    if (!keepMounted) return
+    pin(cardKey, index)
+    return () => pin(cardKey)
+  }, [cardKey, index, keepMounted, pin])
+
+  function buttonClick() {
+    const { app_name, runner } = gameInfoFromProps
+    if (runner !== 'sideload')
+      handleGameCardClick(app_name, runner, gameInfoFromProps)
+  }
+
   // A cover fetched from the store API to replace a missing/unreachable Steam
   // library image (see handleCoverError).
   const [steamCover, setSteamCover] = useState<string>()
@@ -131,12 +146,6 @@ const GameCard = ({
 
   const { t } = useTranslation('gamepage')
   const { t: t2 } = useTranslation()
-  const enableVndbIntegration = useAppSetting('enableVndbIntegration', true)
-  const showVndbActionsOnGameCards = useAppSetting(
-    'showVndbActionsOnGameCards',
-    true
-  )
-
   const navigate = useNavigate()
 
   const {
@@ -155,6 +164,8 @@ const GameCard = ({
 
   const {
     layout,
+    enableVndbIntegration,
+    showVndbActionsOnGameCards,
     vndbMatches,
     setVndbMatches,
     isSelectingGames,
@@ -169,7 +180,7 @@ const GameCard = ({
     runner,
     is_installed: isInstalled,
     install: gameInstallInfo
-  } = { ...gameInfoFromProps }
+  } = gameInfoFromProps
   const title = gameInfoFromProps.overrides?.title || gameInfoFromProps.title
   const selected = isGameSelected(gameInfoFromProps)
   const holdTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -216,7 +227,6 @@ const GameCard = ({
     (itchioStatus === 'free' || itchioStatus === 'unowned')
   const itchioLocked = itchioStatus === 'unowned' && !isInstalled
 
-  const [progress, previousProgress] = hasProgress(appName, runner)
   const units = useDisplayUnits((state) => state.units)
   const installSizeBytes = gameInstallInfo?.install_size_bytes
   const size =
@@ -224,24 +234,33 @@ const GameCard = ({
       ? formatSize(installSizeBytes, units)
       : (gameInstallInfo?.install_size ?? '0')
 
-  const { status, folder, label } = hasStatus(gameInfo, size)
+  const { status, folder, label, progress, previousProgress } = hasStatus(
+    gameInfo,
+    size
+  )
 
   const isBrowserGame = gameInfo.install.platform === 'Browser'
 
+  // Start reading details in parallel with the installed-game probe.
+  // A successful probe only confirms the install, so avoid a second IPC call.
+  const infoStatus = status ?? 'installed'
   useEffect(() => {
     setIsLaunching(false)
-    const updateGameInfo = async () => {
-      const newInfo = await getGameInfo(appName, runner)
-      if (newInfo) {
-        setGameInfo(newInfo)
-      }
+    let current = true
+    void getGameInfo(appName, runner).then(
+      (newInfo) => {
+        if (current && newInfo) setGameInfo(newInfo)
+      },
+      (error) => console.warn('Failed to refresh game details', error)
+    )
+    return () => {
+      current = false
     }
-    updateGameInfo()
-  }, [status])
+  }, [appName, runner, infoStatus])
 
-  async function handleUpdate() {
+  function handleUpdate() {
     if (gameInfo.runner !== 'sideload')
-      updateGame({ appName, runner, gameInfo })
+      void updateGame({ appName, runner, gameInfo })
   }
 
   const itchioBundle = gameInfo.itchio_source === 'bundle'
@@ -522,7 +541,7 @@ const GameCard = ({
 
   const handleEdit = () => {
     if (isSideloaded) {
-      openInstallGameModal({ appName, runner, gameInfo })
+      void openInstallGameModal({ appName, runner, gameInfo })
       return
     }
 
@@ -563,7 +582,7 @@ const GameCard = ({
     {
       // update
       label: t('button.update', 'Update'),
-      onclick: async () => handleUpdate(),
+      onclick: handleUpdate,
       show: hasUpdate && !isUpdating && !isQueued,
       icon: <Icon glyph={ArrowUpCircle} size="md" />
     },
@@ -699,19 +718,24 @@ const GameCard = ({
   const showUpdateButton =
     hasUpdate && !isUpdating && !isQueued && !notAvailable
 
-  if (!visible) {
-    return (
-      <div
-        className={wrapperClasses}
-        data-app-name={appName}
-        data-invisible={true}
-        data-tour={dataTour}
-      ></div>
-    )
-  }
-
   return (
-    <div className="gameCardWrapper">
+    <div
+      className="gameCardWrapper"
+      role="listitem"
+      aria-posinset={index + 1}
+      aria-setsize={total}
+      onFocusCapture={() => setFocused(true)}
+      onBlurCapture={({ currentTarget, relatedTarget }) => {
+        // Keep the source row until Tab has reached the spacer. Otherwise the
+        // gap grows during blur and Shift+Tab can jump to the wrong game.
+        if (relatedTarget?.classList.contains('gameListSpacer')) {
+          requestAnimationFrame(() => {
+            if (!currentTarget.contains(document.activeElement))
+              setFocused(false)
+          })
+        } else setFocused(false)
+      }}
+    >
       {showUninstallModal && (
         <UninstallModal
           appName={appName}
@@ -741,6 +765,7 @@ const GameCard = ({
       )}
       <ContextMenu
         items={items}
+        onOpenChange={setMenuOpen}
         disabled={isSelectingGames}
         className="gameCardMenu"
       >
@@ -785,7 +810,7 @@ const GameCard = ({
             gameInfo.shorekeeper && (
               <Badge
                 variant={
-                  gameInfo.shorekeeper.mode === 'remote' ? 'warning' : 'accent'
+                  gameInfo.shorekeeper.mode === 'remote' ? 'neutral' : 'accent'
                 }
                 onOverlay
                 className="gameCardStatus"
@@ -914,6 +939,7 @@ const GameCard = ({
                 <VndbSyncButton
                   list={[gameInfoFromProps]}
                   variant="icon"
+                  onOpenChange={setSyncOpen}
                   onMatchesChange={setVndbMatches}
                 />
               )}
@@ -980,4 +1006,4 @@ const GameCard = ({
   }
 }
 
-export default GameCard
+export default memo(GameCard)

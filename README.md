@@ -35,6 +35,7 @@ Heroic is built with Web Technologies:
   - [Index](#index)
   - [Features available right now](#features-available-right-now)
   - [Features this fork has to offer](#features-this-fork-has-to-offer)
+    - [Shorekeeper NAS Companion Server](#shorekeeper-nas-companion-server)
   - [Planned features](#planned-features)
   - [Supported Operating Systems](#supported-operating-systems)
   - [Language Support](#language-support)
@@ -81,13 +82,41 @@ Heroic is built with Web Technologies:
 
 ## Features this fork has to offer
 
-**VNDB**
+**VNDB & Characters**
 
-- Automatic and manual VNDB matching, with bulk sync and game-card actions
-- VNDB tab on the game page: description, tags, rating, length, developers, relations and releases
+- Automatic and manual VNDB matching, with bulk sync, game-card actions, and Shiori icon badge
+- VNDB tab on the game page: description, tags, rating, length, developers, relations, releases, and SFW VNDB screenshots in the media carousel & lightbox
+- **Characters** section on the game page with portraits, role filters, spoiler-hidden characters/descriptions, and click-to-reveal NSFW blur
 - Account sync for labels, votes, play dates and owned releases
 - Optional two-way sync between VNDB labels and custom categories
 - New visual novels from watched folders are matched automatically
+
+**VN Hub (Reading Tracker, VN Wrapped, Lists & Recommendations)**
+
+- Dedicated **VN Hub** screen in the sidebar with reading session logging, current & longest streaks, a 26-week daily activity heatmap, and VNDB length progress estimates on game pages
+- **VN Wrapped**: shareable Week / Month / Year / All-Time recap cards with 1-click **Copy PNG for Discord** and **Download PNG**
+- **My VNDB Lists**: browse your Wishlist, Playing, Finished, and custom VNDB lists directly in Heroic
+- **Pick random VN**: roulette picker with length filters (`<10h`, `10–30h`, `30h+`) for both VNDB lists and your local/Shorekeeper library
+- **For You**: personalized VNDB recommendations built from your matched library's tags, developers, and ratings
+
+**Discord Rich Presence Builder**
+
+- Shiori-inspired customizable templates (`details`, `state`, `largeImageText`) with presets, clickable variable chips (`{title}`, `{originalTitle}`, `{route}`, `{playtime}`, `{status}`, `{developer}`, `{length}`), and a live Discord card preview
+- Live chapter/route detection from the active visual novel window title
+- Optional global NSFW cover hiding and per-VN privacy overrides (`Public`, `Hide cover`, `Title only`, `Hidden`)
+
+**Screenshots & Spoiler Editor**
+
+- Global in-game screenshot hotkey (`Ctrl+Shift+S` / `Cmd+Shift+S`), per-game `Screenshots` tab, and unified gallery in VN Hub
+- Built-in canvas image editor with crop and spoiler masking (blur, pixelate, blackout) plus clipboard copy
+
+**Shorekeeper Hybrid Network VN Library (NAS / Home Server)**
+
+- Lightweight zero-dependency Node.js companion server ([`server/shorekeeper/`](server/shorekeeper/README.md)) for Linux (Docker or systemd) serving visual novels to Linux and Windows clients
+- Remote visual novels appear directly in the main Heroic Library with source badges (`Cached`, `NAS`, `Shorekeeper`)
+- Supports both on-demand resumable HTTP download & local caching (with archive extraction) and direct zero-copy play over an SMB/NFS mount
+- Bidirectional sync of VNDB matches, metadata overrides, playtime, reading logs, custom categories, and optional screenshots
+- Per-VN save sync with save-folder auto-detection, automatic local safety backup zips before overwriting, and dual-sided conflict resolution (`409 Conflict`)
 
 **Visual novel tools**
 
@@ -95,24 +124,30 @@ Heroic is built with Web Technologies:
 - VNWiki compatibility notes on the game page, with guided Wine prefix and codec setup
 - Automatic cover search from VNDB, with SteamGridDB as an option
 
-**Local library**
+**Local library & Library management**
 
 - Folder watcher that offers newly added games, with exclusion rules
 - Archive extraction: pick contents, password-protected and multipart archives, optional cleanup
 - Backup and restore of your local library metadata, including across operating systems
-
-**Library management**
-
 - Library grouped by category, in your own drag-and-drop order
 - Type-to-search, including VNDB titles and aliases
 - Bulk actions: categories, Visual Novel and locale settings, migrate to another folder, uninstall
 - Safe uninstall: never deletes a drive, user folder or library root
-
-**Extras**
-
-- Richer Discord Rich Presence: session and total playtime, links, optional VNDB details
 - Import/Export also covers VNDB matches, metadata overrides, category order and (opt-in) API keys
-- Settings to turn off VNDB, VNDB account writes, card actions, folder watching and archive detection
+- Settings to turn off VNDB, VNDB account writes, card actions, folder watching, archive detection, and Shorekeeper sync
+
+### Shorekeeper NAS Companion Server
+
+Run the included companion daemon on your Linux NAS/server to share your visual novel library, reading stats, saves, and screenshots across machines:
+
+```bash
+# Quick start with Docker Compose
+cd server/shorekeeper
+# Edit docker-compose.yml to mount your VN library directory
+docker compose up -d
+```
+
+On first startup Shorekeeper generates a bearer token in `data/token.txt` (or uses `SHOREKEEPER_TOKEN`). Enter your server URL (e.g. `http://shorekeeper:7842`) and token under **Settings → General → Visual novels → Shorekeeper**. See [`server/shorekeeper/README.md`](server/shorekeeper/README.md) for systemd, SMB/NFS direct-play setup, and API endpoints.
 
 ## Planned features
 
@@ -367,6 +402,14 @@ Thanks [Signpath](https://signpath.io/?utm_source=foundation&utm_medium=github&u
 ### Those Awesome Guys: Gamepad prompts images
 
 - URL: https://thoseawesomeguys.com/prompts/
+
+### Shiori: Visual novel RPC & hub inspiration and icon (MIT)
+
+- URL: https://github.com/lennmoe/shiori
+
+### VNDB: Visual Novel Database API
+
+- URL: https://vndb.org/
 
 [![jump](https://img.shields.io/badge/Back%20to%20top-%20?style=flat&color=grey&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGhlaWdodD0iMjRweCIgdmlld0JveD0iMCAwIDI0IDI0IiB3aWR0aD0iMjRweCIgZmlsbD0iI0ZGRkZGRiI+PHBhdGggZD0iTTAgMGgyNHYyNEgwVjB6IiBmaWxsPSJub25lIi8+PHBhdGggZD0iTTQgMTJsMS40MSAxLjQxTDExIDcuODNWMjBoMlY3LjgzbDUuNTggNS41OUwyMCAxMmwtOC04LTggOHoiLz48L3N2Zz4=)](#heroic-games-launcher)
 
