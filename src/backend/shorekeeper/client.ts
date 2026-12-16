@@ -154,11 +154,12 @@ export async function fetchShorekeeperCatalog(
 
 export async function fetchShorekeeperManifest(
   gameId: string,
-  override?: ShorekeeperConnectionOverride
+  override?: ShorekeeperConnectionOverride,
+  signal?: AbortSignal
 ): Promise<ShorekeeperGameManifest> {
   return shorekeeperJson<ShorekeeperGameManifest>(
     `/api/games/${encodeURIComponent(gameId)}/manifest`,
-    {},
+    { signal },
     override
   )
 }

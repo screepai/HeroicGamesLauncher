@@ -1,3 +1,4 @@
+import { cancelTransfer } from './transfers'
 import { addHandler } from 'backend/ipc'
 import {
   extractShorekeeperArchiveOnServer,
@@ -58,3 +59,5 @@ addHandler('shorekeeper.extractOnServer', async (_event, args) =>
 addHandler('shorekeeper.pushLocalGame', async (_event, args) =>
   pushLocalGameToShorekeeper(args)
 )
+
+addHandler('shorekeeper.cancelTransfer', (_event, key) => cancelTransfer(key))

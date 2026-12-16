@@ -1,6 +1,9 @@
+import { webUtils } from 'electron'
 import { frontendListenerSlot, makeHandlerInvoker } from '../ipc'
 
 export const shorekeeper = {
+  getPathForFile: (file: File): string => webUtils.getPathForFile(file),
+  cancelTransfer: makeHandlerInvoker('shorekeeper.cancelTransfer'),
   hasToken: makeHandlerInvoker('shorekeeper.hasToken'),
   setToken: makeHandlerInvoker('shorekeeper.setToken'),
   testConnection: makeHandlerInvoker('shorekeeper.testConnection'),

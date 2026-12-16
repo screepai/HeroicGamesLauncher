@@ -31,13 +31,79 @@ const IGNORED_EXECUTABLE_PATTERNS = [
   /config/i
 ]
 
+// The standalone daemon ships without the TypeScript client. Match the two
+// volume conventions in src/common/local_library_archive.ts.
+const archiveParts = Symbol('archiveParts')
+
+function archivePart(name) {
+  const numbered = /^(.+\.(?:7z|zip|rar|tar\.gz|tar\.xz))\.(\d{3,})$/i.exec(name)
+  if (numbered) {
+    return {
+      signature: numbered[1].toLowerCase() + '.#',
+      number: Number(numbered[2]),
+      title: numbered[1].replace(/\.(?:tar\.gz|tar\.xz|zip|7z|rar)$/i, '')
+    }
+  }
+  const part = /^(.+)([._ -]part)(\d+)(\.(?:7z|zip|rar|tar\.gz|tar\.xz))$/i.exec(name)
+  if (part) {
+    return {
+      signature: (part[1] + part[2] + '#' + part[4]).toLowerCase(),
+      number: Number(part[3]),
+      title: part[1]
+    }
+  }
+}
+
 function isArchiveName(name) {
+  const part = archivePart(name)
+  if (part) return Number.isSafeInteger(part.number) && part.number > 0
   const lower = name.toLowerCase()
   return ARCHIVE_EXTENSIONS.some((ext) => lower.endsWith(ext))
 }
 
 function stripArchiveExtension(name) {
-  return name.replace(/\.(?:tar\.gz|tar\.xz|zip|7z|rar)$/i, '')
+  return archivePart(name)?.title ?? name.replace(/\.(?:tar\.gz|tar\.xz|zip|7z|rar)$/i, '')
+}
+
+function groupVolumes(entries) {
+  const groups = new Map()
+  for (const entry of entries) {
+    if (!entry.isFile() || entry.name.startsWith('.')) continue
+    const part = archivePart(entry.name)
+    if (!part) continue
+    if (!groups.has(part.signature)) groups.set(part.signature, [])
+    groups.get(part.signature).push({ name: entry.name, number: part.number })
+  }
+  for (const parts of groups.values()) parts.sort((a, b) => a.number - b.number)
+  return groups
+}
+
+function completeVolumes(parts) {
+  return parts?.length && parts.every((part, index) => part.number === index + 1)
+}
+
+async function archiveFiles(libraryDir, names) {
+  const files = []
+  for (const relativePath of names) {
+    const info = await lstat(path.join(libraryDir, relativePath))
+    if (!info.isFile()) throw Object.assign(new Error('Invalid archive volume'), {statusCode: 400})
+    files.push({ relativePath, size: info.size, mtimeMs: Math.round(info.mtimeMs) })
+  }
+  return files
+}
+
+function archiveItem(name, files) {
+  return {
+    id: makeStableGameId(name),
+    title: stripArchiveExtension(name),
+    relativePath: name,
+    isArchive: true,
+    sizeBytes: files.reduce((sum, file) => sum + file.size, 0),
+    fileCount: files.length,
+    updatedAt: new Date(files.reduce((latest, file) => Math.max(latest, file.mtimeMs), 0)).toISOString(),
+    // Keep the allowlist private to the manifest and file routes.
+    [archiveParts]: files.map(file => file.relativePath)
+  }
 }
 
 function sanitizeArchiveFilename(rawName) {
@@ -216,6 +282,7 @@ async function buildFolderCatalogItem(libraryDir, folderName) {
 async function extractArchiveOnServer({
   libraryDir,
   archiveName,
+  volumes,
   destinationName,
   password,
   deleteArchive
@@ -227,6 +294,7 @@ async function extractArchiveOnServer({
     throw err
   }
 
+  const files = await archiveFiles(libraryDir, volumes)
   const destName = sanitizeFolderName(
     destinationName || stripArchiveExtension(archiveName)
   )
@@ -282,7 +350,12 @@ async function extractArchiveOnServer({
   let deletedArchive = false
   if (deleteArchive) {
     try {
-      await rm(archivePath, { force: true })
+      // Never delete a replacement volume uploaded while extraction ran.
+      const current = await archiveFiles(libraryDir, volumes)
+      if (current.some((f, i) => f.size !== files[i].size || f.mtimeMs !== files[i].mtimeMs)) {
+        throw new Error('Archive changed during extraction')
+      }
+      for (const name of volumes) await rm(path.join(libraryDir, name))
       deletedArchive = true
     } catch {
       // extraction already succeeded
@@ -395,6 +468,7 @@ async function scanLibrary(libraryDir) {
   }
   const entries = await readdir(libraryDir, { withFileTypes: true })
   const items = []
+  const groups = groupVolumes(entries)
 
   for (const entry of entries) {
     if (entry.name.startsWith('.')) {
@@ -416,24 +490,60 @@ async function scanLibrary(libraryDir) {
         updatedAt: new Date(latestMtime || Date.now()).toISOString()
       })
     } else if (entry.isFile() && isArchiveName(entry.name)) {
-      const info = await stat(fullPath)
-      const title = entry.name.replace(
-        /\.(?:tar\.gz|tar\.xz|zip|7z|rar)$/i,
-        ''
-      )
-      items.push({
-        id: makeStableGameId(entry.name),
-        title,
-        relativePath: entry.name,
-        isArchive: true,
-        sizeBytes: info.size,
-        fileCount: 1,
-        updatedAt: new Date(info.mtimeMs).toISOString()
-      })
+      const part = archivePart(entry.name)
+      const group = part && groups.get(part.signature)
+      if (part && (part.number !== 1 || !completeVolumes(group))) continue
+      const names = group ? group.map(volume => volume.name) : [entry.name]
+      items.push(archiveItem(entry.name, await archiveFiles(libraryDir, names)))
     }
   }
 
   return items.sort((a, b) => a.title.localeCompare(b.title))
+}
+
+// One snapshot per server. Concurrent readers share the walk, and a write
+// detaches any in-flight scan so it cannot republish an obsolete snapshot.
+function createCatalog(libraryDir) {
+  let cached
+  let pending
+  function invalidate() {
+    cached = undefined
+    pending = undefined
+  }
+  function read() {
+    if (pending) return pending
+    const request = (async () => {
+      let stamp
+      try {
+        stamp = (await stat(libraryDir, { bigint: true })).mtimeNs
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+      }
+      if (cached && cached.stamp === stamp) return cached
+      const items = await scanLibrary(libraryDir)
+      const snapshot = { stamp, items, byId: new Map(items.map(item => [item.id, item])) }
+      if (pending === request) cached = snapshot
+      return snapshot
+    })().finally(() => {
+      if (pending === request) pending = undefined
+    })
+    pending = request
+    return request
+  }
+  return { read, invalidate }
+}
+
+async function receiveFile(req, res, target) {
+  const temp = path.join(path.dirname(target), `.shorekeeper-upload-${randomUUID()}.part`)
+  const output = createWriteStream(temp, { flags: 'wx' })
+  try {
+    await pipeline(req, output)
+    if (!req.complete || res.destroyed) throw new Error('Upload interrupted')
+    await rename(temp, target)
+  } catch (error) {
+    await rm(temp, { force: true })
+    throw error
+  }
 }
 
 async function readJsonFile(filePath, fallback) {
@@ -585,6 +695,15 @@ export function createShorekeeperServer(options) {
   const screenshotsDir = path.join(dataDir, 'screenshots')
   const screenshotsIndexPath = path.join(screenshotsDir, 'index.json')
 
+  const catalog = createCatalog(libraryDir)
+  async function extract(options) {
+    try {
+      return await extractArchiveOnServer(options)
+    } finally {
+      catalog.invalidate()
+    }
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url || '/', 'http://localhost')
@@ -606,7 +725,7 @@ export function createShorekeeperServer(options) {
       const deviceName = String(req.headers['x-heroic-device'] || 'unknown')
 
       if (pathname === '/api/health' && method === 'GET') {
-        const catalog = await scanLibrary(libraryDir)
+        const { items } = await catalog.read()
         const meta = await readJsonFile(metadataPath, {})
         return sendJson(res, 200, {
           ok: true,
@@ -614,13 +733,13 @@ export function createShorekeeperServer(options) {
           version: '1.0.0',
           hostName,
           smbShareHint,
-          libraryCount: catalog.length,
+          libraryCount: items.length,
           metadataUpdatedAt: meta.updatedAt ?? null
         })
       }
 
       if (pathname === '/api/catalog' && method === 'GET') {
-        const items = await scanLibrary(libraryDir)
+        const { items } = await catalog.read()
         const meta = await readJsonFile(metadataPath, {})
         return sendJson(res, 200, {
           hostName,
@@ -633,8 +752,7 @@ export function createShorekeeperServer(options) {
       const manifestMatch = pathname.match(/^\/api\/games\/([^/]+)\/manifest$/)
       if (manifestMatch && method === 'GET') {
         const gameId = decodeURIComponent(manifestMatch[1])
-        const catalog = await scanLibrary(libraryDir)
-        const entry = catalog.find((item) => item.id === gameId)
+        const entry = (await catalog.read()).byId.get(gameId)
         if (!entry) {
           return sendJson(res, 404, { error: 'Game not found' })
         }
@@ -643,18 +761,11 @@ export function createShorekeeperServer(options) {
           return sendJson(res, 404, { error: 'Game path missing' })
         }
         if (entry.isArchive) {
-          const info = await stat(gameFullPath)
           return sendJson(res, 200, {
             id: entry.id,
             title: entry.title,
             isArchive: true,
-            files: [
-              {
-                relativePath: entry.relativePath,
-                size: info.size,
-                mtimeMs: Math.round(info.mtimeMs)
-              }
-            ]
+            files: await archiveFiles(libraryDir, entry[archiveParts])
           })
         }
         const files = await walkDirectory(gameFullPath)
@@ -670,8 +781,7 @@ export function createShorekeeperServer(options) {
       if (fileMatch && method === 'GET') {
         const gameId = decodeURIComponent(fileMatch[1])
         const relParam = url.searchParams.get('path') || ''
-        const catalog = await scanLibrary(libraryDir)
-        const entry = catalog.find((item) => item.id === gameId)
+        const entry = (await catalog.read()).byId.get(gameId)
         if (!entry) {
           return sendJson(res, 404, { error: 'Game not found' })
         }
@@ -681,12 +791,15 @@ export function createShorekeeperServer(options) {
         if (!gameRoot) {
           return sendJson(res, 400, { error: 'Invalid path' })
         }
-        const requestedPath = entry.isArchive ? entry.relativePath : relParam
+        const requestedPath = relParam || (entry.isArchive ? entry.relativePath : '')
+        if (entry.isArchive && !entry[archiveParts].includes(requestedPath)) {
+          return sendJson(res, 404, { error: 'Unknown archive volume' })
+        }
         const fullFilePath = safeResolveUnder(gameRoot, requestedPath)
         if (!fullFilePath || !existsSync(fullFilePath)) {
           return sendJson(res, 404, { error: 'File not found' })
         }
-        const fileStat = await stat(fullFilePath)
+        const fileStat = await lstat(fullFilePath)
         if (!fileStat.isFile()) {
           return sendJson(res, 400, { error: 'Not a file' })
         }
@@ -714,7 +827,8 @@ export function createShorekeeperServer(options) {
             'Accept-Ranges': 'bytes',
             'Content-Length': end - start + 1
           })
-          return createReadStream(fullFilePath, { start, end }).pipe(res)
+          await pipeline(createReadStream(fullFilePath, { start, end }), res)
+          return
         }
 
         res.writeHead(200, {
@@ -722,7 +836,8 @@ export function createShorekeeperServer(options) {
           'Accept-Ranges': 'bytes',
           'Content-Length': fileStat.size
         })
-        return createReadStream(fullFilePath).pipe(res)
+        await pipeline(createReadStream(fullFilePath), res)
+        return
       }
 
       if (pathname === '/api/games/upload-manifest' && method === 'GET') {
@@ -762,17 +877,7 @@ export function createShorekeeperServer(options) {
           return sendJson(res, 400, { error: 'Invalid file path' })
         }
         await mkdir(path.dirname(targetFile), { recursive: true })
-        const tmpPartPath = path.join(
-          path.dirname(targetFile),
-          `.shorekeeper-part-${randomUUID()}`
-        )
-        try {
-          await pipeline(req, createWriteStream(tmpPartPath))
-          await rename(tmpPartPath, targetFile)
-        } catch (uploadError) {
-          await rm(tmpPartPath, { force: true })
-          throw uploadError
-        }
+        await receiveFile(req, res, targetFile)
         const info = await stat(targetFile)
         return sendJson(res, 200, {
           ok: true,
@@ -793,14 +898,14 @@ export function createShorekeeperServer(options) {
           return sendJson(res, 404, { error: 'Uploaded game folder not found' })
         }
         const game = await buildFolderCatalogItem(libraryDir, folderName)
+        catalog.invalidate()
         return sendJson(res, 200, { ok: true, game })
       }
 
       const extractMatch = pathname.match(/^\/api\/games\/([^/]+)\/extract$/)
       if (extractMatch && method === 'POST') {
         const gameId = decodeURIComponent(extractMatch[1])
-        const catalog = await scanLibrary(libraryDir)
-        const entry = catalog.find((item) => item.id === gameId)
+        const entry = (await catalog.read()).byId.get(gameId)
         if (!entry) {
           return sendJson(res, 404, { error: 'Game not found' })
         }
@@ -809,9 +914,10 @@ export function createShorekeeperServer(options) {
         }
         const rawBody = await readBodyBuffer(req, 1024 * 1024)
         const body = rawBody.length ? JSON.parse(rawBody.toString('utf8')) : {}
-        const result = await extractArchiveOnServer({
+        const result = await extract({
           libraryDir,
           archiveName: entry.relativePath,
+          volumes: entry[archiveParts],
           destinationName: body.destinationName,
           password: typeof body.password === 'string' ? body.password : '',
           deleteArchive: Boolean(body.deleteArchive)
@@ -830,7 +936,7 @@ export function createShorekeeperServer(options) {
         if (!safeFilename) {
           return sendJson(res, 400, {
             error:
-              'Invalid archive filename (must be .zip, .7z, .rar, .tar.gz, or .tar.xz with no path separators)'
+              'Invalid archive filename (must be .zip, .7z, .rar, .tar.gz, .tar.xz, or a numbered volume with no path separators)'
           })
         }
         await mkdir(libraryDir, { recursive: true })
@@ -838,38 +944,30 @@ export function createShorekeeperServer(options) {
         if (!finalArchivePath) {
           return sendJson(res, 400, { error: 'Invalid archive path' })
         }
-        const tmpPartPath = path.join(
-          libraryDir,
-          `.shorekeeper-upload-${randomUUID()}.part`
-        )
-        try {
-          await pipeline(req, createWriteStream(tmpPartPath))
-          await rename(tmpPartPath, finalArchivePath)
-        } catch (uploadError) {
-          await rm(tmpPartPath, { force: true })
-          throw uploadError
+        await receiveFile(req, res, finalArchivePath)
+        catalog.invalidate()
+        const part = archivePart(safeFilename)
+        let volumes = [safeFilename]
+        if (part?.number === 1) {
+          const group = groupVolumes(await readdir(libraryDir, { withFileTypes: true })).get(part.signature)
+          const expected = url.searchParams.get('parts')
+          if (!completeVolumes(group) || (expected && group.length !== Number(expected))) {
+            return sendJson(res, 400, { error: 'Missing or unexpected archive volumes' })
+          }
+          volumes = group.map(volume => volume.name)
         }
-
-        const archiveStat = await stat(finalArchivePath)
-        const uploaded = {
-          id: makeStableGameId(safeFilename),
-          title: stripArchiveExtension(safeFilename),
-          relativePath: safeFilename,
-          isArchive: true,
-          sizeBytes: archiveStat.size,
-          fileCount: 1,
-          updatedAt: new Date(archiveStat.mtimeMs).toISOString()
-        }
+        const uploaded = archiveItem(safeFilename, await archiveFiles(libraryDir, volumes))
 
         const extractParam = url.searchParams.get('extract')
         const shouldExtract =
           extractParam === '1' || (extractParam !== '0' && autoExtract)
-        if (shouldExtract) {
+        if (shouldExtract && (!part || part.number === 1)) {
           const password = String(req.headers['x-archive-password'] || '')
           const deleteArchive = url.searchParams.get('deleteArchive') === '1'
-          const result = await extractArchiveOnServer({
+          const result = await extract({
             libraryDir,
             archiveName: safeFilename,
+            volumes,
             password,
             deleteArchive
           })
@@ -1026,6 +1124,7 @@ export function createShorekeeperServer(options) {
 
       return sendJson(res, 404, { error: 'Not found' })
     } catch (error) {
+      if (res.destroyed || res.headersSent) return
       const statusCode =
         typeof error?.statusCode === 'number' ? error.statusCode : 500
       const message = error instanceof Error ? error.message : String(error)

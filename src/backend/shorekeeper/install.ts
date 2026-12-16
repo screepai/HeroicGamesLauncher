@@ -1,8 +1,8 @@
-import { createWriteStream, existsSync } from 'graceful-fs'
-import { mkdir, readdir, rm, stat } from 'node:fs/promises'
+import { existsSync } from 'graceful-fs'
+import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { Readable } from 'node:stream'
-import { pipeline } from 'node:stream/promises'
+import { downloadFile, startTransfer } from './transfers'
+import { updateTransferredGame } from './sync'
 import type { ShorekeeperTransferProgress } from 'common/types/shorekeeper'
 import { heroicInstallPath } from 'backend/constants/paths'
 import { sendFrontendMessage } from 'backend/ipc'
@@ -15,7 +15,7 @@ import { libraryStore as sideloadLibraryStore } from 'backend/storeManagers/side
 import {
   fetchShorekeeperManifest,
   getShorekeeperConfig,
-  shorekeeperFetch,
+  resolveShorekeeperConnection,
   type ShorekeeperConnectionOverride
 } from './client'
 
@@ -82,7 +82,11 @@ export async function installShorekeeperGameLocally(
   appName: string,
   options?: { destinationRoot?: string },
   override?: ShorekeeperConnectionOverride
-): Promise<{ status: 'done' | 'error'; installPath?: string; error?: string }> {
+): Promise<{
+  status: 'done' | 'error' | 'cancelled'
+  installPath?: string
+  error?: string
+}> {
   const games = [...sideloadLibraryStore.get('games', [])]
   const index = games.findIndex((g) => g.app_name === appName)
   if (index === -1 || !games[index].shorekeeper) {
@@ -97,78 +101,86 @@ export async function installShorekeeperGameLocally(
     cfg.localCacheDir ||
     join(heroicInstallPath, 'Shorekeeper')
 
-  try {
-    const manifest = await fetchShorekeeperManifest(sk.id, override)
-    const totalBytes = manifest.files.reduce((sum, f) => sum + f.size, 0)
-    await mkdir(cacheRoot, { recursive: true })
-    const targetDir = sk.isArchive
-      ? join(cacheRoot, `.shorekeeper-dl-${sk.id}`)
-      : join(cacheRoot, ...sk.relativePath.split('/').filter(Boolean))
-    await mkdir(targetDir, { recursive: true })
-
-    let downloadedBytes = 0
-
-    for (const file of manifest.files) {
-      const localFile = join(
-        targetDir,
-        ...file.relativePath.split('/').filter(Boolean)
-      )
-      await mkdir(dirname(localFile), { recursive: true })
-
-      // Skip already-identical local files for fast resume/repair
-      if (existsSync(localFile)) {
-        const existingStat = await stat(localFile)
-        if (existingStat.size === file.size) {
-          downloadedBytes += file.size
-          emitProgress({
-            appName,
-            gameId: sk.id,
-            title: game.title,
-            downloadedBytes,
-            totalBytes,
-            currentFile: file.relativePath,
-            percent:
-              totalBytes > 0
-                ? Math.round((downloadedBytes / totalBytes) * 100)
-                : 100,
-            status: 'downloading'
-          })
-          continue
-        }
-      }
-
-      const res = await shorekeeperFetch(
-        `/api/games/${encodeURIComponent(sk.id)}/file?path=${encodeURIComponent(file.relativePath)}`,
-        {},
-        override
-      )
-      if (!res.ok || !res.body) {
-        throw new Error(
-          `Failed to download ${file.relativePath} (HTTP ${res.status})`
-        )
-      }
-
-      const readable = Readable.fromWeb(res.body as never)
-      readable.on('data', (chunk: Buffer) => {
-        downloadedBytes += chunk.length
-        emitProgress({
-          appName,
-          gameId: sk.id,
-          title: game.title,
-          downloadedBytes,
-          totalBytes,
-          currentFile: file.relativePath,
-          percent:
-            totalBytes > 0
-              ? Math.min(99, Math.round((downloadedBytes / totalBytes) * 100))
-              : 50,
-          status: 'downloading'
-        })
-      })
-      await pipeline(readable, createWriteStream(localFile))
+  const transfer = startTransfer(appName)
+  if (!transfer)
+    return {
+      status: 'error',
+      error: 'A transfer is already running for this game'
     }
-
-    let finalFolder = targetDir
+  const { signal } = transfer
+  let downloadedBytes = 0
+  let totalBytes = 0
+  const progress = { appName, gameId: sk.id, title: game.title }
+  try {
+    emitProgress({
+      ...progress,
+      downloadedBytes,
+      totalBytes,
+      currentFile: '',
+      percent: 0,
+      status: 'downloading'
+    })
+    const connection = resolveShorekeeperConnection(override)
+    const manifest = await fetchShorekeeperManifest(sk.id, connection, signal)
+    totalBytes = manifest.files.reduce((sum, f) => sum + f.size, 0)
+    if (!manifest.files.length) throw new Error('Shorekeeper game has no files')
+    const destination = join(
+      cacheRoot,
+      ...sk.relativePath.split('/').filter(Boolean)
+    )
+    // Keep new installs hidden from catalog sync until every file is complete.
+    const targetDir =
+      sk.isArchive || !existsSync(destination)
+        ? join(cacheRoot, `.shorekeeper-dl-${sk.id}`)
+        : destination
+    await mkdir(targetDir, { recursive: true })
+    let lastPercent = -1
+    const advance = (currentFile: string, bytes: number) => {
+      downloadedBytes += bytes
+      const percent = totalBytes
+        ? Math.min(99, Math.round((downloadedBytes * 100) / totalBytes))
+        : 99
+      if (percent === lastPercent || signal.aborted) return
+      lastPercent = percent
+      emitProgress({
+        ...progress,
+        downloadedBytes,
+        totalBytes,
+        currentFile,
+        percent,
+        status: 'downloading'
+      })
+    }
+    await transfer.run(manifest.files, async (file) => {
+      const parts = file.relativePath.split(/[\\/]/)
+      if (parts.some((part) => !part || part === '..' || part === '.'))
+        throw new Error('Invalid manifest path')
+      const localFile = join(targetDir, ...parts)
+      await mkdir(dirname(localFile), { recursive: true })
+      const existing = await stat(localFile).catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error
+          return undefined
+        }
+      )
+      if (existing?.isFile() && existing.size === file.size) {
+        advance(file.relativePath, file.size)
+        return
+      }
+      await downloadFile({
+        connection,
+        signal,
+        endpoint: `/api/games/${encodeURIComponent(sk.id)}/file?path=${encodeURIComponent(file.relativePath)}`,
+        size: file.size,
+        path: localFile,
+        onChunk: (bytes) => advance(file.relativePath, bytes)
+      })
+    })
+    transfer.seal()
+    let finalFolder = destination
+    if (!manifest.isArchive && targetDir !== destination) {
+      await rename(targetDir, destination)
+    }
     if (manifest.isArchive && manifest.files[0]) {
       emitProgress({
         appName,
@@ -211,18 +223,18 @@ export async function installShorekeeperGameLocally(
       }
     }
 
-    games[index] = {
-      ...game,
+    updateTransferredGame(appName, (current) => ({
+      ...current,
       is_installed: true,
       canRunOffline: true,
       folder_name: finalFolder,
       install: {
-        ...game.install,
+        ...current.install,
         install_path: finalFolder,
         executable:
           executablePath && existsSync(executablePath)
             ? executablePath
-            : game.install.executable
+            : current.install.executable
       },
       shorekeeper: {
         ...sk,
@@ -230,9 +242,7 @@ export async function installShorekeeperGameLocally(
         mode: 'cached',
         lastSyncedAt: new Date().toISOString()
       }
-    }
-    sideloadLibraryStore.set('games', games)
-    sendFrontendMessage('refreshLibrary', 'sideload')
+    }))
 
     emitProgress({
       appName,
@@ -247,6 +257,17 @@ export async function installShorekeeperGameLocally(
     logInfo(`Cached Shorekeeper game locally: ${game.title}`, LogPrefix.Backend)
     return { status: 'done', installPath: finalFolder }
   } catch (error) {
+    if (transfer.cancelled) {
+      emitProgress({
+        ...progress,
+        downloadedBytes,
+        totalBytes,
+        currentFile: '',
+        percent: 0,
+        status: 'cancelled'
+      })
+      return { status: 'cancelled' }
+    }
     const message = error instanceof Error ? error.message : String(error)
     logError(
       ['Failed to install Shorekeeper game locally:', message],
@@ -264,6 +285,8 @@ export async function installShorekeeperGameLocally(
       error: message
     })
     return { status: 'error', error: message }
+  } finally {
+    transfer.finish()
   }
 }
 

@@ -82,7 +82,13 @@ export interface ShorekeeperTransferProgress {
   totalBytes: number
   currentFile: string
   percent: number
-  status: 'downloading' | 'uploading' | 'extracting' | 'done' | 'error'
+  status:
+    | 'downloading'
+    | 'uploading'
+    | 'extracting'
+    | 'done'
+    | 'error'
+    | 'cancelled'
   error?: string
 }
 
@@ -94,7 +100,7 @@ export interface ShorekeeperUploadArchiveOptions {
 }
 
 export interface ShorekeeperUploadArchiveResult {
-  status: 'done' | 'error'
+  status: 'done' | 'error' | 'cancelled'
   uploaded?: ShorekeeperCatalogItem
   extracted?: ShorekeeperCatalogItem
   deletedArchive?: boolean
@@ -122,7 +128,7 @@ export interface ShorekeeperPushGameOptions {
 }
 
 export interface ShorekeeperPushGameResult {
-  status: 'done' | 'error'
+  status: 'done' | 'error' | 'cancelled'
   game?: ShorekeeperCatalogItem
   uploadedFiles?: number
   skippedFiles?: number

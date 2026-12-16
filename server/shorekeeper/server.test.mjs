@@ -332,6 +332,73 @@ test('archive upload streaming, server-side extraction, unwrap, and archive clea
       existsSync(path.join(ctx.libraryDir, 'SubahibiOneShot', 'Subahibi.exe')),
       true
     )
+
+    // 4) Multipart archive upload (.7z.001 + .7z.002) -> grouped as 1 catalog entry, extracted, all volumes deleted!
+    const multiSrcDir = path.join(stageRoot, 'MultiVN')
+    await mkdir(multiSrcDir, { recursive: true })
+    await writeFile(path.join(multiSrcDir, 'MultiVN.exe'), Buffer.alloc(6000, 65))
+    await writeFile(path.join(multiSrcDir, 'voice.dat'), Buffer.alloc(6000, 66))
+    const multiOut = path.join(stageRoot, 'MultiVN.7z')
+    const multiRun = spawnSync(
+      '7z',
+      ['a', '-t7z', '-mx=0', '-v6k', multiOut, multiSrcDir],
+      { encoding: 'utf8' }
+    )
+    assert.equal(multiRun.status, 0, multiRun.stderr)
+    const part1Bytes = await import('node:fs/promises').then((fs) =>
+      fs.readFile(`${multiOut}.001`)
+    )
+    const part2Bytes = await import('node:fs/promises').then((fs) =>
+      fs.readFile(`${multiOut}.002`)
+    )
+
+    // Upload part 2 first without extracting -> incomplete group hidden from catalog
+    const upPart2 = await fetch(
+      `${ctx.baseUrl}/api/archives/${encodeURIComponent('MultiVN.7z.002')}?extract=0`,
+      { method: 'PUT', headers, body: part2Bytes }
+    )
+    assert.equal(upPart2.status, 200)
+    const midCatalog = await (
+      await fetch(`${ctx.baseUrl}/api/catalog`, { headers })
+    ).json()
+    assert.equal(
+      midCatalog.items.some((g) => g.title === 'MultiVN'),
+      false
+    )
+
+    // Upload part 1 with ?parts=2&extract=0 -> now grouped into 1 catalog item with fileCount=2
+    const upPart1 = await fetch(
+      `${ctx.baseUrl}/api/archives/${encodeURIComponent('MultiVN.7z.001')}?parts=2&extract=0`,
+      { method: 'PUT', headers, body: part1Bytes }
+    )
+    assert.equal(upPart1.status, 200)
+    const fullCatalog = await (
+      await fetch(`${ctx.baseUrl}/api/catalog`, { headers })
+    ).json()
+    const multiItem = fullCatalog.items.find((g) => g.title === 'MultiVN')
+    assert.ok(multiItem)
+    assert.equal(multiItem.isArchive, true)
+    assert.equal(multiItem.fileCount, 2)
+
+    // Extract multipart archive with deleteArchive=true -> removes BOTH .001 and .002!
+    const multiExtract = await fetch(
+      `${ctx.baseUrl}/api/games/${encodeURIComponent(multiItem.id)}/extract`,
+      {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deleteArchive: true })
+      }
+    )
+    assert.equal(multiExtract.status, 200)
+    const multiExtractBody = await multiExtract.json()
+    assert.equal(multiExtractBody.game.executableRelPath, 'MultiVN.exe')
+    assert.equal(multiExtractBody.deletedArchive, true)
+    assert.equal(existsSync(path.join(ctx.libraryDir, 'MultiVN.7z.001')), false)
+    assert.equal(existsSync(path.join(ctx.libraryDir, 'MultiVN.7z.002')), false)
+    assert.equal(
+      existsSync(path.join(ctx.libraryDir, 'MultiVN', 'MultiVN.exe')),
+      true
+    )
   } finally {
     await rm(stageRoot, { recursive: true, force: true })
     await ctx.close()

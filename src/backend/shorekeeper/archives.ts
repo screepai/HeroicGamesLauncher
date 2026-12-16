@@ -1,8 +1,15 @@
-import { createReadStream, existsSync } from 'graceful-fs'
+import { existsSync } from 'graceful-fs'
 import { readdir, rm, stat } from 'node:fs/promises'
-import http from 'node:http'
-import https from 'node:https'
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep
+} from 'node:path'
+import { getArchivePart } from 'common/local_library_archive'
 import type {
   ShorekeeperCatalogItem,
   ShorekeeperExtractOnServerOptions,
@@ -24,13 +31,26 @@ import {
   shorekeeperJson,
   type ShorekeeperConnectionOverride
 } from './client'
-import { syncShorekeeperCatalog, syncShorekeeperMetadata } from './sync'
+import {
+  syncShorekeeperCatalog,
+  syncShorekeeperMetadata,
+  updateTransferredGame
+} from './sync'
+import { startTransfer, uploadFile } from './transfers'
 
 export const SHOREKEEPER_UPLOAD_PROGRESS_KEY = '__shorekeeper_upload__'
 
 const SUPPORTED_ARCHIVE_SUFFIXES = ['.zip', '.7z', '.rar', '.tar.gz', '.tar.xz']
 
 function isSupportedArchiveName(filename: string): boolean {
+  const part = getArchivePart(filename)
+  if (part) {
+    return (
+      SUPPORTED_ARCHIVE_SUFFIXES.includes(part.archiveExtension) &&
+      Number.isSafeInteger(part.partNumber) &&
+      part.partNumber > 0
+    )
+  }
   const lower = filename.toLowerCase()
   return SUPPORTED_ARCHIVE_SUFFIXES.some((ext) => lower.endsWith(ext))
 }
@@ -45,6 +65,60 @@ interface ServerUploadResponse {
   extracted?: ShorekeeperCatalogItem
   deletedArchive?: boolean
   error?: string
+}
+
+interface ArchiveVolume {
+  filePath: string
+  fileName: string
+  partNumber: number
+  size: number
+}
+
+async function resolveArchiveVolumes(
+  archivePath: string
+): Promise<{ volumes: ArchiveVolume[]; missingParts: number[] }> {
+  const filename = basename(archivePath)
+  const selectedPart = getArchivePart(filename)
+  if (!selectedPart) {
+    const info = await stat(archivePath)
+    return {
+      volumes: [
+        {
+          filePath: archivePath,
+          fileName: filename,
+          partNumber: 1,
+          size: info.size
+        }
+      ],
+      missingParts: []
+    }
+  }
+
+  const dir = dirname(archivePath)
+  const dirEntries = await readdir(dir, { withFileTypes: true })
+  const matched: ArchiveVolume[] = []
+  for (const entry of dirEntries) {
+    if (!entry.isFile()) continue
+    const part = getArchivePart(entry.name)
+    if (!part || part.signature !== selectedPart.signature) continue
+    const fullPath = join(dir, entry.name)
+    const info = await stat(fullPath)
+    matched.push({
+      filePath: fullPath,
+      fileName: entry.name,
+      partNumber: part.partNumber,
+      size: info.size
+    })
+  }
+  matched.sort((a, b) => a.partNumber - b.partNumber)
+
+  const highest = matched[matched.length - 1]?.partNumber ?? 0
+  const present = new Set(matched.map((v) => v.partNumber))
+  const missingParts: number[] = []
+  for (let i = 1; i <= highest; i += 1) {
+    if (!present.has(i)) missingParts.push(i)
+  }
+  return { volumes: matched, missingParts }
 }
 
 export async function uploadArchiveToShorekeeper(
@@ -70,126 +144,111 @@ export async function uploadArchiveToShorekeeper(
     return { status: 'error', error: 'Selected path is not a file' }
   }
 
-  const totalBytes = fileStat.size
+  const { volumes, missingParts } = await resolveArchiveVolumes(archivePath)
+  if (missingParts.length > 0 || volumes.length === 0) {
+    return {
+      status: 'error',
+      error: `The multipart archive is incomplete (missing part ${missingParts.join(', ')})`
+    }
+  }
+
+  const totalBytes = volumes.reduce((sum, vol) => sum + vol.size, 0)
   const extractOnServer = options.extractOnServer ?? true
   const deleteArchive = options.deleteArchive ?? extractOnServer
+  const primaryVolume = volumes[0]
+  const tailVolumes = volumes.slice(1)
+
+  const transfer = startTransfer(SHOREKEEPER_UPLOAD_PROGRESS_KEY)
+  if (!transfer) {
+    return { status: 'error', error: 'A transfer is already running' }
+  }
+  const { signal } = transfer
 
   try {
-    const { url, token, deviceName } = resolveShorekeeperConnection(override)
+    const connection = resolveShorekeeperConnection(override)
+    let uploadedBytes = 0
+    let lastPercent = -1
+
+    const reportProgress = (currentFile: string, bytes: number) => {
+      uploadedBytes += bytes
+      const percent =
+        totalBytes > 0
+          ? Math.min(99, Math.round((uploadedBytes / totalBytes) * 100))
+          : 99
+      if (percent === lastPercent || signal.aborted) return
+      lastPercent = percent
+      emitProgress({
+        appName: SHOREKEEPER_UPLOAD_PROGRESS_KEY,
+        gameId: '',
+        title: primaryVolume.fileName,
+        downloadedBytes: uploadedBytes,
+        totalBytes,
+        currentFile,
+        percent,
+        status: 'uploading'
+      })
+    }
+
+    emitProgress({
+      appName: SHOREKEEPER_UPLOAD_PROGRESS_KEY,
+      gameId: '',
+      title: primaryVolume.fileName,
+      downloadedBytes: 0,
+      totalBytes,
+      currentFile: primaryVolume.fileName,
+      percent: 0,
+      status: 'uploading'
+    })
+
+    // Upload trailing multipart volumes concurrently first so volume 1 triggers extraction only once all parts exist.
+    if (tailVolumes.length > 0) {
+      await transfer.run(tailVolumes, async (vol) => {
+        await uploadFile<ServerUploadResponse>({
+          connection,
+          endpoint: `/api/archives/${encodeURIComponent(vol.fileName)}?extract=0`,
+          signal,
+          path: vol.filePath,
+          size: vol.size,
+          onChunk: (bytes) => reportProgress(vol.fileName, bytes)
+        })
+      })
+    }
+
     const params = new URLSearchParams()
     params.set('extract', extractOnServer ? '1' : '0')
     if (extractOnServer && deleteArchive) {
       params.set('deleteArchive', '1')
     }
+    if (volumes.length > 1) {
+      params.set('parts', String(volumes.length))
+    }
 
-    const targetUrl = new URL(
-      `${url}/api/archives/${encodeURIComponent(filename)}?${params.toString()}`
-    )
-    const transport = targetUrl.protocol === 'https:' ? https : http
-
-    emitProgress({
-      appName: SHOREKEEPER_UPLOAD_PROGRESS_KEY,
-      gameId: '',
-      title: filename,
-      downloadedBytes: 0,
-      totalBytes,
-      currentFile: filename,
-      percent: 0,
-      status: 'uploading'
-    })
-
-    const serverResponse = await new Promise<ServerUploadResponse>(
-      (resolve, reject) => {
-        const headers: Record<string, string | number> = {
-          Authorization: `Bearer ${token}`,
-          'X-Heroic-Device': deviceName,
-          'Content-Type': 'application/octet-stream',
-          'Content-Length': totalBytes
-        }
-        if (options.password) {
-          headers['X-Archive-Password'] = options.password
-        }
-
-        const req = transport.request(
-          targetUrl,
-          { method: 'PUT', headers },
-          (res) => {
-            const chunks: Buffer[] = []
-            res.on('data', (chunk: Buffer) => chunks.push(chunk))
-            res.on('end', () => {
-              const rawText = Buffer.concat(chunks).toString('utf8')
-              let parsed: ServerUploadResponse | { error?: string } | undefined
-              try {
-                parsed = rawText
-                  ? (JSON.parse(rawText) as ServerUploadResponse)
-                  : undefined
-              } catch {
-                parsed = undefined
-              }
-              const status = res.statusCode ?? 500
-              if (status >= 400) {
-                reject(
-                  new Error(
-                    (parsed && 'error' in parsed && parsed.error) ||
-                      rawText ||
-                      `Shorekeeper HTTP ${status}`
-                  )
-                )
-                return
-              }
-              resolve(parsed as ServerUploadResponse)
-            })
-            res.on('error', reject)
-          }
-        )
-
-        req.on('error', reject)
-
-        let uploadedBytes = 0
-        let lastEmittedPercent = -1
-        const fileStream = createReadStream(archivePath)
-        fileStream.on('data', (chunk: Buffer | string) => {
-          uploadedBytes +=
-            typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length
-          const percent =
-            totalBytes > 0
-              ? Math.min(99, Math.round((uploadedBytes / totalBytes) * 100))
-              : 99
-          if (percent !== lastEmittedPercent) {
-            lastEmittedPercent = percent
-            emitProgress({
-              appName: SHOREKEEPER_UPLOAD_PROGRESS_KEY,
-              gameId: '',
-              title: filename,
-              downloadedBytes: uploadedBytes,
-              totalBytes,
-              currentFile: filename,
-              percent,
-              status: 'uploading'
-            })
-          }
-        })
-        fileStream.on('end', () => {
+    const serverResponse = await uploadFile<ServerUploadResponse>({
+      connection,
+      endpoint: `/api/archives/${encodeURIComponent(primaryVolume.fileName)}?${params.toString()}`,
+      signal,
+      path: primaryVolume.filePath,
+      size: primaryVolume.size,
+      password: options.password,
+      onChunk: (bytes) => reportProgress(primaryVolume.fileName, bytes),
+      onSent: () => {
+        if (!signal.aborted) {
+          transfer.seal()
           if (extractOnServer) {
             emitProgress({
               appName: SHOREKEEPER_UPLOAD_PROGRESS_KEY,
               gameId: '',
-              title: filename,
+              title: primaryVolume.fileName,
               downloadedBytes: totalBytes,
               totalBytes,
-              currentFile: filename,
+              currentFile: primaryVolume.fileName,
               percent: 99,
               status: 'extracting'
             })
           }
-        })
-        fileStream.on('error', (err) => {
-          req.destroy(err)
-          reject(err)
-        })
-        fileStream.pipe(req)
+        }
       }
-    )
+    })
 
     await syncShorekeeperCatalog(override)
 
@@ -199,13 +258,13 @@ export async function uploadArchiveToShorekeeper(
       title: serverResponse.extracted?.title ?? serverResponse.uploaded.title,
       downloadedBytes: totalBytes,
       totalBytes,
-      currentFile: filename,
+      currentFile: primaryVolume.fileName,
       percent: 100,
       status: 'done'
     })
 
     logInfo(
-      `Uploaded archive ${filename} to Shorekeeper${serverResponse.extracted ? ` and extracted as ${serverResponse.extracted.title}` : ''}`,
+      `Uploaded archive ${primaryVolume.fileName} to Shorekeeper${serverResponse.extracted ? ` and extracted as ${serverResponse.extracted.title}` : ''}`,
       LogPrefix.Backend
     )
 
@@ -216,6 +275,19 @@ export async function uploadArchiveToShorekeeper(
       deletedArchive: serverResponse.deletedArchive
     }
   } catch (error) {
+    if (transfer.cancelled) {
+      emitProgress({
+        appName: SHOREKEEPER_UPLOAD_PROGRESS_KEY,
+        gameId: '',
+        title: primaryVolume.fileName,
+        downloadedBytes: 0,
+        totalBytes,
+        currentFile: '',
+        percent: 0,
+        status: 'cancelled'
+      })
+      return { status: 'cancelled' }
+    }
     const message = error instanceof Error ? error.message : String(error)
     logError(
       ['Failed to upload archive to Shorekeeper:', message],
@@ -224,15 +296,17 @@ export async function uploadArchiveToShorekeeper(
     emitProgress({
       appName: SHOREKEEPER_UPLOAD_PROGRESS_KEY,
       gameId: '',
-      title: filename,
+      title: primaryVolume.fileName,
       downloadedBytes: 0,
       totalBytes,
-      currentFile: filename,
+      currentFile: primaryVolume.fileName,
       percent: 0,
       status: 'error',
       error: message
     })
     return { status: 'error', error: message }
+  } finally {
+    transfer.finish()
   }
 }
 
@@ -355,74 +429,16 @@ function isPathInsideOrEqual(parentDir: string, targetDir: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
 }
 
-function streamFilePut(
-  targetUrl: URL,
-  filePath: string,
-  fileSize: number,
-  headers: Record<string, string | number>,
-  onChunk: (bytes: number) => void
-): Promise<void> {
-  const transport = targetUrl.protocol === 'https:' ? https : http
-  return new Promise<void>((resolveReq, rejectReq) => {
-    const req = transport.request(
-      targetUrl,
-      {
-        method: 'PUT',
-        headers: {
-          ...headers,
-          'Content-Type': 'application/octet-stream',
-          'Content-Length': fileSize
-        }
-      },
-      (res) => {
-        const chunks: Buffer[] = []
-        res.on('data', (chunk: Buffer) => chunks.push(chunk))
-        res.on('end', () => {
-          const status = res.statusCode ?? 500
-          if (status >= 400) {
-            const raw = Buffer.concat(chunks).toString('utf8')
-            let message = raw || `Shorekeeper HTTP ${status}`
-            try {
-              const parsed = JSON.parse(raw) as { error?: string }
-              if (parsed?.error) message = parsed.error
-            } catch {
-              // keep raw message
-            }
-            rejectReq(new Error(message))
-            return
-          }
-          resolveReq()
-        })
-        res.on('error', rejectReq)
-      }
-    )
-
-    req.on('error', rejectReq)
-    const stream = createReadStream(filePath)
-    stream.on('data', (chunk: Buffer | string) => {
-      onChunk(
-        typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length
-      )
-    })
-    stream.on('error', (err) => {
-      req.destroy(err)
-      rejectReq(err)
-    })
-    stream.pipe(req)
-  })
-}
-
 export async function pushLocalGameToShorekeeper(
   options: ShorekeeperPushGameOptions,
   override?: ShorekeeperConnectionOverride
 ): Promise<ShorekeeperPushGameResult> {
-  const games = [...sideloadLibraryStore.get('games', [])]
-  const index = games.findIndex((g) => g.app_name === options.appName)
-  if (index === -1) {
+  const games = sideloadLibraryStore.get('games', [])
+  const game = games.find((g) => g.app_name === options.appName)
+  if (!game) {
     return { status: 'error', error: 'Game not found in local library' }
   }
 
-  const game = games[index]
   const localDir = game.install.install_path || game.folder_name
   if (!localDir || !existsSync(localDir)) {
     return {
@@ -439,8 +455,17 @@ export async function pushLocalGameToShorekeeper(
     game.title
   ).trim()
 
+  const transfer = startTransfer(options.appName)
+  if (!transfer) {
+    return {
+      status: 'error',
+      error: 'A transfer is already running for this game'
+    }
+  }
+  const { signal } = transfer
+
   try {
-    const { url, token, deviceName } = resolveShorekeeperConnection(override)
+    const connection = resolveShorekeeperConnection(override)
     const localFiles = await walkLocalGameFiles(localDir)
     if (localFiles.length === 0) {
       return { status: 'error', error: 'Local game folder contains no files' }
@@ -464,7 +489,7 @@ export async function pushLocalGameToShorekeeper(
       files: Array<{ relativePath: string; size: number }>
     }>(
       `/api/games/upload-manifest?folder=${encodeURIComponent(folderName)}`,
-      {},
+      { signal },
       override
     )
     const remoteSizeByPath = new Map(
@@ -476,52 +501,45 @@ export async function pushLocalGameToShorekeeper(
     let skippedFiles = 0
     let lastPercent = -1
 
-    const reportUploadProgress = (currentFile: string) => {
+    const reportUploadProgress = (currentFile: string, bytes: number) => {
+      uploadedBytes += bytes
       const percent =
         totalBytes > 0
           ? Math.min(99, Math.round((uploadedBytes / totalBytes) * 100))
           : 99
-      if (percent !== lastPercent) {
-        lastPercent = percent
-        emitProgress({
-          appName: options.appName,
-          gameId: game.shorekeeper?.id ?? '',
-          title: game.title,
-          downloadedBytes: uploadedBytes,
-          totalBytes,
-          currentFile,
-          percent,
-          status: 'uploading'
-        })
-      }
+      if (percent === lastPercent || signal.aborted) return
+      lastPercent = percent
+      emitProgress({
+        appName: options.appName,
+        gameId: game.shorekeeper?.id ?? '',
+        title: game.title,
+        downloadedBytes: uploadedBytes,
+        totalBytes,
+        currentFile,
+        percent,
+        status: 'uploading'
+      })
     }
 
-    for (const file of localFiles) {
+    // Stream files concurrently (bounded pool with HTTP keep-alive)
+    await transfer.run(localFiles, async (file) => {
       if (remoteSizeByPath.get(file.relativePath) === file.size) {
-        uploadedBytes += file.size
         skippedFiles += 1
-        reportUploadProgress(file.relativePath)
-        continue
+        reportUploadProgress(file.relativePath, file.size)
+        return
       }
-
-      const fileUrl = new URL(
-        `${url}/api/games/upload-file?folder=${encodeURIComponent(folderName)}&path=${encodeURIComponent(file.relativePath)}`
-      )
-      await streamFilePut(
-        fileUrl,
-        file.fullPath,
-        file.size,
-        {
-          Authorization: `Bearer ${token}`,
-          'X-Heroic-Device': deviceName
-        },
-        (bytes) => {
-          uploadedBytes += bytes
-          reportUploadProgress(file.relativePath)
-        }
-      )
+      await uploadFile({
+        connection,
+        endpoint: `/api/games/upload-file?folder=${encodeURIComponent(folderName)}&path=${encodeURIComponent(file.relativePath)}`,
+        signal,
+        path: file.fullPath,
+        size: file.size,
+        onChunk: (bytes) => reportUploadProgress(file.relativePath, bytes)
+      })
       uploadedFiles += 1
-    }
+    })
+
+    transfer.seal()
 
     const finalized = await shorekeeperJson<{
       ok: boolean
@@ -586,14 +604,14 @@ export async function pushLocalGameToShorekeeper(
       }
     }
 
-    games[index] = {
-      ...game,
+    updateTransferredGame(options.appName, (current) => ({
+      ...current,
       is_installed: nextInstalled,
       canRunOffline: nextMode === 'cached',
       isVisualNovel: true,
       folder_name: nextFolder,
       install: {
-        ...game.install,
+        ...current.install,
         install_path: nextFolder,
         executable: nextExecutable
       },
@@ -606,9 +624,7 @@ export async function pushLocalGameToShorekeeper(
         executableRelPath: finalized.game.executableRelPath,
         lastSyncedAt: new Date().toISOString()
       }
-    }
-    sideloadLibraryStore.set('games', games)
-    sendFrontendMessage('refreshLibrary', 'sideload')
+    }))
 
     // Push VNDB match / overrides / playtime to Shorekeeper so other clients stay in sync
     try {
@@ -642,6 +658,19 @@ export async function pushLocalGameToShorekeeper(
       mode: nextMode
     }
   } catch (error) {
+    if (transfer.cancelled) {
+      emitProgress({
+        appName: options.appName,
+        gameId: game.shorekeeper?.id ?? '',
+        title: game.title,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        currentFile: '',
+        percent: 0,
+        status: 'cancelled'
+      })
+      return { status: 'cancelled' }
+    }
     const message = error instanceof Error ? error.message : String(error)
     logError(
       ['Failed to push local game to Shorekeeper:', message],
@@ -659,5 +688,7 @@ export async function pushLocalGameToShorekeeper(
       error: message
     })
     return { status: 'error', error: message }
+  } finally {
+    transfer.finish()
   }
 }

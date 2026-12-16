@@ -80,6 +80,19 @@ export function resolveShorekeeperGamePaths(
   }
 }
 
+// Other transfers and library edits may complete while files are in flight.
+export function updateTransferredGame(
+  appName: string,
+  update: (game: GameInfo) => GameInfo
+) {
+  const games = [...sideloadLibraryStore.get('games', [])]
+  const index = games.findIndex((game) => game.app_name === appName)
+  if (index < 0) throw new Error('Game removed during transfer')
+  games[index] = update(games[index])
+  sideloadLibraryStore.set('games', games)
+  sendFrontendMessage('refreshLibrary', 'sideload')
+}
+
 export async function syncShorekeeperCatalog(
   override?: ShorekeeperConnectionOverride
 ): Promise<{ added: number; updated: number }> {
@@ -91,15 +104,19 @@ export async function syncShorekeeperCatalog(
   let added = 0
   let updated = 0
 
+  const indexById = new Map<string, number>()
+  games.forEach((game, index) => {
+    if (!indexById.has(game.app_name)) indexById.set(game.app_name, index)
+    const id = game.shorekeeper?.id
+    if (id && !indexById.has(id)) indexById.set(id, index)
+  })
   for (const item of catalog.items) {
     const resolved = resolveShorekeeperGamePaths(item, {
       localCacheDir: cfg.localCacheDir,
       smbMountPath: cfg.smbMountPath
     })
 
-    const existingIndex = games.findIndex(
-      (g) => g.app_name === item.id || g.shorekeeper?.id === item.id
-    )
+    const existingIndex = indexById.get(item.id)
 
     const shorekeeperMeta = {
       id: item.id,
@@ -111,7 +128,7 @@ export async function syncShorekeeperCatalog(
       lastSyncedAt: now
     }
 
-    if (existingIndex === -1) {
+    if (existingIndex === undefined) {
       const nextGame: GameInfo = {
         runner: 'sideload',
         app_name: item.id,
@@ -130,6 +147,7 @@ export async function syncShorekeeperCatalog(
         },
         shorekeeper: shorekeeperMeta
       }
+      indexById.set(item.id, games.length)
       games.push(nextGame)
       added += 1
     } else {

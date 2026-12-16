@@ -138,12 +138,14 @@ import {
   listLocalLibraryArchive
 } from 'backend/local_library_archive'
 import * as client from '../client'
+import * as transfers from '../transfers'
 import {
   extractShorekeeperArchiveOnServer,
   pushLocalGameToShorekeeper,
   uploadArchiveToShorekeeper
 } from '../archives'
 import { testShorekeeperConnection } from '../client'
+import { cancelTransfer } from '../transfers'
 import {
   installShorekeeperGameLocally,
   switchShorekeeperGameToNasDirect
@@ -443,6 +445,68 @@ describe('Shorekeeper hybrid client + daemon integration', () => {
     expect(updatedUmineko?.install.executable).toBe(
       join(serverLibraryDir, 'Umineko', 'Umineko.exe')
     )
+
+    // Concurrent multi-file push (12 files across subfolders) + cancellation verification
+    const multiFileDir = join(tmpRoot, 'local-only-vns', 'ManyFilesVN')
+    await mkdir(join(multiFileDir, 'voice'), { recursive: true })
+    await writeFile(join(multiFileDir, 'ManyFiles.exe'), 'EXE-DATA')
+    for (let i = 0; i < 11; i += 1) {
+      await writeFile(
+        join(multiFileDir, 'voice', `line-${i}.ogg`),
+        Buffer.alloc(2048, i)
+      )
+    }
+    mockGames.push({
+      runner: 'sideload',
+      app_name: 'local-many',
+      title: 'ManyFilesVN',
+      art_cover: '',
+      art_square: '',
+      is_installed: true,
+      canRunOffline: true,
+      isVisualNovel: true,
+      folder_name: multiFileDir,
+      install: {
+        platform: 'Windows',
+        executable: join(multiFileDir, 'ManyFiles.exe'),
+        install_path: multiFileDir,
+        is_dlc: false
+      }
+    })
+    const manyPush = await pushLocalGameToShorekeeper({
+      appName: 'local-many',
+      removeLocalAfterUpload: false
+    })
+    expect(manyPush.status).toBe('done')
+    expect(manyPush.uploadedFiles).toBe(12)
+
+    // Cancellation: cancel an active transfer cleanly returns 'cancelled'
+    const cancelSpy = jest
+      .spyOn(transfers, 'uploadFile')
+      .mockImplementationOnce(
+        ({ signal }) =>
+          new Promise((_, reject) => {
+            const abortWith = () =>
+              reject(
+                signal.reason instanceof Error
+                  ? signal.reason
+                  : new Error(String(signal.reason))
+              )
+            cancelTransfer('local-many')
+            if (signal.aborted) {
+              abortWith()
+            } else {
+              signal.addEventListener('abort', abortWith)
+            }
+          })
+      )
+    await writeFile(join(multiFileDir, 'voice', 'new-file.ogg'), 'NEW')
+    const cancelledPush = await pushLocalGameToShorekeeper({
+      appName: 'local-many',
+      removeLocalAfterUpload: false
+    })
+    expect(cancelledPush.status).toBe('cancelled')
+    cancelSpy.mockRestore()
   })
 })
 
@@ -475,8 +539,10 @@ describe('Shorekeeper archive executable resolution', () => {
         files: [{ relativePath: 'Moonlit Archive.zip', size: 7 }]
       } as Awaited<ReturnType<typeof client.fetchShorekeeperManifest>>)
       jest
-        .spyOn(client, 'shorekeeperFetch')
-        .mockResolvedValue(new Response('archive'))
+        .spyOn(transfers, 'downloadFile')
+        .mockImplementation(async ({ path: destPath }) => {
+          await writeFile(destPath, 'archive')
+        })
       expect(game.shorekeeper?.isArchive).toBe(true)
       game.shorekeeper!.executableRelPath = executableRelPath
       jest.mocked(listLocalLibraryArchive).mockResolvedValue([])

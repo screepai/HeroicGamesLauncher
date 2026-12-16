@@ -781,8 +781,9 @@ interface AsyncIPCFunctions {
     deviceName?: string
   }) => Promise<ShorekeeperHealth>
   'shorekeeper.syncAll': () => Promise<ShorekeeperSyncResult>
+  'shorekeeper.cancelTransfer': (key: string) => Promise<boolean>
   'shorekeeper.installLocal': (appName: string) => Promise<{
-    status: 'done' | 'error'
+    status: 'done' | 'error' | 'cancelled'
     installPath?: string
     error?: string
   }>
