@@ -26,6 +26,10 @@ import {
   SteamInstallInfo,
   SteamLinuxRuntimeChoice
 } from './types/steam'
+import type {
+  DiscordRpcConfig,
+  DiscordRpcPrivacyMode
+} from './types/discordRpc'
 import { TitleBarOverlay } from 'electron'
 import { ChildProcess } from 'child_process'
 import type { HeroicHowLongToBeatEntry } from 'backend/wiki_game_info/howlongtobeat/utils'
@@ -206,6 +210,7 @@ export interface AppSettings extends GameSettings {
   steamGridDbApiKey: string
   syncVndbUserData: boolean
   useVndbDiscordRichPresence: boolean
+  discordRpcConfig: DiscordRpcConfig
   vndbCategoryLabelSyncMode: VndbCategoryLabelSyncMode
   vndbLabelCategorySyncMode: VndbLabelCategorySyncMode
   vndbApiToken: string
@@ -327,6 +332,7 @@ export interface GameInfo {
     art_cover?: string
     art_square?: string
     isVisualNovel?: boolean
+    discordPrivacy?: DiscordRpcPrivacyMode
   }
 }
 

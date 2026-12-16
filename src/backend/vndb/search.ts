@@ -18,7 +18,7 @@ import { runUserInitiated } from './priority'
 import { getVndbFeatureSettings } from './shared'
 
 const vndbSearchCache = new CacheStore<VndbSearchResult[]>(
-  'vndb-search-v11',
+  'vndb-search-v12',
   60 * 24 * 7
 )
 
@@ -42,7 +42,7 @@ const searchFields = [
   'length_votes',
   'description',
   'tags{id,name,category,rating,spoiler,lie}',
-  'image{url}',
+  'image{url,sexual,violence}',
   'screenshots{url,thumbnail,sexual,violence}',
   'developers{name}',
   'languages',

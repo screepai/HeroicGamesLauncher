@@ -355,9 +355,12 @@ export function vndbMatchToSearchResult(
   return {
     id: match.vndbId,
     title: match.vndbTitle,
+    originalTitle: match.originalTitle,
     aliases: match.aliases,
     source: match.source ?? 'visualNovel',
     imageUrl: match.imageUrl,
+    imageSexual: match.imageSexual,
+    imageViolence: match.imageViolence,
     screenshots: match.screenshots,
     released: match.released,
     average: match.average,

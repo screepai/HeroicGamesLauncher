@@ -1,0 +1,179 @@
+.discordRpcBuilder {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  padding-block: var(--space-sm);
+}
+
+.discordRpcBuilder__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.discordRpcBuilder__title {
+  margin: 0;
+  font-size: var(--title-sm);
+  font-weight: var(--semibold);
+  color: var(--text-default);
+}
+
+.discordRpcBuilder__presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2xs);
+}
+
+.discordRpcBuilder__previewCard {
+  background: color-mix(in oklab, var(--bg-surface-raised) 88%, #1e1f22);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: var(--space-md);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.discordRpcBuilder__previewHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-neutral-muted);
+}
+
+.discordRpcBuilder__previewToggles {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.discordRpcBuilder__previewToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3xs);
+  cursor: pointer;
+  color: var(--text-neutral);
+  font-size: var(--text-xs);
+}
+
+.discordRpcBuilder__previewBody {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.discordRpcBuilder__previewCover {
+  width: 72px;
+  height: 72px;
+  flex-shrink: 0;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.discordRpcBuilder__previewCover--placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-neutral-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--semibold);
+  text-align: center;
+  padding: var(--space-2xs);
+}
+
+.discordRpcBuilder__previewMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.discordRpcBuilder__previewName {
+  font-weight: var(--semibold);
+  font-size: var(--text-md);
+  color: var(--text-default);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.discordRpcBuilder__previewLine {
+  font-size: var(--text-sm);
+  color: var(--text-neutral);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.discordRpcBuilder__previewTimer {
+  font-size: var(--text-xs);
+  color: var(--text-neutral-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.discordRpcBuilder__previewButton {
+  align-self: flex-start;
+  margin-top: var(--space-2xs);
+  padding: 6px 14px;
+  border-radius: var(--radius-xs);
+  background: color-mix(in oklab, var(--on-panel) 14%, transparent);
+  color: var(--text-default);
+  font-size: var(--text-xs);
+  font-weight: var(--medium);
+}
+
+.discordRpcBuilder__tokens {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3xs);
+}
+
+.discordRpcBuilder__tokensLabel {
+  font-size: var(--text-xs);
+  color: var(--text-neutral-muted);
+  margin-inline-end: var(--space-2xs);
+}
+
+.discordRpcBuilder__tokenChip {
+  background: var(--bg-surface-raised);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  color: var(--text-neutral);
+  font-family: monospace;
+  font-size: var(--text-xs);
+  padding: 2px 10px;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.discordRpcBuilder__tokenChip:hover:not(:disabled) {
+  border-color: var(--bg-brand);
+  background: var(--bg-brand-subtle);
+}
+
+.discordRpcBuilder__tokenChip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.discordRpcBuilder__fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}

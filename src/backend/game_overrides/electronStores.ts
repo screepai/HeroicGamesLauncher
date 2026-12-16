@@ -1,6 +1,7 @@
 import { TypeCheckedStoreBackend } from '../electron_store'
 import { join } from 'node:path'
 import { userDataPath } from 'backend/constants/paths'
+import type { DiscordRpcPrivacyMode } from 'common/types/discordRpc'
 
 /**
  * Store for custom game metadata overrides (title, images)
@@ -11,6 +12,7 @@ export interface GameMetadataOverride {
   art_cover?: string
   art_square?: string
   isVisualNovel?: boolean
+  discordPrivacy?: DiscordRpcPrivacyMode
 }
 
 export const gameOverridesStore = new TypeCheckedStoreBackend(

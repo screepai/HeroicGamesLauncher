@@ -1701,12 +1701,22 @@ addHandler('addScannedSideloadGames', async (e, presetId, gameIds) =>
 )
 
 addListener('setGameMetadataOverride', (e, args) => {
-  const { appName, title, art_cover, art_square, isVisualNovel } = args
+  const {
+    appName,
+    title,
+    art_cover,
+    art_square,
+    isVisualNovel,
+    discordPrivacy
+  } = args
+  const existing = getGameOverrides(appName)
   setGameOverrides(appName, {
     title,
     art_cover,
     art_square,
-    isVisualNovel
+    isVisualNovel,
+    discordPrivacy:
+      'discordPrivacy' in args ? discordPrivacy : existing?.discordPrivacy
   })
   sendFrontendMessage('metadataChanged', getAllGameOverrides())
 })

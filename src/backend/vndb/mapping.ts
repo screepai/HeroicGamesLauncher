@@ -232,9 +232,12 @@ export function mapVisualNovel(vn: PartialVisualNovel): VndbSearchResult {
   return {
     id: vn.id,
     title: vn.title,
+    originalTitle: vn.alttitle || undefined,
     aliases: getVisualNovelAliases(vn),
     source: 'visualNovel',
     imageUrl: vn.image?.url,
+    imageSexual: vn.image?.sexual,
+    imageViolence: vn.image?.violence,
     screenshots: mapScreenshots(vn.screenshots),
     released: vn.released,
     average: vn.average,

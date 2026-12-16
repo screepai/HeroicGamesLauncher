@@ -76,7 +76,8 @@ export function setGameOverrides(
       !override.title &&
       !override.art_cover &&
       !override.art_square &&
-      override.isVisualNovel === undefined
+      override.isVisualNovel === undefined &&
+      !override.discordPrivacy
     ) {
       delete currentOverrides[appName]
       removeImagesForApp(appName)

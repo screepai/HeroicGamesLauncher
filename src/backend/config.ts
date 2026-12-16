@@ -5,6 +5,7 @@ import {
   GlobalConfigVersion,
   WineInstallation
 } from 'common/types'
+import { DEFAULT_DISCORD_RPC_CONFIG } from 'common/types/discordRpc'
 import { currentGlobalConfigVersion } from 'backend/constants/others'
 
 import { logError, logInfo, LogPrefix } from './logger'
@@ -469,6 +470,7 @@ class GlobalConfigV0 extends GlobalConfig {
       steamGridDbApiKey: '',
       syncVndbUserData: true,
       useVndbDiscordRichPresence: true,
+      discordRpcConfig: { ...DEFAULT_DISCORD_RPC_CONFIG },
       vndbCategoryLabelSyncMode: 'ask',
       vndbLabelCategorySyncMode: 'ask',
       vndbApiToken: '',

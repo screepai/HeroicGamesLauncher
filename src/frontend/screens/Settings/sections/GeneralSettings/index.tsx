@@ -18,6 +18,7 @@ import {
   CheckUpdatesOnStartup,
   DefaultInstallPath,
   DiscordRPC,
+  DiscordRpcBuilder,
   HideChangelogOnStartup,
   LibraryTopSection,
   LocalLibrarySyncPath,
@@ -105,6 +106,7 @@ export default function GeneralSettings() {
         title={t('settings.section.visual-novels', 'Visual novels')}
       >
         <VndbFeatureSettings />
+        <DiscordRpcBuilder />
         <VndbLabelCategorySync />
         <AutoVndbSyncNewGames />
       </SettingsCard>

@@ -72,6 +72,7 @@ import type {
   ItchioRegisterData,
   ItchioUserData
 } from './itchio'
+import type { DiscordRpcPrivacyMode } from './discordRpc'
 import type { GameOverride, SelectiveDownload } from './legendary'
 import type {
   VndbGameMatch,
@@ -217,6 +218,7 @@ interface SyncIPCFunctions {
     art_cover?: string
     art_square?: string
     isVisualNovel?: boolean
+    discordPrivacy?: DiscordRpcPrivacyMode
   }) => void
 }
 
@@ -557,6 +559,8 @@ interface AsyncIPCFunctions {
     title?: string
     art_cover?: string
     art_square?: string
+    isVisualNovel?: boolean
+    discordPrivacy?: DiscordRpcPrivacyMode
   } | null>
   getAllGameOverrides: () => Promise<
     Record<
@@ -566,6 +570,7 @@ interface AsyncIPCFunctions {
         art_cover?: string
         art_square?: string
         isVisualNovel?: boolean
+        discordPrivacy?: DiscordRpcPrivacyMode
       }
     >
   >
@@ -830,6 +835,7 @@ interface FrontendMessages {
         art_cover?: string
         art_square?: string
         isVisualNovel?: boolean
+        discordPrivacy?: DiscordRpcPrivacyMode
       }
     >
   ) => void

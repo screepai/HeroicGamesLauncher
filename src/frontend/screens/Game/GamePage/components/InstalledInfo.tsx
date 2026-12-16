@@ -1,6 +1,8 @@
 import { Children, ReactNode, useContext } from 'react'
+import { MenuItem } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 import { formatSize } from 'common/format'
+import type { DiscordRpcPrivacyMode } from 'common/types/discordRpc'
 import { useDisplayUnits } from 'frontend/state/DisplayUnits'
 import {
   FolderOpen,
@@ -12,7 +14,7 @@ import {
   Wine
 } from 'lucide-react'
 import { GameInfo } from 'common/types'
-import { DetailList, ToggleSwitch } from 'frontend/components/UI'
+import { DetailList, SelectField, ToggleSwitch } from 'frontend/components/UI'
 import type { DetailItem } from 'frontend/components/UI/DetailList'
 import GameContext from '../../GameContext'
 import { steamCompatdataPrefix } from 'common/steamPrefix'
@@ -27,6 +29,7 @@ import useSetting from 'frontend/hooks/useSetting'
 interface Props {
   gameInfo: GameInfo
   onIsVisualNovelChange: (value: boolean) => void
+  onDiscordPrivacyChange?: (value: DiscordRpcPrivacyMode) => void
 }
 
 function getUniqueSortedValues(values: string[]): string[] {
@@ -59,11 +62,16 @@ function getLanguageList(languages: string[], locale: string): string {
     .join(', ')
 }
 
-const InstalledInfo = ({ gameInfo, onIsVisualNovelChange }: Props) => {
+const InstalledInfo = ({
+  gameInfo,
+  onIsVisualNovelChange,
+  onDiscordPrivacyChange
+}: Props) => {
   const { t, i18n } = useTranslation('gamepage')
   const { t: t2 } = useTranslation()
   const { gameSettings, runner, is, vndbMatch } = useContext(GameContext)
   const [jpLocale, setJpLocale] = useSetting('jpLocale', false)
+  const units = useDisplayUnits((state) => state.units)
   const cloudSave = useCloudSaveDetail(gameInfo)
 
   if (!gameInfo.is_installed || !gameSettings) {
@@ -94,6 +102,39 @@ const InstalledInfo = ({ gameInfo, onIsVisualNovelChange }: Props) => {
       )}
     />
   ) : null
+  const discordPrivacySetting = !isThirdParty ? (
+    <SelectField
+      htmlId="discord-rpc-privacy"
+      value={gameInfo.overrides?.discordPrivacy ?? 'public'}
+      onChange={(event) => {
+        const discordPrivacy = event.target.value as DiscordRpcPrivacyMode
+        window.api.setGameMetadataOverride({
+          appName: gameInfo.app_name,
+          title: gameInfo.overrides?.title,
+          art_cover: gameInfo.overrides?.art_cover,
+          art_square: gameInfo.overrides?.art_square,
+          isVisualNovel: gameInfo.isVisualNovel,
+          discordPrivacy
+        })
+        onDiscordPrivacyChange?.(discordPrivacy)
+      }}
+      label={t('setting.discord-privacy.label', 'Discord Rich Presence')}
+    >
+      <MenuItem value="public">
+        {t('setting.discord-privacy.public', 'Public (show everything)')}
+      </MenuItem>
+      <MenuItem value="hide-cover">
+        {t('setting.discord-privacy.hide-cover', 'Hide cover art')}
+      </MenuItem>
+      <MenuItem value="title-only">
+        {t('setting.discord-privacy.title-only', 'Title only')}
+      </MenuItem>
+      <MenuItem value="hidden">
+        {t('setting.discord-privacy.hidden', 'Hidden (do not show on Discord)')}
+      </MenuItem>
+    </SelectField>
+  ) : null
+
   const selectedVndbReleases = vndbMatch
     ? getSelectedVndbReleases(vndbMatch)
     : []
@@ -208,14 +249,13 @@ const InstalledInfo = ({ gameInfo, onIsVisualNovelChange }: Props) => {
     return (
       <div className="installationInfo">
         <DetailList layout="inline" items={items} columns={2} />
-        {renderToggles(visualNovelSetting)}
+        {renderToggles(visualNovelSetting, discordPrivacySetting)}
         {vndbReleaseInfo}
       </div>
     )
   }
 
   const install_path = isSideloaded ? undefined : gameInfo.install.install_path
-  const units = useDisplayUnits((state) => state.units)
   const install_size = isSideloaded
     ? undefined
     : gameInfo.install.install_size_bytes !== undefined
@@ -327,7 +367,8 @@ const InstalledInfo = ({ gameInfo, onIsVisualNovelChange }: Props) => {
                 : 'Set a Japanese locale and the Asia/Tokyo timezone when launching this game.'
             )}
           />
-        )
+        ),
+        discordPrivacySetting
       )}
       {vndbReleaseInfo}
     </div>

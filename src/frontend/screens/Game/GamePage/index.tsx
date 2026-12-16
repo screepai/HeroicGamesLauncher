@@ -858,6 +858,12 @@ export default React.memo(function GamePage(): JSX.Element | null {
                         }))
                         if (!isVisualNovel) setVndbMatch(null)
                       }}
+                      onDiscordPrivacyChange={(discordPrivacy) => {
+                        setGameInfo((current) => ({
+                          ...current,
+                          overrides: { ...current.overrides, discordPrivacy }
+                        }))
+                      }}
                     />
                   </TabPanel>
 

@@ -147,6 +147,12 @@ export const generalSearchEntries: SettingsSearchEntry[] = [
     titleKey: 'setting.useVndbDiscordRichPresence'
   },
   {
+    id: 'discordRpcBuilder',
+    tab: 'general',
+    sectionKey: 'settings.section.visual-novels',
+    titleKey: 'setting.discordRpcBuilder.title'
+  },
+  {
     id: 'vndbLabelCategorySyncMode',
     tab: 'general',
     sectionKey: 'settings.section.visual-novels',

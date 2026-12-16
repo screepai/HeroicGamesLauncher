@@ -5,9 +5,12 @@ export type VndbSearchResultSource = 'visualNovel' | 'release'
 export interface VndbSearchResult {
   id: string
   title: string
+  originalTitle?: string
   aliases?: string[]
   source: VndbSearchResultSource
   imageUrl?: string
+  imageSexual?: number
+  imageViolence?: number
   screenshots?: GameScreenshot[]
   released?: string | null
   average?: number | null
@@ -104,9 +107,12 @@ export interface VndbGameMatch {
   title: string
   vndbId: string
   vndbTitle: string
+  originalTitle?: string
   aliases?: string[]
   source?: VndbSearchResultSource
   imageUrl?: string
+  imageSexual?: number
+  imageViolence?: number
   screenshots?: GameScreenshot[]
   released?: string | null
   average?: number | null
@@ -208,9 +214,12 @@ export interface VndbGameMatchUpdate {
   title: string
   vndbId: string | null
   vndbTitle?: string
+  originalTitle?: string
   aliases?: string[]
   source?: VndbSearchResultSource
   imageUrl?: string
+  imageSexual?: number
+  imageViolence?: number
   screenshots?: GameScreenshot[]
   released?: string | null
   average?: number | null

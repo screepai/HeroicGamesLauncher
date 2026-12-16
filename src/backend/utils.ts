@@ -105,6 +105,14 @@ import { isLinux, isMac, isIntelMac, isWindows } from './constants/environment'
 import { getVndbGameMatch } from './vndb'
 import { attachOverrides } from './game_overrides'
 import {
+  buildDiscordActivity,
+  formatDurationForRpc as formatTotalPlayedForRPC,
+  formatPlaytimeSinceInstallForRpc as formatPlaytimeSinceInstallForRPC,
+  mergeDiscordRpcConfig
+} from 'common/discordRpc'
+import { parseRouteFromWindowTitle } from './discord_rpc/routeParser'
+import { getActiveWindowTitle } from './discord_rpc/windowTitle'
+import {
   configPath,
   fixAsarPath,
   gamesConfigPath,
@@ -647,72 +655,91 @@ export async function getSteamLibraries(): Promise<string[]> {
 
 function constructAndUpdateRPC(gameInfo: GameInfo): RpcClient {
   gameInfo = attachOverrides(gameInfo)
+  if (gameInfo.overrides?.discordPrivacy === 'hidden') {
+    logInfo(
+      `Skipping Discord Rich Presence for ${gameInfo.title} (privacy set to hidden)`,
+      LogPrefix.Backend
+    )
+    return {
+      destroy() {}
+    }
+  }
+
   const client = new discordClient({
     clientId: '852942976564723722'
   })
 
-  // const versionText = `Heroic ${app.getVersion()}`
   const startedAt = Date.now()
   const storedTotalPlayed = tsStore.get(`${gameInfo.app_name}.totalPlayed`, 0)
   let updateInterval: ReturnType<typeof setInterval> | undefined
+  let routePollInterval: ReturnType<typeof setInterval> | undefined
+  let detectedRoute: string | null = null
+  let lastActivitySignature = ''
+  let destroyed = false
 
-  const image = gameInfo.art_icon || gameInfo.art_square
-  const title = gameInfo.title
+  const getSessionMinutes = () =>
+    Math.floor((Date.now() - startedAt) / 1000 / 60)
 
-  const overrides = image.startsWith('http')
-    ? {
-        largeImageKey: image,
-        // smallImageKey: 'icon_new',
-        largeImageText: title
-        // smallImageText: versionText
-      }
-    : {
-        largeImageKey:
-          'https://github.com/screepai/HeroicGamesLauncher/blob/main/public/imagekey.png?raw=true',
-        largeImageText: 'no image damn'
-      }
+  const getCurrentTotalPlayed = () => storedTotalPlayed + getSessionMinutes()
 
-  const getCurrentTotalPlayed = () => {
-    const currentSessionMinutes = Math.floor(
-      (Date.now() - startedAt) / 1000 / 60
-    )
-    return storedTotalPlayed + currentSessionMinutes
-  }
+  const getKnownTitles = (match: ReturnType<typeof getVndbGameMatch>) => [
+    gameInfo.title,
+    gameInfo.overrides?.title,
+    match?.vndbTitle,
+    match?.originalTitle,
+    ...(match?.aliases ?? [])
+  ]
 
-  const updateActivity = async () => {
-    const { enableVndbIntegration, useVndbDiscordRichPresence } =
-      GlobalConfig.get().getSettings()
+  const updateActivity = async (force = false) => {
+    if (destroyed) {
+      return
+    }
+    const {
+      enableVndbIntegration,
+      useVndbDiscordRichPresence,
+      discordRpcConfig
+    } = GlobalConfig.get().getSettings()
+    const latestGameInfo = attachOverrides(gameInfo)
     const vndbMatch =
-      gameInfo.isVisualNovel &&
+      latestGameInfo.isVisualNovel &&
       enableVndbIntegration &&
       useVndbDiscordRichPresence
-        ? getVndbGameMatch(gameInfo.app_name, gameInfo.runner)
+        ? getVndbGameMatch(latestGameInfo.app_name, latestGameInfo.runner)
         : null
-    const activityTitle = vndbMatch?.vndbTitle ?? title
-    const activityDetails = getVndbRichPresenceDetails(vndbMatch)
-    const vndbButtons = getVndbRichPresenceButtons(vndbMatch)
 
-    const activity = {
-      name: activityTitle,
-      type: 0,
-      startTimestamp: startedAt,
-      details: activityDetails,
-      state: formatPlaytimeSinceInstallForRPC(
-        getCurrentTotalPlayed(),
-        gameInfo.install.installed_at
-      ),
-      statusDisplayType: 0, // Use game title for name plate
-      ...vndbButtons,
-      ...overrides
+    const mergedConfig = mergeDiscordRpcConfig(discordRpcConfig)
+    const activity = buildDiscordActivity({
+      gameInfo: latestGameInfo,
+      vndbMatch,
+      config: mergedConfig,
+      route: detectedRoute,
+      startedAt,
+      totalPlayedMinutes: getCurrentTotalPlayed(),
+      sessionPlayedMinutes: getSessionMinutes()
+    })
+
+    if (!activity) {
+      if (lastActivitySignature !== 'hidden') {
+        lastActivitySignature = 'hidden'
+        await client.user?.clearActivity()
+      }
+      return
     }
+
+    const signature = JSON.stringify(activity)
+    if (!force && signature === lastActivitySignature) {
+      return
+    }
+    lastActivitySignature = signature
+
     const activityResponse = await client.user?.setActivity(activity)
 
-    if (vndbButtons.buttons?.length) {
+    if (activity.buttons?.length) {
       logDebug(
         [
           'Updated Discord Rich Presence with VNDB button:',
           {
-            requestedButtons: vndbButtons.buttons,
+            requestedButtons: activity.buttons,
             responseButtons: activityResponse?.buttons,
             responseButtonUrls: activityResponse?.metadata?.button_urls
           }
@@ -722,111 +749,76 @@ function constructAndUpdateRPC(gameInfo: GameInfo): RpcClient {
     }
   }
 
+  const pollWindowTitle = async () => {
+    if (destroyed) {
+      return
+    }
+    const {
+      enableVndbIntegration,
+      useVndbDiscordRichPresence,
+      discordRpcConfig
+    } = GlobalConfig.get().getSettings()
+    const mergedConfig = mergeDiscordRpcConfig(discordRpcConfig)
+    if (!mergedConfig.enableWindowTitleParsing) {
+      if (detectedRoute !== null) {
+        detectedRoute = null
+        await updateActivity()
+      }
+      return
+    }
+
+    const latestGameInfo = attachOverrides(gameInfo)
+    if (!latestGameInfo.isVisualNovel) {
+      return
+    }
+    const vndbMatch =
+      enableVndbIntegration && useVndbDiscordRichPresence
+        ? getVndbGameMatch(latestGameInfo.app_name, latestGameInfo.runner)
+        : null
+
+    const activeTitle = await getActiveWindowTitle()
+    if (!activeTitle) {
+      return
+    }
+    const parsedRoute = parseRouteFromWindowTitle(
+      activeTitle,
+      getKnownTitles(vndbMatch)
+    )
+    if (parsedRoute && parsedRoute !== detectedRoute) {
+      detectedRoute = parsedRoute
+      await updateActivity()
+    }
+  }
+
   client.on('ready', async () => {
-    await updateActivity()
+    await updateActivity(true)
     if (updateInterval) {
       clearInterval(updateInterval)
     }
-    updateInterval = setInterval(() => void updateActivity(), 5 * 60 * 1000)
+    if (routePollInterval) {
+      clearInterval(routePollInterval)
+    }
+    updateInterval = setInterval(() => void updateActivity(true), 5 * 60 * 1000)
+    if (gameInfo.isVisualNovel) {
+      void pollWindowTitle()
+      routePollInterval = setInterval(() => void pollWindowTitle(), 20 * 1000)
+    }
   })
 
   client.login()
   logInfo('Started Discord Rich Presence', LogPrefix.Backend)
   return {
     destroy() {
+      destroyed = true
       if (updateInterval) {
         clearInterval(updateInterval)
+      }
+      if (routePollInterval) {
+        clearInterval(routePollInterval)
       }
       client.destroy()
     }
   }
-}
-
-function getVndbRichPresenceDetails(
-  match: ReturnType<typeof getVndbGameMatch>
-) {
-  const developers = match?.developers?.filter(Boolean) ?? []
-
-  if (!developers.length) {
-    return undefined
-  }
-
-  const visibleDevelopers = developers.slice(0, 2).join(', ')
-
-  if (developers.length <= 2) {
-    return visibleDevelopers
-  }
-
-  return `${visibleDevelopers} +${developers.length - 2}`
-}
-
-function getVndbRichPresenceButtons(
-  match: ReturnType<typeof getVndbGameMatch>
-) {
-  const vndbId =
-    match?.mainVndbId ??
-    match?.mainRelation?.id ??
-    match?.releaseVns?.[0]?.id ??
-    match?.vndbId
-
-  if (!vndbId) {
-    return {}
-  }
-
-  return {
-    buttons: [
-      {
-        label: 'View on VNDB',
-        url: `https://vndb.org/${vndbId}`
-      }
-    ]
-  }
-}
-
-const formatTotalPlayedForRPC = (mins: number) => {
-  const h = Math.floor(mins / 60)
-  const m = mins % 60
-
-  if (h === 0) {
-    return `${m}m`
-  }
-
-  if (m === 0) {
-    return `${h}h`
-  }
-
-  return `${h}h${m}m`
-}
-
-const formatInstallDateForRPC = (installedAt: string | undefined) => {
-  if (!installedAt) {
-    return undefined
-  }
-
-  const installedDate = new Date(installedAt)
-  if (Number.isNaN(installedDate.getTime())) {
-    return undefined
-  }
-
-  return new Intl.DateTimeFormat('en-US', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric'
-  }).format(installedDate)
-}
-
-const formatPlaytimeSinceInstallForRPC = (
-  mins: number,
-  installedAt: string | undefined
-) => {
-  const playedFor = `Played for ${formatTotalPlayedForRPC(mins)}`
-  const installDate = formatInstallDateForRPC(installedAt)
-
-  if (!installDate) {
-    return playedFor
-  }
-
-  return `${playedFor} since ${installDate}`
 }
 
 const specialCharactersRegex =
