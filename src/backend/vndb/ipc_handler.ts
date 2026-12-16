@@ -1,6 +1,8 @@
 import { addHandler, sendFrontendMessage } from 'backend/ipc'
 import { randomUUID } from 'crypto'
 import { hasStoredApiToken, setStoredApiToken } from './client'
+import { getVndbRecommendations } from './recommendations'
+import { getVndbUserLists } from './userLists'
 import {
   getAllVndbGameMatches,
   getVndbUserOptions,
@@ -112,4 +114,12 @@ addHandler('vndb.syncUserData', (_event, targets, options) =>
 
 addHandler('vndb.cancelSyncUserData', (_event, jobId) =>
   cancelJobs(syncUserDataJobs, jobId)
+)
+
+addHandler('vndb.getRecommendations', async (_event, options) =>
+  getVndbRecommendations(options)
+)
+
+addHandler('vndb.getUserLists', async (_event, options) =>
+  getVndbUserLists(options)
 )

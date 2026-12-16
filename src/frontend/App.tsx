@@ -203,6 +203,10 @@ const router = createHashRouter([
             lazy: makeLazyFunc(import('./screens/DownloadManager'))
           },
           {
+            path: 'vn-hub',
+            lazy: makeLazyFunc(import('./screens/VnHub'))
+          },
+          {
             path: 'accessibility',
             lazy: makeLazyFunc(import('./screens/Accessibility'))
           },

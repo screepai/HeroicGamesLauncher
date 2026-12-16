@@ -21,6 +21,8 @@ import { NileUserData } from './nile'
 import { ItchioUserData } from './itchio'
 import { ZoomCredentials } from './zoom'
 import type { VndbGameMatch } from './vndb'
+import type { ReadingSession } from './readingLog'
+import type { DiscordRpcPrivacyMode } from './discordRpc'
 import { HeroicRollbackSnapshot } from './importExport'
 import {
   SteamAccount,
@@ -174,11 +176,15 @@ export interface StoreStructure {
         art_cover?: string
         art_square?: string
         isVisualNovel?: boolean
+        discordPrivacy?: DiscordRpcPrivacyMode
       }
     >
   }
   vndbMatchesStore: {
     matches: Record<string, VndbGameMatch>
+  }
+  readingLogStore: {
+    sessions: ReadingSession[]
   }
 }
 

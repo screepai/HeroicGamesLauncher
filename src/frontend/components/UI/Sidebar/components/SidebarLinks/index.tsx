@@ -20,6 +20,7 @@ import QuitButton from '../QuitButton'
 import { SHOW_EXTERNAL_LINK_DIALOG_STORAGE_KEY } from 'frontend/components/UI/ExternalLinkDialog'
 import SidebarItem from '../SidebarItem'
 import { Icon } from 'frontend/components/UI'
+import useAppSetting from 'frontend/hooks/useAppSetting'
 
 export default function SidebarLinks() {
   const { t } = useTranslation()
@@ -45,6 +46,7 @@ export default function SidebarLinks() {
 
   const isSettings = location.pathname.includes('settings')
   const isWin = platform === 'win32'
+  const enableVndbIntegration = useAppSetting('enableVndbIntegration', true)
 
   async function handleRefresh() {
     localStorage.setItem('scrollPosition', '0')
@@ -141,6 +143,14 @@ export default function SidebarLinks() {
         badge={activeDownloads > 0 ? activeDownloads : undefined}
         dataTour="sidebar-downloads"
       />
+
+      {enableVndbIntegration && (
+        <SidebarItem
+          url="/vn-hub"
+          icon={<Icon glyph={BookOpen} />}
+          label={t('vnHub.sidebar', 'VN Hub')}
+        />
+      )}
 
       {!isWin && (
         <SidebarItem

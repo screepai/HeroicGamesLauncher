@@ -70,6 +70,7 @@ import { app, powerSaveBlocker } from 'electron'
 import gogPresence from './storeManagers/gog/presence'
 import { addRecentGame } from './recent_games/recent_games'
 import { tsStore } from './constants/key_value_stores'
+import { recordReadingSession } from './reading_log'
 import {
   defaultUmuPath,
   sharedWinePrefix,
@@ -302,6 +303,13 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
   const totalPlaytime =
     sessionPlaytime + tsStore.get(`${appName}.totalPlayed`, 0)
   tsStore.set(`${appName}.totalPlayed`, Math.floor(totalPlaytime))
+  recordReadingSession({
+    appName,
+    runner,
+    title: gameInfo.overrides?.title || gameInfo.title,
+    startedAt: startPlayingDate,
+    endedAt: finishedPlayingDate
+  })
 
   const { disablePlaytimeSync } = GlobalConfig.get().getSettings()
   if (!disablePlaytimeSync) {

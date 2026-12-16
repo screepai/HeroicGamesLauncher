@@ -1,8 +1,12 @@
+import { useContext } from 'react'
 import { useTranslation } from 'react-i18next'
 import { GameInfo } from 'common/types'
+import { computeVndbProgress } from 'common/readingStats'
+import { formatDurationForRpc } from 'common/discordRpc'
 import type { DetailItem } from 'frontend/components/UI/DetailList'
 import { hasPlaytime } from 'frontend/hooks/hasPlaytime'
 import { getIntlLocale } from 'frontend/helpers'
+import GameContext from '../../GameContext'
 
 const DIVISIONS: { amount: number; unit: Intl.RelativeTimeFormatUnit }[] = [
   { amount: 60, unit: 'second' },
@@ -33,6 +37,7 @@ export function usePlayStats(
   achievementPercentage?: number
 ): DetailItem[] {
   const { t, i18n } = useTranslation('gamepage')
+  const { vndbMatch } = useContext(GameContext)
   const { totalPlayed, firstPlayed, lastPlayed } = hasPlaytime(gameInfo)
   const locale = getIntlLocale(i18n.language)
 
@@ -68,6 +73,27 @@ export function usePlayStats(
           : undefined
     }
   ]
+
+  const vndbProgress = computeVndbProgress(
+    totalPlayed || 0,
+    vndbMatch?.lengthMinutes
+  )
+  if (vndbProgress) {
+    items.push({
+      label: t('vndb.readingProgress', 'VNDB progress'),
+      value:
+        vndbProgress.remainingMinutes > 0
+          ? t(
+              'vndb.readingProgressRemaining',
+              '{{percent}}% (~{{remaining}} left)',
+              {
+                percent: vndbProgress.percent,
+                remaining: formatDurationForRpc(vndbProgress.remainingMinutes)
+              }
+            )
+          : `${vndbProgress.percent}%`
+    })
+  }
 
   if (achievementPercentage !== undefined) {
     items.push({

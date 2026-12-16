@@ -73,6 +73,12 @@ import type {
   ItchioUserData
 } from './itchio'
 import type { DiscordRpcPrivacyMode } from './discordRpc'
+import type {
+  ReadingSession,
+  ReadingSummary,
+  VndbRecommendationsResult,
+  VndbUserListsResult
+} from './readingLog'
 import type { GameOverride, SelectiveDownload } from './legendary'
 import type {
   VndbGameMatch,
@@ -715,6 +721,24 @@ interface AsyncIPCFunctions {
     options?: VndbJobOptions
   ) => Promise<VndbUserDataSyncResult>
   'vndb.cancelSyncUserData': (jobId?: string) => Promise<boolean>
+  'vndb.getRecommendations': (options?: {
+    limit?: number
+    forceRefresh?: boolean
+  }) => Promise<VndbRecommendationsResult>
+  'vndb.getUserLists': (options?: {
+    forceRefresh?: boolean
+  }) => Promise<VndbUserListsResult>
+  'readingLog.getSummary': () => Promise<ReadingSummary>
+  'readingLog.getSessions': () => Promise<ReadingSession[]>
+  'readingLog.addManualSession': (args: {
+    appName: string
+    runner: Runner
+    title: string
+    durationMinutes: number
+    endedAt?: string
+    vndbId?: string
+  }) => Promise<ReadingSession | null>
+  'readingLog.deleteSession': (sessionId: string) => Promise<boolean>
   'vnCompatibility.get': (args: {
     titles: string[]
     engine?: string
