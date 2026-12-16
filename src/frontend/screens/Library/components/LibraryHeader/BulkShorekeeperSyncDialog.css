@@ -84,5 +84,5 @@
 
 .bulkShorekeeperSync__itemError {
   font-size: var(--text-xs);
-  color: var(--text-danger);
+  color: var(--danger);
 }

@@ -477,9 +477,10 @@ button.vndbSyncCard:focus-visible,
   min-width: 180px;
 }
 
-/* Too narrow for one row: wrap instead of letting the icon strip overlap the
-   action buttons or push them off-screen. */
-@container main-content (max-width: 640px) {
+/* Too narrow for one row (search + filters + icon strip + actions need ~830px):
+   wrap instead of letting the icon strip overlap the filters and the action
+   buttons, or pushing them off-screen. */
+@container main-content (max-width: 880px) {
   .libraryToolbar {
     flex-wrap: wrap;
     row-gap: var(--space-xs-fixed);
@@ -487,5 +488,15 @@ button.vndbSyncCard:focus-visible,
 
   .libraryToolbar__actions {
     margin-inline-start: auto;
+  }
+}
+
+@container main-content (max-width: 640px) {
+  .libraryToolbar .Header {
+    flex-basis: 100%;
+  }
+
+  .libraryToolbar .Header__search {
+    min-width: 120px;
   }
 }

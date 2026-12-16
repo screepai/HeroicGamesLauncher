@@ -711,6 +711,10 @@ export default function ArchiveExtractionDialog({
         archiveInfo={archiveInfo}
         canExtractSelection={canExtractSelection}
         canUploadToShorekeeper={canUploadToShorekeeper}
+        cancelLocked={
+          stage === 'shorekeeper-uploading' &&
+          shorekeeperUploadProgress?.status === 'extracting'
+        }
         error={error}
         isBusy={isBusy}
         passwordMissing={passwordMissing}

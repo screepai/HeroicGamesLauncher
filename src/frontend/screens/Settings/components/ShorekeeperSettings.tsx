@@ -291,9 +291,12 @@ export default function ShorekeeperSettings() {
         htmlId="shorekeeperSaveBackupDir"
         label={t(
           'setting.shorekeeper.saveBackupDir',
-          'Save safety backup directory (optional, defaults to Heroic config folder)'
+          'Save safety backup folder (optional)'
         )}
-        placeholder="/home/user/Backups/ShorekeeperSaves"
+        placeholder={t(
+          'setting.shorekeeper.saveBackupDirPlaceholder',
+          'Leave empty to use the Heroic config folder'
+        )}
         path={saveBackupDir}
         onPathChange={setSaveBackupDir}
         pathDialogTitle={t(
@@ -363,7 +366,16 @@ export default function ShorekeeperSettings() {
           size="sm"
           variant="ghost"
           icon={<FolderOpen size={15} />}
-          onClick={() => void window.api.shorekeeper.openSaveBackupsFolder()}
+          onClick={() =>
+            void window.api.shorekeeper
+              .openSaveBackupsFolder()
+              .catch((error: unknown) =>
+                setFeedback({
+                  tone: 'error',
+                  text: describeShorekeeperError(error, t)
+                })
+              )
+          }
         >
           {t('setting.shorekeeper.openSaveBackups', 'Open save backups folder')}
         </Button>

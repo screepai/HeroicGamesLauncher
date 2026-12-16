@@ -539,6 +539,7 @@ export function ArchiveExtractionFooter({
   archiveInfo,
   canExtractSelection,
   canUploadToShorekeeper,
+  cancelLocked,
   error,
   isBusy,
   passwordMissing,
@@ -548,6 +549,8 @@ export function ArchiveExtractionFooter({
   archiveInfo: LocalLibraryArchiveInfo | null
   canExtractSelection: boolean
   canUploadToShorekeeper?: boolean
+  /** The running job can no longer be stopped (e.g. Shorekeeper is extracting). */
+  cancelLocked?: boolean
   error: string
   isBusy: boolean
   passwordMissing: boolean
@@ -566,9 +569,10 @@ export function ArchiveExtractionFooter({
               : actions.onCancel
           }
           disabled={
-            isBusy &&
-            stage !== 'extracting' &&
-            stage !== 'shorekeeper-uploading'
+            cancelLocked ||
+            (isBusy &&
+              stage !== 'extracting' &&
+              stage !== 'shorekeeper-uploading')
           }
         >
           {stage === 'extracting'

@@ -272,6 +272,10 @@ export default function BulkShorekeeperSyncDialog({
                   <div
                     className="bulkShorekeeperSync__track"
                     role="progressbar"
+                    aria-label={t(
+                      'shorekeeper.bulk.progressLabel',
+                      'Shorekeeper batch sync progress'
+                    )}
                     aria-valuenow={Math.round(
                       (completedCount / eligibleGames.length) * 100
                     )}
