@@ -1,6 +1,7 @@
 import { addHandler, sendFrontendMessage } from 'backend/ipc'
 import { randomUUID } from 'crypto'
 import { hasStoredApiToken, setStoredApiToken } from './client'
+import { getVndbCharacters } from './characters'
 import { getVndbRecommendations } from './recommendations'
 import { getVndbUserLists } from './userLists'
 import {
@@ -122,4 +123,8 @@ addHandler('vndb.getRecommendations', async (_event, options) =>
 
 addHandler('vndb.getUserLists', async (_event, options) =>
   getVndbUserLists(options)
+)
+
+addHandler('vndb.getCharacters', async (_event, args) =>
+  getVndbCharacters(args.vnId, { forceRefresh: args.forceRefresh })
 )

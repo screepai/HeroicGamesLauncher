@@ -212,3 +212,55 @@
   font-size: var(--text-md);
   padding: var(--space-lg) 0;
 }
+
+.vnHub__randomSpotlight {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  padding: var(--space-md);
+  border-radius: var(--radius-md);
+  background: color-mix(
+    in oklab,
+    var(--bg-brand) 12%,
+    var(--bg-surface-raised)
+  );
+  border: 1px solid color-mix(in oklab, var(--bg-brand) 38%, transparent);
+}
+
+.vnHub__randomCover {
+  width: 68px;
+  height: 96px;
+  border-radius: var(--radius-xs);
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.vnHub__randomBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+  min-width: 0;
+  flex: 1;
+}
+
+.vnHub__randomEyebrow {
+  font-size: var(--text-xs);
+  font-weight: var(--semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-brand);
+}
+
+.vnHub__randomTitle {
+  margin: 0;
+  font-size: var(--title-sm);
+  color: var(--text-default);
+}
+
+.vnHub__randomActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  flex-wrap: wrap;
+  margin-top: var(--space-3xs);
+}

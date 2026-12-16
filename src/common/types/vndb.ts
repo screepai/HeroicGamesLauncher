@@ -239,3 +239,27 @@ export interface VndbGameMatchUpdate {
   releases?: VndbRelease[]
   releaseVns?: VndbReleaseVisualNovel[]
 }
+
+export type VndbCharacterRole = 'main' | 'primary' | 'side' | 'appears'
+
+export interface VndbCharacter {
+  id: string
+  name: string
+  original?: string | null
+  role: VndbCharacterRole
+  spoiler: number
+  description?: string | null
+  hasDescriptionSpoilers: boolean
+  imageUrl?: string
+  imageNsfw: boolean
+  sex?: string | null
+  birthday?: [number, number] | null
+  height?: number | null
+  bloodType?: string | null
+}
+
+export interface VndbCharactersResult {
+  vnId: string
+  characters: VndbCharacter[]
+  error?: string
+}

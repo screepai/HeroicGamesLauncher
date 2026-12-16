@@ -9,6 +9,7 @@ import type {
 import type { GameInfo, VndbLabelCategorySyncMode } from 'common/types'
 import { Tooltip } from '@mui/material'
 import fallbackImage from 'frontend/assets/heroic_card.jpg'
+import VndbCharactersSection from './VndbCharactersSection'
 import { Disc3, Layers, Link2, ListChecks } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import {
@@ -1183,6 +1184,7 @@ export default function VndbInfo({ gameInfo, match, onMatchChange }: Props) {
       />
 
       <VndbIncludedVisualNovels includedVns={includedVns} />
+      <VndbCharactersSection vnId={mainVersion?.id ?? match?.vndbId} />
       <VndbRelations relations={relations} />
 
       {pendingCategorySync && (

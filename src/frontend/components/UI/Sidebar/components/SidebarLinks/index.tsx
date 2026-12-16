@@ -9,6 +9,7 @@ import {
   Download,
   Tag
 } from 'lucide-react'
+import shioriIcon from 'frontend/assets/shiori-icon.png'
 import { faDiscord } from '@fortawesome/free-brands-svg-icons'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { useLocation } from 'react-router-dom'
@@ -147,7 +148,15 @@ export default function SidebarLinks() {
       {enableVndbIntegration && (
         <SidebarItem
           url="/vn-hub"
-          icon={<Icon glyph={BookOpen} />}
+          icon={
+            <img
+              src={shioriIcon}
+              alt=""
+              width={20}
+              height={20}
+              style={{ borderRadius: 4, objectFit: 'cover', display: 'block' }}
+            />
+          }
           label={t('vnHub.sidebar', 'VN Hub')}
         />
       )}

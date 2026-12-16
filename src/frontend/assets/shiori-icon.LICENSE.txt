@@ -1,0 +1,2 @@
+shiori-icon.png is sourced from lennmoe/shiori (https://github.com/lennmoe/shiori),
+licensed under the MIT License.

@@ -18,6 +18,7 @@ export const vndb = {
   cancelSyncUserData: makeHandlerInvoker('vndb.cancelSyncUserData'),
   getRecommendations: makeHandlerInvoker('vndb.getRecommendations'),
   getUserLists: makeHandlerInvoker('vndb.getUserLists'),
+  getCharacters: makeHandlerInvoker('vndb.getCharacters'),
   onSyncUserDataProgress: frontendListenerSlot('vndbSyncUserDataProgress'),
   onMatchesChanged: frontendListenerSlot('vndbMatchesChanged')
 }

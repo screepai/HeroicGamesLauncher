@@ -1,4 +1,5 @@
 import {
+  buildVnWrappedSummary,
   computeReadingSummary,
   computeVndbProgress,
   mergeReadingSessions
@@ -59,5 +60,56 @@ describe('common/readingStats', () => {
     const s2 = makeSession({ id: 'b', durationMinutes: 45 })
     const merged = mergeReadingSessions([s1], [s1, s2])
     expect(merged.map((s) => s.id)).toEqual(['a', 'b'])
+  })
+
+  it('builds VN Wrapped recaps scoped by period with ranked top VNs and peak day', () => {
+    const sessions: ReadingSession[] = [
+      makeSession({
+        id: 'old',
+        appName: 'clannad',
+        title: 'CLANNAD',
+        localDate: '2025-11-10',
+        durationMinutes: 180
+      }),
+      makeSession({
+        id: 'm1',
+        appName: 'wa2',
+        title: 'White Album 2',
+        localDate: '2026-12-02',
+        durationMinutes: 120
+      }),
+      makeSession({
+        id: 'w1',
+        appName: 'wa2',
+        title: 'White Album 2',
+        localDate: '2026-12-15',
+        durationMinutes: 90
+      }),
+      makeSession({
+        id: 'w2',
+        appName: 'fata',
+        title: 'The House in Fata Morgana',
+        localDate: '2026-12-16',
+        durationMinutes: 60
+      })
+    ]
+
+    const week = buildVnWrappedSummary(sessions, 'week', '2026-12-16')
+    expect(week.totalMinutes).toBe(150)
+    expect(week.uniqueVns).toBe(2)
+    expect(week.topVns[0]).toMatchObject({
+      appName: 'wa2',
+      minutes: 90,
+      percent: 60
+    })
+    expect(week.busiestDay).toEqual({ dateKey: '2026-12-15', minutes: 90 })
+
+    const year = buildVnWrappedSummary(sessions, 'year', '2026-12-16')
+    expect(year.totalMinutes).toBe(270)
+    expect(year.topVns[0].minutes).toBe(210)
+
+    const all = buildVnWrappedSummary(sessions, 'all', '2026-12-16')
+    expect(all.totalMinutes).toBe(450)
+    expect(all.uniqueVns).toBe(3)
   })
 })

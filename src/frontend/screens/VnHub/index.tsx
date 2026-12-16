@@ -3,12 +3,15 @@ import './index.css'
 import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
-import { ExternalLink, Lock, RefreshCw } from 'lucide-react'
+import { Dices, ExternalLink, Lock, RefreshCw, X } from 'lucide-react'
 import type {
+  ReadingSession,
   ReadingSummary,
   VndbRecommendationsResult,
+  VndbUserListEntryItem,
   VndbUserListsResult
 } from 'common/types/readingLog'
+import type { GameInfo } from 'common/types'
 import type { VndbGameMatch } from 'common/types/vndb'
 import { computeVndbProgress, formatLocalDateKey } from 'common/readingStats'
 import { formatDurationForRpc } from 'common/discordRpc'
@@ -26,8 +29,21 @@ import { createNewWindow } from 'frontend/helpers'
 import ScreenshotGallery from 'frontend/components/UI/ScreenshotGallery'
 import ContextProvider from 'frontend/state/ContextProvider'
 import fallbackImage from 'frontend/assets/heroic_card.jpg'
+import VnWrappedCard from './VnWrappedCard'
 
-type HubTab = 'reading' | 'lists' | 'for-you' | 'screenshots'
+type HubTab = 'reading' | 'wrapped' | 'lists' | 'for-you' | 'screenshots'
+type LengthFilter = 'any' | 'short' | 'medium' | 'long'
+
+function matchesLengthFilter(
+  lengthMinutes: number | null | undefined,
+  filter: LengthFilter
+): boolean {
+  if (filter === 'any') return true
+  if (!lengthMinutes || lengthMinutes <= 0) return false
+  if (filter === 'short') return lengthMinutes < 600
+  if (filter === 'medium') return lengthMinutes >= 600 && lengthMinutes < 1800
+  return lengthMinutes >= 1800
+}
 
 const HEATMAP_DAYS = 182 // 26 weeks
 
@@ -55,6 +71,7 @@ export default function VnHub() {
 
   const [tab, setTab] = useState<HubTab>('reading')
   const [summary, setSummary] = useState<ReadingSummary | null>(null)
+  const [sessions, setSessions] = useState<ReadingSession[]>([])
   const [matches, setMatches] = useState<Record<string, VndbGameMatch>>({})
   const [recommendations, setRecommendations] =
     useState<VndbRecommendationsResult | null>(null)
@@ -62,6 +79,12 @@ export default function VnHub() {
   const [userLists, setUserLists] = useState<VndbUserListsResult | null>(null)
   const [loadingLists, setLoadingLists] = useState(false)
   const [selectedLabelId, setSelectedLabelId] = useState<number | 'all'>('all')
+  const [lengthFilter, setLengthFilter] = useState<LengthFilter>('any')
+  const [randomListPick, setRandomListPick] =
+    useState<VndbUserListEntryItem | null>(null)
+  const [randomLibraryPick, setRandomLibraryPick] = useState<GameInfo | null>(
+    null
+  )
   const [blurNsfw, setBlurNsfw] = useState(false)
 
   const allGamesByKey = useMemo(() => {
@@ -88,11 +111,13 @@ export default function VnHub() {
   ])
 
   const loadReadingData = useCallback(async () => {
-    const [nextSummary, nextMatches] = await Promise.all([
+    const [nextSummary, nextSessions, nextMatches] = await Promise.all([
       window.api.readingLog.getSummary(),
+      window.api.readingLog.getSessions(),
       window.api.vndb.getAllGameMatches()
     ])
     setSummary(nextSummary)
+    setSessions(nextSessions)
     setMatches(nextMatches)
   }, [])
 
@@ -138,11 +163,53 @@ export default function VnHub() {
 
   const filteredListEntries = useMemo(() => {
     const entries = userLists?.entries ?? []
-    if (selectedLabelId === 'all') {
-      return entries
+    return entries.filter((entry) => {
+      if (
+        selectedLabelId !== 'all' &&
+        !entry.labelIds.includes(selectedLabelId)
+      ) {
+        return false
+      }
+      return matchesLengthFilter(entry.lengthMinutes, lengthFilter)
+    })
+  }, [lengthFilter, selectedLabelId, userLists])
+
+  const libraryVisualNovels = useMemo(() => {
+    return [...allGamesByKey.values()].filter((game) => {
+      const key = `${game.runner}:${game.app_name}`
+      return Boolean(game.isVisualNovel || matches[key]?.vndbId)
+    })
+  }, [allGamesByKey, matches])
+
+  const pickRandomFromList = useCallback(() => {
+    if (!filteredListEntries.length) {
+      setRandomListPick(null)
+      return
     }
-    return entries.filter((entry) => entry.labelIds.includes(selectedLabelId))
-  }, [selectedLabelId, userLists])
+    const pool =
+      filteredListEntries.length > 1 && randomListPick
+        ? filteredListEntries.filter((e) => e.id !== randomListPick.id)
+        : filteredListEntries
+    const chosen = pool[Math.floor(Math.random() * pool.length)]
+    setRandomListPick(chosen ?? null)
+  }, [filteredListEntries, randomListPick])
+
+  const pickRandomFromLibrary = useCallback(() => {
+    if (!libraryVisualNovels.length) {
+      setRandomLibraryPick(null)
+      return
+    }
+    const pool =
+      libraryVisualNovels.length > 1 && randomLibraryPick
+        ? libraryVisualNovels.filter(
+            (g) =>
+              `${g.runner}:${g.app_name}` !==
+              `${randomLibraryPick.runner}:${randomLibraryPick.app_name}`
+          )
+        : libraryVisualNovels
+    const chosen = pool[Math.floor(Math.random() * pool.length)]
+    setRandomLibraryPick(chosen ?? null)
+  }, [libraryVisualNovels, randomLibraryPick])
 
   const heatmapCells = useMemo(() => {
     const daily = summary?.dailyMinutes ?? {}
@@ -163,6 +230,7 @@ export default function VnHub() {
 
   const tabs: TabItem<HubTab>[] = [
     { value: 'reading', label: t('vnHub.tab.reading', 'Reading tracker') },
+    { value: 'wrapped', label: t('vnHub.tab.wrapped', 'VN Wrapped') },
     { value: 'lists', label: t('vnHub.tab.lists', 'My VNDB lists') },
     { value: 'for-you', label: t('vnHub.tab.forYou', 'For You') },
     { value: 'screenshots', label: t('vnHub.tab.screenshots', 'Screenshots') }
@@ -187,6 +255,78 @@ export default function VnHub() {
         />
 
         <TabPanel value={tab} index="reading">
+          <div className="vnHub__tasteBar">
+            <div className="vnHub__chips">
+              {libraryVisualNovels.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<Dices size={15} />}
+                  onClick={pickRandomFromLibrary}
+                >
+                  {t('vnHub.random.pickLibrary', 'Pick random VN from library')}
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {randomLibraryPick && (
+            <div className="vnHub__randomSpotlight">
+              <CachedImage
+                src={
+                  randomLibraryPick.overrides?.art_cover ||
+                  randomLibraryPick.art_cover ||
+                  fallbackImage
+                }
+                fallback={fallbackImage}
+                className="vnHub__randomCover"
+                alt={randomLibraryPick.title}
+              />
+              <div className="vnHub__randomBody">
+                <span className="vnHub__randomEyebrow">
+                  {t(
+                    'vnHub.random.pickedForYou',
+                    'Random pick from your library'
+                  )}
+                </span>
+                <h4 className="vnHub__randomTitle">
+                  {randomLibraryPick.overrides?.title ||
+                    randomLibraryPick.title}
+                </h4>
+                <div className="vnHub__randomActions">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() =>
+                      navigate(
+                        `/gamepage/${randomLibraryPick.runner}/${randomLibraryPick.app_name}`,
+                        { state: { gameInfo: randomLibraryPick } }
+                      )
+                    }
+                  >
+                    {t('vnHub.progress.open', 'Open')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon={<Dices size={14} />}
+                    onClick={pickRandomFromLibrary}
+                  >
+                    {t('vnHub.random.reroll', 'Roll again')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={<X size={14} />}
+                    onClick={() => setRandomLibraryPick(null)}
+                  >
+                    {t('vnHub.random.dismiss', 'Dismiss')}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="vnHub__statsGrid">
             <div className="vnHub__statCard">
               <span className="vnHub__statLabel">
@@ -309,6 +449,10 @@ export default function VnHub() {
           </div>
         </TabPanel>
 
+        <TabPanel value={tab} index="wrapped">
+          <VnWrappedCard sessions={sessions} matches={matches} />
+        </TabPanel>
+
         <TabPanel value={tab} index="lists">
           {!userLists?.hasToken ? (
             <p className="vnHub__empty">
@@ -352,6 +496,32 @@ export default function VnHub() {
                     ))}
                 </div>
                 <div className="vnHub__chips">
+                  {(
+                    [
+                      ['any', t('vnHub.length.any', 'Any length')],
+                      ['short', t('vnHub.length.short', 'Short (<10h)')],
+                      ['medium', t('vnHub.length.medium', 'Medium (10–30h)')],
+                      ['long', t('vnHub.length.long', 'Long (30h+)')]
+                    ] as const
+                  ).map(([val, label]) => (
+                    <Button
+                      key={val}
+                      size="sm"
+                      variant={lengthFilter === val ? 'primary' : 'ghost'}
+                      onClick={() => setLengthFilter(val)}
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon={<Dices size={15} />}
+                    disabled={filteredListEntries.length === 0}
+                    onClick={pickRandomFromList}
+                  >
+                    {t('vnHub.random.pickList', 'Pick random VN')}
+                  </Button>
                   <Button
                     size="sm"
                     variant="secondary"
@@ -374,6 +544,93 @@ export default function VnHub() {
                   </Button>
                 </div>
               </div>
+
+              {randomListPick && (
+                <div className="vnHub__randomSpotlight">
+                  <CachedImage
+                    src={randomListPick.imageUrl || fallbackImage}
+                    fallback={fallbackImage}
+                    className={`vnHub__randomCover${
+                      blurNsfw &&
+                      ((randomListPick.imageSexual ?? 0) >= 1 ||
+                        (randomListPick.imageViolence ?? 0) >= 1)
+                        ? ' vnHub__recCover--blur'
+                        : ''
+                    }`}
+                    alt={randomListPick.title}
+                  />
+                  <div className="vnHub__randomBody">
+                    <span className="vnHub__randomEyebrow">
+                      {t(
+                        'vnHub.random.listPicked',
+                        'Random pick from this list'
+                      )}
+                    </span>
+                    <h4 className="vnHub__randomTitle">
+                      {randomListPick.title}
+                    </h4>
+                    <div className="vnHub__recMeta">
+                      {typeof randomListPick.rating === 'number' && (
+                        <span>
+                          {(randomListPick.rating / 10).toFixed(2)}/10
+                        </span>
+                      )}
+                      {randomListPick.lengthMinutes ? (
+                        <span>
+                          • {formatDurationForRpc(randomListPick.lengthMinutes)}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="vnHub__randomActions">
+                      {localGamesByVndbId.get(randomListPick.id) && (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() => {
+                            const localGame = localGamesByVndbId.get(
+                              randomListPick.id
+                            )!
+                            void navigate(
+                              `/gamepage/${localGame.runner}/${localGame.app_name}`,
+                              { state: { gameInfo: localGame } }
+                            )
+                          }}
+                        >
+                          {t('vnHub.progress.open', 'Open')}
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon={<Dices size={14} />}
+                        onClick={pickRandomFromList}
+                      >
+                        {t('vnHub.random.reroll', 'Roll again')}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="link"
+                        icon={<ExternalLink size={14} />}
+                        onClick={() =>
+                          createNewWindow(
+                            `https://vndb.org/${randomListPick.id}`
+                          )
+                        }
+                      >
+                        {t('vnHub.forYou.viewOnVndb', 'View on VNDB')}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon={<X size={14} />}
+                        onClick={() => setRandomListPick(null)}
+                      >
+                        {t('vnHub.random.dismiss', 'Dismiss')}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {filteredListEntries.length ? (
                 <div className="vnHub__recGrid">

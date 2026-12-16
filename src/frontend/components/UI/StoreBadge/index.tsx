@@ -1,6 +1,6 @@
 import classNames from 'classnames'
 import { Runner } from 'common/types'
-import vndbFavicon from 'frontend/assets/vndb-favicon.ico'
+import shioriIcon from 'frontend/assets/shiori-icon.png'
 import StoreLogos from '../StoreLogos'
 import './index.css'
 
@@ -32,7 +32,7 @@ export default function StoreBadge({
     >
       <span className="StoreBadge__mark" aria-hidden="true">
         {vndb ? (
-          <img src={vndbFavicon} alt="" className="StoreBadge__favicon" />
+          <img src={shioriIcon} alt="" className="StoreBadge__favicon" />
         ) : (
           <StoreLogos runner={runner} className="StoreBadge__logo" />
         )}

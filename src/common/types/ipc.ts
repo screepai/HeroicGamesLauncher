@@ -92,6 +92,7 @@ import type {
 import type { GameOverride, SelectiveDownload } from './legendary'
 import type {
   VndbGameMatch,
+  VndbCharactersResult,
   VndbGameMatchSuggestion,
   VndbGameMatchTarget,
   VndbGameMatchUpdate,
@@ -738,6 +739,10 @@ interface AsyncIPCFunctions {
   'vndb.getUserLists': (options?: {
     forceRefresh?: boolean
   }) => Promise<VndbUserListsResult>
+  'vndb.getCharacters': (args: {
+    vnId: string
+    forceRefresh?: boolean
+  }) => Promise<VndbCharactersResult>
   'readingLog.getSummary': () => Promise<ReadingSummary>
   'readingLog.getSessions': () => Promise<ReadingSession[]>
   'readingLog.addManualSession': (args: {
@@ -770,16 +775,12 @@ interface AsyncIPCFunctions {
     deviceName?: string
   }) => Promise<ShorekeeperHealth>
   'shorekeeper.syncAll': () => Promise<ShorekeeperSyncResult>
-  'shorekeeper.installLocal': (
-    appName: string
-  ) => Promise<{
+  'shorekeeper.installLocal': (appName: string) => Promise<{
     status: 'done' | 'error'
     installPath?: string
     error?: string
   }>
-  'shorekeeper.useNasDirect': (
-    appName: string
-  ) => Promise<{
+  'shorekeeper.useNasDirect': (appName: string) => Promise<{
     status: 'done' | 'error'
     installPath?: string
     error?: string
