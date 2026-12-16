@@ -82,6 +82,7 @@ export default tseslint.config(
   {
     ignores: [
       'build/',
+      'server/',
       '**/*.js',
       'eslint.config.mjs',
       '.github/scripts/',

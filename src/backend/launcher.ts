@@ -75,6 +75,8 @@ import {
   registerScreenshotHotkey,
   unregisterScreenshotHotkey
 } from './screenshots'
+import { getShorekeeperConfig } from './shorekeeper/client'
+import { syncShorekeeperSaves } from './shorekeeper/saves'
 import {
   defaultUmuPath,
   sharedWinePrefix,
@@ -164,6 +166,16 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
 
   logInfo(`Launching ${title} (${appName})`, LogPrefix.Backend)
   registerScreenshotHotkey(gameInfo)
+
+  const skLaunchCfg = getShorekeeperConfig()
+  if (
+    skLaunchCfg.enabled &&
+    skLaunchCfg.autoSyncSaves &&
+    (gameInfo.isVisualNovel || gameInfo.shorekeeper) &&
+    isOnline()
+  ) {
+    await syncShorekeeperSaves(appName, { resolution: 'auto' })
+  }
 
   if (autoSyncSaves && isOnline()) {
     await refreshSavePaths()
@@ -335,6 +347,16 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
     )
   }
   await addRecentGame(gameInfo)
+
+  const skExitCfg = getShorekeeperConfig()
+  if (
+    skExitCfg.enabled &&
+    skExitCfg.autoSyncSaves &&
+    (gameInfo.isVisualNovel || gameInfo.shorekeeper) &&
+    isOnline()
+  ) {
+    await syncShorekeeperSaves(appName, { resolution: 'auto' })
+  }
 
   if (autoSyncSaves && isOnline()) {
     await refreshSavePaths()

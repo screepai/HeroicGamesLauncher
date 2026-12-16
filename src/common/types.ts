@@ -30,6 +30,7 @@ import type {
   DiscordRpcConfig,
   DiscordRpcPrivacyMode
 } from './types/discordRpc'
+import type { ShorekeeperSourceInfo } from './types/shorekeeper'
 import { TitleBarOverlay } from 'electron'
 import { ChildProcess } from 'child_process'
 import type { HeroicHowLongToBeatEntry } from 'backend/wiki_game_info/howlongtobeat/utils'
@@ -214,6 +215,14 @@ export interface AppSettings extends GameSettings {
   vndbCategoryLabelSyncMode: VndbCategoryLabelSyncMode
   vndbLabelCategorySyncMode: VndbLabelCategorySyncMode
   vndbApiToken: string
+  shorekeeperEnabled: boolean
+  shorekeeperUrl: string
+  shorekeeperToken: string
+  shorekeeperSmbMountPath: string
+  shorekeeperLocalCacheDir: string
+  shorekeeperAutoSyncSaves: boolean
+  shorekeeperSyncScreenshots: boolean
+  shorekeeperDeviceName: string
 }
 
 export type VndbCategoryLabelSyncMode = 'ask' | 'disabled'
@@ -327,6 +336,8 @@ export interface GameInfo {
   storeGameId?: string
   /** Protocol URL used to launch a game through its store client. */
   launchUrl?: string
+  /** Shorekeeper NAS / companion daemon source metadata. */
+  shorekeeper?: ShorekeeperSourceInfo
   overrides?: {
     title?: string
     art_cover?: string
@@ -344,6 +355,7 @@ export interface GameSettings {
   autoInstallVkd3d: boolean
   autoInstallDxvkNvapi: boolean
   autoSyncSaves: boolean
+  shorekeeperSavePath?: string
   battlEyeRuntime: boolean
   DXVKFpsCap: string //Entered as string but used as number
   eacRuntime: boolean

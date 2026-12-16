@@ -1,0 +1,19 @@
+[Unit]
+Description=Shorekeeper Visual Novel Library Daemon for Heroic
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/shorekeeper
+ExecStart=/usr/bin/node /opt/shorekeeper/index.mjs
+Restart=on-failure
+RestartSec=5
+Environment=SHOREKEEPER_LIBRARY_DIR=/srv/nas/vns
+Environment=SHOREKEEPER_DATA_DIR=/var/lib/shorekeeper
+Environment=SHOREKEEPER_PORT=7842
+Environment=SHOREKEEPER_HOSTNAME=shorekeeper
+Environment=SHOREKEEPER_SMB_HINT=//shorekeeper/vns
+
+[Install]
+WantedBy=multi-user.target

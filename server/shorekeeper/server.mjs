@@ -1,0 +1,605 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createReadStream, existsSync } from 'node:fs'
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+
+const ARCHIVE_EXTENSIONS = ['.zip', '.7z', '.rar', '.tar.gz', '.tar.xz']
+const EXECUTABLE_EXTENSIONS = ['.exe', '.appimage', '.sh']
+const IGNORED_EXECUTABLE_PATTERNS = [
+  /unins/i,
+  /setup/i,
+  /install/i,
+  /redist/i,
+  /vcredist/i,
+  /directx/i,
+  /dxsetup/i,
+  /crashreport/i,
+  /config/i
+]
+
+function isArchiveName(name) {
+  const lower = name.toLowerCase()
+  return ARCHIVE_EXTENSIONS.some((ext) => lower.endsWith(ext))
+}
+
+function makeStableGameId(relativeName) {
+  const slug = relativeName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+  const hash = createHash('sha256')
+    .update(relativeName)
+    .digest('hex')
+    .slice(0, 10)
+  return `sk-${slug || 'vn'}-${hash}`
+}
+
+function safeResolveUnder(rootDir, relativePath) {
+  const resolvedRoot = path.resolve(rootDir)
+  const normalized = relativePath
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+  const resolved = path.resolve(resolvedRoot, normalized)
+  if (
+    resolved !== resolvedRoot &&
+    !resolved.startsWith(`${resolvedRoot}${path.sep}`)
+  ) {
+    return null
+  }
+  return resolved
+}
+
+function sanitizeSegment(value) {
+  return (
+    String(value ?? '')
+      .replace(/[^a-zA-Z0-9._-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 96) || 'item'
+  )
+}
+
+async function walkDirectory(baseDir, currentDir = baseDir, depth = 0) {
+  const files = []
+  if (depth > 8) {
+    return files
+  }
+  let entries
+  try {
+    entries = await readdir(currentDir, { withFileTypes: true })
+  } catch {
+    return files
+  }
+  for (const entry of entries) {
+    if (entry.name.startsWith('.')) {
+      continue
+    }
+    const fullPath = path.join(currentDir, entry.name)
+    if (entry.isDirectory()) {
+      const nested = await walkDirectory(baseDir, fullPath, depth + 1)
+      files.push(...nested)
+    } else if (entry.isFile()) {
+      try {
+        const info = await stat(fullPath)
+        const rel = path
+          .relative(baseDir, fullPath)
+          .split(path.sep)
+          .join('/')
+        files.push({
+          relativePath: rel,
+          size: info.size,
+          mtimeMs: Math.round(info.mtimeMs)
+        })
+      } catch {
+        // skip unreadable files
+      }
+    }
+  }
+  return files
+}
+
+function pickCandidateExecutable(files) {
+  const candidates = files
+    .filter((f) => {
+      const lower = f.relativePath.toLowerCase()
+      return EXECUTABLE_EXTENSIONS.some((ext) => lower.endsWith(ext))
+    })
+    .map((f) => {
+      const depth = f.relativePath.split('/').length
+      const base = path.posix.basename(f.relativePath)
+      const ignored = IGNORED_EXECUTABLE_PATTERNS.some((re) => re.test(base))
+      return {
+        relativePath: f.relativePath,
+        score: (ignored ? -100 : 0) - depth * 10 + (base.toLowerCase().endsWith('.exe') ? 5 : 0)
+      }
+    })
+    .sort((a, b) => b.score - a.score)
+
+  return candidates[0]?.relativePath
+}
+
+async function scanLibrary(libraryDir) {
+  if (!existsSync(libraryDir)) {
+    return []
+  }
+  const entries = await readdir(libraryDir, { withFileTypes: true })
+  const items = []
+
+  for (const entry of entries) {
+    if (entry.name.startsWith('.')) {
+      continue
+    }
+    const fullPath = path.join(libraryDir, entry.name)
+    if (entry.isDirectory()) {
+      const files = await walkDirectory(fullPath)
+      const sizeBytes = files.reduce((sum, f) => sum + f.size, 0)
+      const latestMtime = files.reduce((max, f) => Math.max(max, f.mtimeMs), 0)
+      items.push({
+        id: makeStableGameId(entry.name),
+        title: entry.name,
+        relativePath: entry.name,
+        isArchive: false,
+        sizeBytes,
+        fileCount: files.length,
+        executableRelPath: pickCandidateExecutable(files),
+        updatedAt: new Date(latestMtime || Date.now()).toISOString()
+      })
+    } else if (entry.isFile() && isArchiveName(entry.name)) {
+      const info = await stat(fullPath)
+      const title = entry.name.replace(
+        /\.(?:tar\.gz|tar\.xz|zip|7z|rar)$/i,
+        ''
+      )
+      items.push({
+        id: makeStableGameId(entry.name),
+        title,
+        relativePath: entry.name,
+        isArchive: true,
+        sizeBytes: info.size,
+        fileCount: 1,
+        updatedAt: new Date(info.mtimeMs).toISOString()
+      })
+    }
+  }
+
+  return items.sort((a, b) => a.title.localeCompare(b.title))
+}
+
+async function readJsonFile(filePath, fallback) {
+  if (!existsSync(filePath)) {
+    return fallback
+  }
+  try {
+    return JSON.parse(await readFile(filePath, 'utf8'))
+  } catch {
+    return fallback
+  }
+}
+
+async function readBodyBuffer(req, maxBytes = 256 * 1024 * 1024) {
+  const chunks = []
+  let total = 0
+  for await (const chunk of req) {
+    total += chunk.length
+    if (total > maxBytes) {
+      throw new Error('Payload too large')
+    }
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+
+function sendJson(res, statusCode, payload) {
+  const body = JSON.stringify(payload)
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body)
+  })
+  res.end(body)
+}
+
+function tokensEqual(a, b) {
+  const bufA = Buffer.from(a)
+  const bufB = Buffer.from(b)
+  if (bufA.length !== bufB.length) {
+    return false
+  }
+  return timingSafeEqual(bufA, bufB)
+}
+
+function mergeMetadataPayload(current, incoming, deviceName) {
+  const mergedMatches = { ...(current.vndbMatches ?? {}) }
+  for (const [key, match] of Object.entries(incoming.vndbMatches ?? {})) {
+    const prev = mergedMatches[key]
+    if (!prev || (match.syncedAt ?? '') >= (prev.syncedAt ?? '')) {
+      mergedMatches[key] = match
+    }
+  }
+
+  const mergedOverrides = {
+    ...(current.gameOverrides ?? {}),
+    ...(incoming.gameOverrides ?? {})
+  }
+
+  const mergedPlaytime = { ...(current.playtime ?? {}) }
+  for (const [appName, pt] of Object.entries(incoming.playtime ?? {})) {
+    const prev = mergedPlaytime[appName]
+    if (!prev) {
+      mergedPlaytime[appName] = pt
+    } else {
+      mergedPlaytime[appName] = {
+        firstPlayed:
+          prev.firstPlayed && pt.firstPlayed
+            ? prev.firstPlayed < pt.firstPlayed
+              ? prev.firstPlayed
+              : pt.firstPlayed
+            : (prev.firstPlayed ?? pt.firstPlayed),
+        lastPlayed:
+          prev.lastPlayed && pt.lastPlayed
+            ? prev.lastPlayed > pt.lastPlayed
+              ? prev.lastPlayed
+              : pt.lastPlayed
+            : (prev.lastPlayed ?? pt.lastPlayed),
+        totalPlayed: Math.max(prev.totalPlayed ?? 0, pt.totalPlayed ?? 0)
+      }
+    }
+  }
+
+  const sessionsById = new Map()
+  for (const session of [
+    ...(current.readingSessions ?? []),
+    ...(incoming.readingSessions ?? [])
+  ]) {
+    if (session?.id) {
+      sessionsById.set(session.id, session)
+    }
+  }
+
+  const mergedCategories = { ...(current.customCategories ?? {}) }
+  for (const [cat, games] of Object.entries(incoming.customCategories ?? {})) {
+    const existing = new Set(mergedCategories[cat] ?? [])
+    for (const game of games) {
+      existing.add(game)
+    }
+    mergedCategories[cat] = [...existing]
+  }
+
+  const orderSet = new Set([
+    ...(current.customCategoriesOrder ?? []),
+    ...(incoming.customCategoriesOrder ?? [])
+  ])
+
+  return {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    lastDevice: deviceName || 'unknown',
+    vndbMatches: mergedMatches,
+    gameOverrides: mergedOverrides,
+    playtime: mergedPlaytime,
+    readingSessions: [...sessionsById.values()].sort((a, b) =>
+      String(a.startedAt ?? '').localeCompare(String(b.startedAt ?? ''))
+    ),
+    customCategories: mergedCategories,
+    customCategoriesOrder: [...orderSet]
+  }
+}
+
+export async function ensureToken(dataDir, providedToken) {
+  if (providedToken && providedToken.trim()) {
+    return providedToken.trim()
+  }
+  await mkdir(dataDir, { recursive: true })
+  const tokenPath = path.join(dataDir, 'token.txt')
+  if (existsSync(tokenPath)) {
+    const stored = (await readFile(tokenPath, 'utf8')).trim()
+    if (stored) {
+      return stored
+    }
+  }
+  const generated = randomBytes(24).toString('hex')
+  await writeFile(tokenPath, `${generated}\n`, { mode: 0o600 })
+  return generated
+}
+
+export function createShorekeeperServer(options) {
+  const libraryDir = path.resolve(options.libraryDir)
+  const dataDir = path.resolve(options.dataDir)
+  const token = options.token
+  const hostName = options.hostName || os.hostname()
+  const smbShareHint = options.smbShareHint || ''
+
+  const metadataPath = path.join(dataDir, 'metadata.json')
+  const savesDir = path.join(dataDir, 'saves')
+  const screenshotsDir = path.join(dataDir, 'screenshots')
+  const screenshotsIndexPath = path.join(screenshotsDir, 'index.json')
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url || '/', 'http://localhost')
+      const pathname = url.pathname
+      const method = req.method || 'GET'
+
+      if (pathname === '/api/ping' && method === 'GET') {
+        return sendJson(res, 200, { ok: true, service: 'shorekeeper' })
+      }
+
+      const authHeader = req.headers.authorization || ''
+      const bearer = authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : ''
+      if (!bearer || !tokensEqual(bearer, token)) {
+        return sendJson(res, 401, { error: 'Unauthorized' })
+      }
+
+      const deviceName = String(req.headers['x-heroic-device'] || 'unknown')
+
+      if (pathname === '/api/health' && method === 'GET') {
+        const catalog = await scanLibrary(libraryDir)
+        const meta = await readJsonFile(metadataPath, {})
+        return sendJson(res, 200, {
+          ok: true,
+          service: 'shorekeeper',
+          version: '1.0.0',
+          hostName,
+          smbShareHint,
+          libraryCount: catalog.length,
+          metadataUpdatedAt: meta.updatedAt ?? null
+        })
+      }
+
+      if (pathname === '/api/catalog' && method === 'GET') {
+        const items = await scanLibrary(libraryDir)
+        const meta = await readJsonFile(metadataPath, {})
+        return sendJson(res, 200, {
+          hostName,
+          smbShareHint,
+          items,
+          metadataUpdatedAt: meta.updatedAt ?? null
+        })
+      }
+
+      const manifestMatch = pathname.match(/^\/api\/games\/([^/]+)\/manifest$/)
+      if (manifestMatch && method === 'GET') {
+        const gameId = decodeURIComponent(manifestMatch[1])
+        const catalog = await scanLibrary(libraryDir)
+        const entry = catalog.find((item) => item.id === gameId)
+        if (!entry) {
+          return sendJson(res, 404, { error: 'Game not found' })
+        }
+        const gameFullPath = safeResolveUnder(libraryDir, entry.relativePath)
+        if (!gameFullPath || !existsSync(gameFullPath)) {
+          return sendJson(res, 404, { error: 'Game path missing' })
+        }
+        if (entry.isArchive) {
+          const info = await stat(gameFullPath)
+          return sendJson(res, 200, {
+            id: entry.id,
+            title: entry.title,
+            isArchive: true,
+            files: [
+              {
+                relativePath: entry.relativePath,
+                size: info.size,
+                mtimeMs: Math.round(info.mtimeMs)
+              }
+            ]
+          })
+        }
+        const files = await walkDirectory(gameFullPath)
+        return sendJson(res, 200, {
+          id: entry.id,
+          title: entry.title,
+          isArchive: false,
+          files
+        })
+      }
+
+      const fileMatch = pathname.match(/^\/api\/games\/([^/]+)\/file$/)
+      if (fileMatch && method === 'GET') {
+        const gameId = decodeURIComponent(fileMatch[1])
+        const relParam = url.searchParams.get('path') || ''
+        const catalog = await scanLibrary(libraryDir)
+        const entry = catalog.find((item) => item.id === gameId)
+        if (!entry) {
+          return sendJson(res, 404, { error: 'Game not found' })
+        }
+        const gameRoot = entry.isArchive
+          ? libraryDir
+          : safeResolveUnder(libraryDir, entry.relativePath)
+        if (!gameRoot) {
+          return sendJson(res, 400, { error: 'Invalid path' })
+        }
+        const requestedPath = entry.isArchive ? entry.relativePath : relParam
+        const fullFilePath = safeResolveUnder(gameRoot, requestedPath)
+        if (!fullFilePath || !existsSync(fullFilePath)) {
+          return sendJson(res, 404, { error: 'File not found' })
+        }
+        const fileStat = await stat(fullFilePath)
+        if (!fileStat.isFile()) {
+          return sendJson(res, 400, { error: 'Not a file' })
+        }
+
+        const range = req.headers.range
+        if (range) {
+          const match = range.match(/^bytes=(\d+)-(\d*)$/)
+          if (!match) {
+            res.writeHead(416, {
+              'Content-Range': `bytes */${fileStat.size}`
+            })
+            return res.end()
+          }
+          const start = Number(match[1])
+          const end = match[2] ? Number(match[2]) : fileStat.size - 1
+          if (start >= fileStat.size || end >= fileStat.size || start > end) {
+            res.writeHead(416, {
+              'Content-Range': `bytes */${fileStat.size}`
+            })
+            return res.end()
+          }
+          res.writeHead(206, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Range': `bytes ${start}-${end}/${fileStat.size}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': end - start + 1
+          })
+          return createReadStream(fullFilePath, { start, end }).pipe(res)
+        }
+
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Accept-Ranges': 'bytes',
+          'Content-Length': fileStat.size
+        })
+        return createReadStream(fullFilePath).pipe(res)
+      }
+
+      if (pathname === '/api/metadata' && method === 'GET') {
+        const meta = await readJsonFile(metadataPath, {
+          version: 1,
+          updatedAt: null,
+          vndbMatches: {},
+          gameOverrides: {},
+          playtime: {},
+          readingSessions: [],
+          customCategories: {},
+          customCategoriesOrder: []
+        })
+        return sendJson(res, 200, meta)
+      }
+
+      if (pathname === '/api/metadata' && method === 'POST') {
+        const body = await readBodyBuffer(req, 32 * 1024 * 1024)
+        const incoming = JSON.parse(body.toString('utf8'))
+        const current = await readJsonFile(metadataPath, {})
+        const merged = mergeMetadataPayload(current, incoming, deviceName)
+        await mkdir(dataDir, { recursive: true })
+        await writeFile(metadataPath, JSON.stringify(merged, null, 2), 'utf8')
+        return sendJson(res, 200, merged)
+      }
+
+      const saveMetaMatch = pathname.match(/^\/api\/saves\/([^/]+)\/meta$/)
+      if (saveMetaMatch && method === 'GET') {
+        const appKey = sanitizeSegment(decodeURIComponent(saveMetaMatch[1]))
+        const metaFile = path.join(savesDir, `${appKey}.json`)
+        const saveMeta = await readJsonFile(metaFile, null)
+        if (!saveMeta) {
+          return sendJson(res, 404, { error: 'No saves found' })
+        }
+        return sendJson(res, 200, saveMeta)
+      }
+
+      const saveMatch = pathname.match(/^\/api\/saves\/([^/]+)$/)
+      if (saveMatch) {
+        const appKey = sanitizeSegment(decodeURIComponent(saveMatch[1]))
+        const zipFile = path.join(savesDir, `${appKey}.zip`)
+        const metaFile = path.join(savesDir, `${appKey}.json`)
+
+        if (method === 'GET') {
+          if (!existsSync(zipFile)) {
+            return sendJson(res, 404, { error: 'No saves found' })
+          }
+          const info = await stat(zipFile)
+          const saveMeta = await readJsonFile(metaFile, {})
+          res.writeHead(200, {
+            'Content-Type': 'application/zip',
+            'Content-Length': info.size,
+            'X-Save-Hash': saveMeta.hash || '',
+            'X-Save-Updated-At': saveMeta.updatedAt || ''
+          })
+          return createReadStream(zipFile).pipe(res)
+        }
+
+        if (method === 'PUT') {
+          const existingMeta = await readJsonFile(metaFile, null)
+          const baseHash = String(req.headers['x-base-hash'] || '')
+          const force = url.searchParams.get('force') === '1'
+          if (
+            !force &&
+            existingMeta?.hash &&
+            baseHash !== existingMeta.hash
+          ) {
+            return sendJson(res, 409, {
+              error: 'Save conflict',
+              remote: existingMeta
+            })
+          }
+
+          const zipBuffer = await readBodyBuffer(req, 128 * 1024 * 1024)
+          const hash = createHash('sha256').update(zipBuffer).digest('hex')
+          const nextMeta = {
+            appName: decodeURIComponent(saveMatch[1]),
+            hash,
+            sizeBytes: zipBuffer.length,
+            updatedAt: new Date().toISOString(),
+            deviceName
+          }
+          await mkdir(savesDir, { recursive: true })
+          await writeFile(zipFile, zipBuffer)
+          await writeFile(metaFile, JSON.stringify(nextMeta, null, 2), 'utf8')
+          return sendJson(res, 200, nextMeta)
+        }
+      }
+
+      if (pathname === '/api/screenshots' && method === 'GET') {
+        const list = await readJsonFile(screenshotsIndexPath, [])
+        return sendJson(res, 200, { items: list })
+      }
+
+      const shotFileMatch = pathname.match(/^\/api\/screenshots\/([^/]+)\/file$/)
+      if (shotFileMatch && method === 'GET') {
+        const shotId = sanitizeSegment(decodeURIComponent(shotFileMatch[1]))
+        const filePath = path.join(screenshotsDir, `${shotId}.png`)
+        if (!existsSync(filePath)) {
+          return sendJson(res, 404, { error: 'Screenshot not found' })
+        }
+        const info = await stat(filePath)
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Content-Length': info.size
+        })
+        return createReadStream(filePath).pipe(res)
+      }
+
+      if (pathname === '/api/screenshots' && method === 'POST') {
+        const body = await readBodyBuffer(req, 24 * 1024 * 1024)
+        const payload = JSON.parse(body.toString('utf8'))
+        if (!payload?.id || !payload?.pngBase64) {
+          return sendJson(res, 400, { error: 'Missing id or pngBase64' })
+        }
+        const shotId = sanitizeSegment(payload.id)
+        const pngBuffer = Buffer.from(payload.pngBase64, 'base64')
+        await mkdir(screenshotsDir, { recursive: true })
+        await writeFile(path.join(screenshotsDir, `${shotId}.png`), pngBuffer)
+
+        const current = await readJsonFile(screenshotsIndexPath, [])
+        const filtered = current.filter((item) => item.id !== shotId)
+        const record = {
+          id: shotId,
+          appName: String(payload.appName || ''),
+          runner: String(payload.runner || 'sideload'),
+          title: String(payload.title || ''),
+          fileName: String(payload.fileName || `${shotId}.png`),
+          capturedAt: String(payload.capturedAt || new Date().toISOString()),
+          width: payload.width,
+          height: payload.height,
+          deviceName
+        }
+        const updated = [record, ...filtered]
+        await writeFile(
+          screenshotsIndexPath,
+          JSON.stringify(updated, null, 2),
+          'utf8'
+        )
+        return sendJson(res, 200, record)
+      }
+
+      return sendJson(res, 404, { error: 'Not found' })
+    } catch (error) {
+      sendJson(res, 500, { error: String(error) })
+    }
+  })
+
+  return server
+}

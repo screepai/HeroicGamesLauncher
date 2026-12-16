@@ -212,12 +212,17 @@ const MainButton = ({ gameInfo, handlePlay, handleInstall }: Props) => {
   }
 
   if (!is_installed || is.queued) {
+    const isShorekeeperRemote = Boolean(gameInfo.shorekeeper && !is_installed)
     return (
       <div className="installButtons">
         {renderButton(getInstallContent(), {
           disabled: disabledInstallButtons,
           autoFocus: true,
           onClick: async () => {
+            if (isShorekeeperRemote) {
+              await window.api.shorekeeper.installLocal(gameInfo.app_name)
+              return
+            }
             if (!is_installed && !is.queued && !is.installing) {
               openInstallGameModal({
                 appName: gameInfo.app_name,
@@ -231,7 +236,7 @@ const MainButton = ({ gameInfo, handlePlay, handleInstall }: Props) => {
           }
         })}
         {/* FIXME: Steam manages its own installs */}
-        {gameInfo.runner !== 'steam' && (
+        {gameInfo.runner !== 'steam' && !isShorekeeperRemote && (
           <Button
             variant="ghost"
             className="mainBtn"

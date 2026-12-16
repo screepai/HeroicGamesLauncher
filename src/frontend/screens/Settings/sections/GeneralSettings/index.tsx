@@ -19,6 +19,7 @@ import {
   DefaultInstallPath,
   DiscordRPC,
   DiscordRpcBuilder,
+  ShorekeeperSettings,
   HideChangelogOnStartup,
   LibraryTopSection,
   LocalLibrarySyncPath,
@@ -109,6 +110,7 @@ export default function GeneralSettings() {
         <DiscordRpcBuilder />
         <VndbLabelCategorySync />
         <AutoVndbSyncNewGames />
+        <ShorekeeperSettings />
       </SettingsCard>
 
       <SettingsCard

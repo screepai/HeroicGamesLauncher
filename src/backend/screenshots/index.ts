@@ -15,7 +15,7 @@ import type {
   CapturedScreenshot,
   SaveEditedScreenshotArgs
 } from 'common/types/screenshots'
-import { configPath } from 'backend/constants/paths'
+import { appFolder } from 'backend/constants/paths'
 import { sendFrontendMessage } from 'backend/ipc'
 import { logError, logInfo, LogPrefix } from 'backend/logger'
 import { notify } from 'backend/dialog/dialog'
@@ -25,7 +25,7 @@ const DEFAULT_SCREENSHOT_HOTKEY = 'CommandOrControl+Shift+S'
 let activeHotkey: string | null = null
 
 export function getScreenshotsRootDir(): string {
-  return join(configPath, 'screenshots')
+  return join(appFolder, 'screenshots')
 }
 
 export function sanitizeScreenshotSegment(value: string): string {

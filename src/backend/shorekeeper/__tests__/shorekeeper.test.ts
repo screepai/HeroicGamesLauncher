@@ -1,0 +1,342 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import type { GameInfo } from 'common/types'
+
+let mockAppFolder = ''
+let mockInstallPath = ''
+let mockSmbPath = ''
+let mockServerUrl = ''
+const mockToken = 'test-shorekeeper-secret-token'
+let mockGames: GameInfo[] = []
+let mockReadingSessions: unknown[] = []
+const mockTsMap = new Map<string, unknown>()
+const mockVndbMatches: Record<string, unknown> = {}
+const mockOverrides: Record<string, unknown> = {}
+const mockGameSettings: Record<string, Record<string, unknown>> = {}
+
+jest.mock('backend/constants/paths', () => ({
+  get appFolder() {
+    return mockAppFolder
+  },
+  get heroicInstallPath() {
+    return mockInstallPath
+  }
+}))
+
+jest.mock('backend/config', () => ({
+  GlobalConfig: {
+    get: () => ({
+      getSettings: () => ({
+        shorekeeperEnabled: true,
+        shorekeeperUrl: mockServerUrl,
+        shorekeeperToken: mockToken,
+        shorekeeperSmbMountPath: mockSmbPath,
+        shorekeeperLocalCacheDir: mockInstallPath,
+        shorekeeperDeviceName: 'demiurge',
+        shorekeeperAutoSyncSaves: true,
+        shorekeeperSyncScreenshots: false
+      }),
+      setSetting: jest.fn()
+    })
+  }
+}))
+
+jest.mock('backend/constants/key_value_stores', () => ({
+  configStore: {
+    get: (key: string, fallback: unknown) => {
+      if (key === 'shorekeeperToken') return mockToken
+      return fallback
+    },
+    set: jest.fn()
+  },
+  tsStore: {
+    raw_store: {},
+    get: (key: string) => mockTsMap.get(key),
+    set: (key: string, val: unknown) => mockTsMap.set(key, val)
+  }
+}))
+
+jest.mock('backend/utils/secureSecret', () => ({
+  isEncryptedSecretValue: () => true,
+  encryptSecret: (v: string) => v,
+  decryptSecret: (v: string) => v
+}))
+
+jest.mock('backend/storeManagers/sideload/electronStores', () => ({
+  libraryStore: {
+    get: (_key: string, fallback: GameInfo[]) => mockGames ?? fallback,
+    set: (_key: string, val: GameInfo[]) => {
+      mockGames = val
+    }
+  }
+}))
+
+jest.mock('backend/game_config', () => ({
+  GameConfig: {
+    get: (appName: string) => ({
+      getSettings: () => Promise.resolve(mockGameSettings[appName] ?? {})
+    })
+  }
+}))
+
+jest.mock('backend/game_overrides', () => ({
+  getAllGameOverrides: () => mockOverrides,
+  setGameOverrides: (appName: string, val: unknown) => {
+    mockOverrides[appName] = val
+  }
+}))
+
+jest.mock('backend/reading_log', () => ({
+  getReadingSessions: () => mockReadingSessions,
+  importMergedReadingSessions: (sessions: unknown[]) => {
+    mockReadingSessions = sessions
+    return sessions.length
+  }
+}))
+
+jest.mock('backend/vndb/matches', () => ({
+  getAllStoredMatches: () => mockVndbMatches
+}))
+
+jest.mock('backend/vndb/electronStore', () => ({
+  vndbMatchesStore: {
+    set: (key: string, val: unknown) => {
+      mockVndbMatches[key] = val
+    }
+  }
+}))
+
+jest.mock('backend/screenshots', () => ({
+  listScreenshots: () => Promise.resolve([]),
+  saveScreenshotBuffer: jest.fn()
+}))
+
+jest.mock('backend/ipc', () => ({
+  sendFrontendMessage: jest.fn()
+}))
+
+jest.mock('backend/logger', () => ({
+  logError: jest.fn(),
+  logInfo: jest.fn(),
+  LogPrefix: { Backend: 'Backend' }
+}))
+
+jest.mock('backend/local_library_archive', () => ({
+  listLocalLibraryArchive: jest.fn(() => Promise.resolve([])),
+  extractLocalLibraryArchive: jest.fn()
+}))
+
+import { testShorekeeperConnection } from '../client'
+import {
+  installShorekeeperGameLocally,
+  switchShorekeeperGameToNasDirect
+} from '../install'
+import { detectVnSaveFolder, syncShorekeeperSaves } from '../saves'
+import { runFullShorekeeperSync } from '../sync'
+
+async function spawnShorekeeperDaemon(
+  libraryDir: string,
+  dataDir: string
+): Promise<{ proc: ChildProcess; url: string }> {
+  const scriptPath = resolve(process.cwd(), 'server/shorekeeper/index.mjs')
+  const proc = spawn(process.execPath, [scriptPath], {
+    env: {
+      ...process.env,
+      SHOREKEEPER_LIBRARY_DIR: libraryDir,
+      SHOREKEEPER_DATA_DIR: dataDir,
+      SHOREKEEPER_PORT: '0',
+      SHOREKEEPER_BIND: '127.0.0.1',
+      SHOREKEEPER_TOKEN: mockToken,
+      SHOREKEEPER_HOSTNAME: 'shorekeeper-nas'
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+
+  const url = await new Promise<string>((resolveUrl, rejectUrl) => {
+    let stderr = ''
+    const timer = setTimeout(() => {
+      rejectUrl(new Error(`Shorekeeper daemon timed out. stderr=${stderr}`))
+    }, 8000)
+
+    proc.stdout?.on('data', (chunk: Buffer) => {
+      const text = chunk.toString('utf8')
+      const match = /Listening on (http:\/\/[^\s]+)/.exec(text)
+      if (match) {
+        clearTimeout(timer)
+        resolveUrl(match[1])
+      }
+    })
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8')
+    })
+    proc.once('exit', (code) => {
+      clearTimeout(timer)
+      rejectUrl(new Error(`Daemon exited early (${code}): ${stderr}`))
+    })
+  })
+
+  return { proc, url }
+}
+
+describe('Shorekeeper hybrid client + daemon integration', () => {
+  let tmpRoot = ''
+  let serverLibraryDir = ''
+  let serverDataDir = ''
+  let daemonProc: ChildProcess | null = null
+
+  beforeEach(async () => {
+    tmpRoot = await mkdtemp(join(tmpdir(), 'heroic-sk-e2e-'))
+    mockAppFolder = join(tmpRoot, 'heroic-config')
+    mockInstallPath = join(tmpRoot, 'local-cache')
+    mockSmbPath = ''
+    serverLibraryDir = join(tmpRoot, 'server-vns')
+    serverDataDir = join(tmpRoot, 'server-data')
+    mockGames = []
+    mockReadingSessions = []
+    mockTsMap.clear()
+
+    await mkdir(join(serverLibraryDir, 'White Album 2', 'savedata'), {
+      recursive: true
+    })
+    await writeFile(
+      join(serverLibraryDir, 'White Album 2', 'WA2.exe'),
+      Buffer.from('WHITE-ALBUM-2-BINARY')
+    )
+    await writeFile(
+      join(serverLibraryDir, 'White Album 2', 'savedata', 'slot1.dat'),
+      Buffer.from('INITIAL-SAVE')
+    )
+
+    const spawned = await spawnShorekeeperDaemon(
+      serverLibraryDir,
+      serverDataDir
+    )
+    daemonProc = spawned.proc
+    mockServerUrl = spawned.url
+  })
+
+  afterEach(async () => {
+    if (daemonProc && !daemonProc.killed) {
+      daemonProc.kill('SIGTERM')
+      await new Promise((resolveExit) => {
+        daemonProc?.once('exit', resolveExit)
+        setTimeout(resolveExit, 1000)
+      })
+    }
+    daemonProc = null
+    await rm(tmpRoot, { recursive: true, force: true })
+  })
+
+  it('connects, syncs remote catalog, caches locally, switches to NAS direct, and syncs saves with conflict + backup', async () => {
+    const health = await testShorekeeperConnection()
+    expect(health.ok).toBe(true)
+    expect(health.hostName).toBe('shorekeeper-nas')
+    expect(health.libraryCount).toBe(1)
+
+    // Sync catalog -> adds remote VN to sideload library
+    const syncRes = await runFullShorekeeperSync()
+    expect(syncRes.error).toBeUndefined()
+    expect(syncRes.catalogAdded).toBe(1)
+    expect(mockGames).toHaveLength(1)
+    expect(mockGames[0].title).toBe('White Album 2')
+    expect(mockGames[0].is_installed).toBe(false)
+    expect(mockGames[0].shorekeeper?.mode).toBe('remote')
+
+    const appName = mockGames[0].app_name
+
+    // Download & cache locally from Shorekeeper
+    const installRes = await installShorekeeperGameLocally(appName)
+    expect(installRes.status).toBe('done')
+    expect(mockGames[0].is_installed).toBe(true)
+    expect(mockGames[0].shorekeeper?.mode).toBe('cached')
+    expect(existsSync(join(mockInstallPath, 'White Album 2', 'WA2.exe'))).toBe(
+      true
+    )
+
+    // Auto-detect save folder inside cached VN
+    const detectedSaveDir = await detectVnSaveFolder(appName)
+    expect(detectedSaveDir).toBe(
+      join(mockInstallPath, 'White Album 2', 'savedata')
+    )
+
+    // First save sync uploads local saves to Shorekeeper
+    const up1 = await syncShorekeeperSaves(appName)
+    expect(up1.status).toBe('uploaded')
+
+    // Second save sync with no changes is up-to-date
+    const up2 = await syncShorekeeperSaves(appName)
+    expect(up2.status).toBe('up-to-date')
+
+    // Simulate another machine (Kagari) pushing a newer save to Shorekeeper
+    await fetch(
+      `${mockServerUrl}/api/saves/${encodeURIComponent(appName)}?force=1`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${mockToken}`,
+          'X-Heroic-Device': 'kagari',
+          'Content-Type': 'application/zip'
+        },
+        body: await (
+          await fetch(
+            `${mockServerUrl}/api/saves/${encodeURIComponent(appName)}`,
+            {
+              headers: { Authorization: `Bearer ${mockToken}` }
+            }
+          )
+        ).arrayBuffer()
+      }
+    )
+
+    // Modify local save AND upload a genuinely different save from Kagari -> dual-sided conflict!
+    const kagariSaveDir = join(tmpRoot, 'kagari-saves')
+    await mkdir(kagariSaveDir, { recursive: true })
+    await writeFile(join(kagariSaveDir, 'slot1.dat'), 'KAGARI-CHAPTER-3')
+    // Upload Kagari's save via forced upload
+    const AdmZip = (await import('adm-zip')).default
+    const kagariZip = new AdmZip()
+    kagariZip.addFile('slot1.dat', Buffer.from('KAGARI-CHAPTER-3'))
+    await fetch(
+      `${mockServerUrl}/api/saves/${encodeURIComponent(appName)}?force=1`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${mockToken}`,
+          'X-Heroic-Device': 'kagari',
+          'Content-Type': 'application/zip'
+        },
+        body: new Uint8Array(kagariZip.toBuffer())
+      }
+    )
+
+    await writeFile(join(detectedSaveDir!, 'slot1.dat'), 'DEMIURGE-CHAPTER-2')
+
+    const conflictRes = await syncShorekeeperSaves(appName)
+    expect(conflictRes.status).toBe('conflict')
+
+    // Resolve by downloading Kagari's copy -> creates local safety backup before overwriting!
+    const downloadRes = await syncShorekeeperSaves(appName, {
+      resolution: 'download'
+    })
+    expect(downloadRes.status).toBe('downloaded')
+    if (downloadRes.status === 'downloaded') {
+      expect(downloadRes.backupPath).toBeTruthy()
+      expect(existsSync(downloadRes.backupPath!)).toBe(true)
+    }
+    expect(await readFile(join(detectedSaveDir!, 'slot1.dat'), 'utf8')).toBe(
+      'KAGARI-CHAPTER-3'
+    )
+
+    // Switch to NAS direct mode when SMB mount path is configured
+    mockSmbPath = serverLibraryDir
+    const nasRes = switchShorekeeperGameToNasDirect(appName)
+    expect(nasRes.status).toBe('done')
+    expect(mockGames[0].shorekeeper?.mode).toBe('nas-direct')
+    expect(mockGames[0].install.install_path).toBe(
+      join(serverLibraryDir, 'White Album 2')
+    )
+  })
+})

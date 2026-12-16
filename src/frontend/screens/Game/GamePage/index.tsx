@@ -20,6 +20,7 @@ import useVndbMatch from 'frontend/hooks/useVndbMatch'
 import { getTopVndbTags } from 'frontend/helpers/vndb'
 import VndbInfo from './components/VndbInfo'
 import VnCompatibilityInfo from './components/VnCompatibilityInfo'
+import ShorekeeperPanel from './components/ShorekeeperPanel'
 import ScreenshotGallery from 'frontend/components/UI/ScreenshotGallery'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
@@ -127,6 +128,7 @@ export default React.memo(function GamePage(): JSX.Element | null {
     platform,
     refreshLibrary,
     humbleBundle,
+    sideloadedLibrary,
     showDialogModal,
     connectivity
   } = useContext(ContextProvider)
@@ -305,6 +307,7 @@ export default React.memo(function GamePage(): JSX.Element | null {
     gog.library,
     epic.library,
     humbleBundle.library,
+    sideloadedLibrary,
     isMoving,
     i18n.language
   ])
@@ -874,6 +877,7 @@ export default React.memo(function GamePage(): JSX.Element | null {
                         }))
                       }}
                     />
+                    <ShorekeeperPanel gameInfo={gameInfo} />
                   </TabPanel>
 
                   <TabPanel value={activeTab} index="dlcs" className="dlcsTab">

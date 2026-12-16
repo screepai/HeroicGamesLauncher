@@ -771,16 +771,30 @@ const GameCard = ({
             >
               {label}
             </Badge>
+          ) : gameInfo.storeStatus ? (
+            <Badge
+              variant="warning"
+              onOverlay
+              className="gameCardStatus gameCardStatus--store"
+            >
+              {gameInfo.storeStatus === 'removed'
+                ? t('status.removed', 'Removed')
+                : t('status.delisted', 'Delisted')}
+            </Badge>
           ) : (
-            gameInfo.storeStatus && (
+            gameInfo.shorekeeper && (
               <Badge
-                variant="warning"
+                variant={
+                  gameInfo.shorekeeper.mode === 'remote' ? 'warning' : 'accent'
+                }
                 onOverlay
-                className="gameCardStatus gameCardStatus--store"
+                className="gameCardStatus"
               >
-                {gameInfo.storeStatus === 'removed'
-                  ? t('status.removed', 'Removed')
-                  : t('status.delisted', 'Delisted')}
+                {gameInfo.shorekeeper.mode === 'cached'
+                  ? t('shorekeeper.badge.cached', 'Cached')
+                  : gameInfo.shorekeeper.mode === 'nas-direct'
+                    ? t('shorekeeper.badge.nas', 'NAS')
+                    : t('shorekeeper.badge.remote', 'Shorekeeper')}
               </Badge>
             )
           )}

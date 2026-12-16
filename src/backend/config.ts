@@ -474,6 +474,14 @@ class GlobalConfigV0 extends GlobalConfig {
       vndbCategoryLabelSyncMode: 'ask',
       vndbLabelCategorySyncMode: 'ask',
       vndbApiToken: '',
+      shorekeeperEnabled: false,
+      shorekeeperUrl: '',
+      shorekeeperToken: '',
+      shorekeeperSmbMountPath: '',
+      shorekeeperLocalCacheDir: '',
+      shorekeeperAutoSyncSaves: false,
+      shorekeeperSyncScreenshots: false,
+      shorekeeperDeviceName: '',
       disableGOGPresence: false
     }
     // @ts-expect-error TODO: We need to settle on *one* place to define settings defaults

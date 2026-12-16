@@ -1519,6 +1519,9 @@
         "disableUMU-description": "Launch Proton directly instead of going through the umu launcher",
         "discordRPC": "Enable Discord rich presence",
         "discordRPC-description": "Show the game you are playing on your Discord profile",
+        "discordRpcBuilder": {
+            "title": "Discord Rich Presence Builder (Visual Novels)"
+        },
         "dlssUpgrade": "Upgrade DLSS / Streamline",
         "dlssUpgrade-description": "Use newer DLSS and Streamline DLLs, including multi-frame generation",
         "download-no-https": "Download games without HTTPS (useful for CDNs e.g. LanCache)",
@@ -1786,6 +1789,9 @@
             "info_label": "Valve Proton versions ignored",
             "label": "Allow using Valve Proton builds to run games",
             "wine_selector_warning": "Valve versions of Proton are ignored by default, enable them in the advanced global settings"
+        },
+        "shorekeeper": {
+            "enable": "Enable Shorekeeper Network Library"
         },
         "showfps": "Show FPS (DX9, 10 and 11)",
         "showfps-description": "Draw a frame rate counter on top of the game",

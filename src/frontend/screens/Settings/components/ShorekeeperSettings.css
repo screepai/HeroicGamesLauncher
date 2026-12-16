@@ -1,0 +1,25 @@
+.shorekeeperSettings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.shorekeeperSettings__tokenRow {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.shorekeeperSettings__tokenInput {
+  flex: 1;
+  min-width: 240px;
+}
+
+.shorekeeperSettings__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+  margin-top: var(--space-xs);
+}

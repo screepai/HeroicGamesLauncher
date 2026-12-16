@@ -171,6 +171,12 @@ export const generalSearchEntries: SettingsSearchEntry[] = [
     titleKey: 'setting.autoVndbSyncNewGames'
   },
   {
+    id: 'shorekeeperSettings',
+    tab: 'general',
+    sectionKey: 'settings.section.visual-novels',
+    titleKey: 'setting.shorekeeper.enable'
+  },
+  {
     id: 'minimizeOnLaunch',
     tab: 'general',
     sectionKey: 'settings.section.gameplay',

@@ -83,6 +83,12 @@ import type {
   CapturedScreenshot,
   SaveEditedScreenshotArgs
 } from './screenshots'
+import type {
+  ShorekeeperHealth,
+  ShorekeeperSaveSyncResult,
+  ShorekeeperSyncResult,
+  ShorekeeperTransferProgress
+} from './shorekeeper'
 import type { GameOverride, SelectiveDownload } from './legendary'
 import type {
   VndbGameMatch,
@@ -756,6 +762,34 @@ interface AsyncIPCFunctions {
   'screenshots.copyToClipboard': (dataUrl: string) => Promise<boolean>
   'screenshots.delete': (id: string) => Promise<boolean>
   'screenshots.openFolder': (appName?: string) => Promise<void>
+  'shorekeeper.hasToken': () => Promise<boolean>
+  'shorekeeper.setToken': (token: string) => Promise<void>
+  'shorekeeper.testConnection': (override?: {
+    url?: string
+    token?: string
+    deviceName?: string
+  }) => Promise<ShorekeeperHealth>
+  'shorekeeper.syncAll': () => Promise<ShorekeeperSyncResult>
+  'shorekeeper.installLocal': (
+    appName: string
+  ) => Promise<{
+    status: 'done' | 'error'
+    installPath?: string
+    error?: string
+  }>
+  'shorekeeper.useNasDirect': (
+    appName: string
+  ) => Promise<{
+    status: 'done' | 'error'
+    installPath?: string
+    error?: string
+  }>
+  'shorekeeper.detectSaveFolder': (appName: string) => Promise<string | null>
+  'shorekeeper.syncSaves': (args: {
+    appName: string
+    saveFolderOverride?: string
+    resolution?: 'auto' | 'upload' | 'download'
+  }) => Promise<ShorekeeperSaveSyncResult>
   'vnCompatibility.get': (args: {
     titles: string[]
     engine?: string
@@ -889,6 +923,7 @@ interface FrontendMessages {
     progress: number
   }) => void
   screenshotCaptured: (screenshot: CapturedScreenshot) => void
+  shorekeeperTransferProgress: (progress: ShorekeeperTransferProgress) => void
 
   // Used inside tests, so we can be a bit lenient with the type checking here
   message: (...params: unknown[]) => void

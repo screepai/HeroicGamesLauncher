@@ -2,11 +2,11 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-let mockConfigPath = ''
+let mockAppFolder = ''
 
 jest.mock('backend/constants/paths', () => ({
-  get configPath() {
-    return mockConfigPath
+  get appFolder() {
+    return mockAppFolder
   }
 }))
 jest.mock('backend/ipc', () => ({
@@ -50,11 +50,11 @@ import {
 
 describe('backend/screenshots', () => {
   beforeEach(async () => {
-    mockConfigPath = await mkdtemp(join(tmpdir(), 'heroic-screenshots-test-'))
+    mockAppFolder = await mkdtemp(join(tmpdir(), 'heroic-screenshots-test-'))
   })
 
   afterEach(async () => {
-    await rm(mockConfigPath, { recursive: true, force: true })
+    await rm(mockAppFolder, { recursive: true, force: true })
   })
 
   it('sanitizes path traversal segments safely', () => {

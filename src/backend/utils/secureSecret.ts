@@ -1,7 +1,7 @@
 import { safeStorage } from 'electron'
 import { logWarning, LogPrefix } from 'backend/logger'
 
-type SecretService = 'steamgriddb' | 'vndb'
+type SecretService = 'steamgriddb' | 'vndb' | 'shorekeeper'
 
 const SECRET_CONFIG: Record<
   SecretService,
@@ -17,6 +17,10 @@ const SECRET_CONFIG: Record<
   vndb: {
     label: 'VNDB API token',
     prefix: 'vndb:v1:'
+  },
+  shorekeeper: {
+    label: 'Shorekeeper bearer token',
+    prefix: 'sk:v1:'
   }
 }
 
