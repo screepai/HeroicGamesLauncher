@@ -22,12 +22,21 @@ const RUNNER_TO_STORE: Partial<Record<Runner, string>> = {
   nile: 'Amazon',
   zoom: 'Zoom',
   itchio: 'itch.io',
-  steam: 'Steam'
+  steam: 'Steam',
+  'humble-bundle': 'Humble Bundle'
 }
 
 export default function LibrarySearchBar() {
-  const { epic, gog, sideloadedLibrary, amazon, zoom, itchio, steam } =
-    useContext(ContextProvider)
+  const {
+    epic,
+    gog,
+    sideloadedLibrary,
+    amazon,
+    zoom,
+    itchio,
+    steam,
+    humbleBundle
+  } = useContext(ContextProvider)
   const { handleSearch, filterText, vndbMatches } = useContext(LibraryContext)
   const navigate = useNavigate()
   const { t } = useTranslation()
@@ -45,7 +54,8 @@ export default function LibrarySearchBar() {
       ...(amazon.library ?? []),
       ...(zoom.library ?? []),
       ...(itchio.library ?? []),
-      ...(steam.library ?? [])
+      ...(steam.library ?? []),
+      ...(humbleBundle.library ?? [])
     ]
       .filter(Boolean)
       .filter((el) => {
@@ -70,6 +80,7 @@ export default function LibrarySearchBar() {
     zoom.library,
     itchio.library,
     steam.library,
+    humbleBundle.library,
     normalizedFilterText
   ])
 

@@ -135,7 +135,7 @@ export default function VnCompatibilityEntry({
 
   return (
     <SettingsCard className="vnCompatibilityEntry" title={entry.title}>
-      <DetailList items={items} columns={2} />
+      <DetailList layout="inline" items={items} columns={2} />
       <PrefixSetup
         prefix={entry.winePrefix}
         setup={prefixSetup}

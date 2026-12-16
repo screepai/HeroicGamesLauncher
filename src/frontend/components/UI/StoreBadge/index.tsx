@@ -26,12 +26,17 @@ export default function StoreBadge({
         className
       )}
       title={title}
+      role={title ? 'img' : undefined}
+      aria-label={title}
+      aria-hidden={title ? undefined : true}
     >
-      {vndb ? (
-        <img src={vndbFavicon} alt="VNDB" className="StoreBadge__favicon" />
-      ) : (
-        <StoreLogos runner={runner} className="StoreBadge__logo" />
-      )}
+      <span className="StoreBadge__mark" aria-hidden="true">
+        {vndb ? (
+          <img src={vndbFavicon} alt="" className="StoreBadge__favicon" />
+        ) : (
+          <StoreLogos runner={runner} className="StoreBadge__logo" />
+        )}
+      </span>
     </span>
   )
 }

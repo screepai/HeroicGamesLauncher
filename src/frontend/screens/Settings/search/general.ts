@@ -117,6 +117,12 @@ export const generalSearchEntries: SettingsSearchEntry[] = [
     titleKey: 'setting.maxworkers'
   },
   {
+    id: 'units_selector',
+    tab: 'general',
+    sectionKey: 'settings.section.downloads',
+    titleKey: 'setting.units'
+  },
+  {
     id: 'enableVndbIntegration',
     tab: 'general',
     sectionKey: 'settings.section.visual-novels',

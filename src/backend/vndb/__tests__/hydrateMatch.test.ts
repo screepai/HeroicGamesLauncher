@@ -60,6 +60,7 @@ const completeMatch: VndbGameMatch = {
   lengthMinutes: 600,
   description: 'desc',
   tags: [],
+  screenshots: [],
   developers: ['Dev'],
   languages: ['en'],
   releases: [release, { ...release, id: 'r2' }],
@@ -85,6 +86,7 @@ const mainResult: VndbSearchResult = {
   lengthMinutes: 600,
   description: 'desc',
   tags: [],
+  screenshots: [],
   developers: ['Dev'],
   languages: ['en'],
   platforms: ['win'],
@@ -206,5 +208,35 @@ describe('hydrateVndbMatch', () => {
 
     expect(mockSearchVndbVisualNovels).toHaveBeenCalledTimes(1)
     expect(mockVndbMatchesStoreSet).not.toHaveBeenCalled()
+  })
+
+  it('hydrates screenshots for stored matches that predate screenshot support', async () => {
+    const legacyMatch: VndbGameMatch = {
+      ...completeMatch,
+      screenshots: undefined
+    }
+    storeMatches(legacyMatch)
+    mockSearchVndbVisualNovels.mockResolvedValue([
+      {
+        ...mainResult,
+        screenshots: [
+          {
+            full: 'https://t.vndb.org/sf/01/1.jpg',
+            thumbnail: 'https://t.vndb.org/sf.t/01/1.jpg'
+          }
+        ]
+      }
+    ])
+
+    const hydrated = await hydrateVndbMatch('game', 'sideload')
+
+    expect(mockSearchVndbVisualNovels).toHaveBeenCalledWith('v1', 1)
+    expect(hydrated?.screenshots).toEqual([
+      {
+        full: 'https://t.vndb.org/sf/01/1.jpg',
+        thumbnail: 'https://t.vndb.org/sf.t/01/1.jpg'
+      }
+    ])
+    expect(mockVndbMatchesStoreSet).toHaveBeenCalledTimes(1)
   })
 })

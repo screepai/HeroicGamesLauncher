@@ -444,7 +444,7 @@ function VndbMainDetails({
     value: new Date(match.syncedAt).toLocaleString()
   })
 
-  return <DetailList items={items} columns={2} />
+  return <DetailList layout="inline" items={items} columns={2} />
 }
 
 function VndbReleaseCard({

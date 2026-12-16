@@ -9,6 +9,7 @@ export interface Item {
   label: string
   onclick: () => void
   show: boolean
+  tone?: 'default' | 'danger'
 }
 
 interface Props {
@@ -23,10 +24,13 @@ function ContextMenu({ children, items, className, disabled = false }: Props) {
     mouseX: number
     mouseY: number
   } | null>(null)
+  const hasVisibleItems = items.some((item) => item.show)
 
   const handleContextMenu = (event: React.MouseEvent) => {
-    if (disabled) {
-      event.preventDefault()
+    if (disabled || !hasVisibleItems) {
+      if (disabled) {
+        event.preventDefault()
+      }
       return
     }
 
@@ -54,7 +58,9 @@ function ContextMenu({ children, items, className, disabled = false }: Props) {
     <div
       className={className}
       onContextMenu={handleContextMenu}
-      style={{ cursor: disabled ? undefined : 'context-menu' }}
+      style={{
+        cursor: !disabled && hasVisibleItems ? 'context-menu' : undefined
+      }}
     >
       {children}
       <Menu
@@ -69,9 +75,15 @@ function ContextMenu({ children, items, className, disabled = false }: Props) {
         }
       >
         {items.map(
-          ({ label, onclick, show, icon }, i) =>
+          ({ label, onclick, show, icon, tone = 'default' }, i) =>
             show && (
-              <MenuItem key={i} onClick={() => handleClick(onclick)}>
+              <MenuItem
+                key={i}
+                className={
+                  tone === 'danger' ? 'contextMenu__item--danger' : undefined
+                }
+                onClick={() => handleClick(onclick)}
+              >
                 <ListItemIcon>{icon}</ListItemIcon>
                 {label}
               </MenuItem>

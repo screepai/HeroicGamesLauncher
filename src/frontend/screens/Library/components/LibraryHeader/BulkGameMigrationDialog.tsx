@@ -26,6 +26,9 @@ const supportedRunners = new Set<Runner>([
   'legendary',
   'gog',
   'nile',
+  'zoom',
+  'itchio',
+  'humble-bundle',
   'sideload'
 ])
 
@@ -203,7 +206,10 @@ export default function BulkGameMigrationDialog({ games, onClose }: Props) {
         } else {
           setResults((previous) => ({
             ...previous,
-            [key]: { status: 'error', error: result.error }
+            [key]: {
+              status: 'error',
+              error: result.error ?? t('box.error.generic', 'Error')
+            }
           }))
         }
       } catch (error) {

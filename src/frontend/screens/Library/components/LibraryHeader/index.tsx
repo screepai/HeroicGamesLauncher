@@ -4,8 +4,10 @@ import ActionIcons from 'frontend/components/UI/ActionIcons'
 import { GameInfo } from 'common/types'
 import type { VndbGameMatch } from 'common/types/vndb'
 import LibraryContext from '../../LibraryContext'
-import './index.css'
 import Header from 'frontend/components/UI/Header'
+import ConsoleModeButton from '../ConsoleModeButton'
+import AddGameButton from '../AddGameButton'
+import './index.css'
 import { Button } from 'frontend/components/UI'
 import useAppSetting from 'frontend/hooks/useAppSetting'
 import VndbSyncButton from './VndbSyncButton'
@@ -59,6 +61,13 @@ export default memo(function LibraryHeader({
       <div className="libraryToolbar">
         <Header />
         <ActionIcons data-tour="library-actions" />
+        <div
+          className="libraryToolbar__actions"
+          data-tour="library-section-actions"
+        >
+          <ConsoleModeButton data-tour="library-console-mode" />
+          <AddGameButton data-tour="library-add-game" />
+        </div>
       </div>
       {isSelectingGames && (
         <div className="libraryHeaderActions">

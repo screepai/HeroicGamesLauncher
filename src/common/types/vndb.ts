@@ -1,4 +1,4 @@
-import type { Runner } from '../types'
+import type { GameScreenshot, Runner } from '../types'
 
 export type VndbSearchResultSource = 'visualNovel' | 'release'
 
@@ -8,6 +8,7 @@ export interface VndbSearchResult {
   aliases?: string[]
   source: VndbSearchResultSource
   imageUrl?: string
+  screenshots?: GameScreenshot[]
   released?: string | null
   average?: number | null
   rating?: number | null
@@ -106,6 +107,7 @@ export interface VndbGameMatch {
   aliases?: string[]
   source?: VndbSearchResultSource
   imageUrl?: string
+  screenshots?: GameScreenshot[]
   released?: string | null
   average?: number | null
   rating?: number | null
@@ -209,6 +211,7 @@ export interface VndbGameMatchUpdate {
   aliases?: string[]
   source?: VndbSearchResultSource
   imageUrl?: string
+  screenshots?: GameScreenshot[]
   released?: string | null
   average?: number | null
   rating?: number | null

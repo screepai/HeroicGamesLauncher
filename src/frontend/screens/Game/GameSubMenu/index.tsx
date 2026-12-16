@@ -2,7 +2,8 @@ import './index.css'
 
 import { useCallback, useContext, useEffect, useState } from 'react'
 
-import { GameInfo, GameStatus, Runner } from 'common/types'
+import { GameInfo, GameStatus, MoveUnify, Runner } from 'common/types'
+import { supportsCapability } from 'common/runnerCapabilities'
 
 import { createNewWindow } from 'frontend/helpers'
 import { repair } from 'frontend/helpers/library'
@@ -14,6 +15,8 @@ import { CircularProgress, SvgIcon } from '@mui/material'
 import UninstallModal, {
   UninstallAction
 } from 'frontend/components/UI/UninstallModal'
+import SteamMoveModal from './SteamMoveModal'
+import { steamCompatdataPrefix } from 'common/steamPrefix'
 import GameContext from '../GameContext'
 import { openInstallGameModal } from 'frontend/state/InstallGameModal'
 import useGlobalState from 'frontend/state/GlobalStateV2'
@@ -91,20 +94,17 @@ export default function GamesSubmenu({
   const [showUninstallModal, setShowUninstallModal] = useState(false)
   const [uninstallAction, setUninstallAction] = useState<UninstallAction>()
   const [showMigrationDialog, setShowMigrationDialog] = useState(false)
+  const [showSteamMoveModal, setShowSteamMoveModal] = useState(false)
   const [protonDBurl, setProtonDBurl] = useState(
     `https://www.protondb.com/search?q=${title}`
   )
   const { t } = useTranslation('gamepage')
   const isSideloaded = runner === 'sideload'
   const isThirdPartyManaged = !!gameInfo.thirdPartyManagedApp
+  const canUpdate = supportsCapability(runner, 'update')
+  const canRepair = supportsCapability(runner, 'repair')
 
   async function onMoveInstallYesClick() {
-    // Steam manages the move (and destination drive selection) in its own
-    // Storage Manager, so skip Heroic's directory picker and hand off to Steam.
-    if (runner === 'steam') {
-      await window.api.moveInstall({ appName, path: '', runner })
-      return
-    }
     const { defaultInstallPath } = await window.api.requestAppSettings()
     const path = await window.api.openDialog({
       buttonLabel: t('box.choose'),
@@ -117,11 +117,69 @@ export default function GamesSubmenu({
     }
   }
 
-  function handleMoveInstall() {
+  // Progress and errors arrive through the game status, like other moves.
+  async function moveSteamGame(path: string, unify?: MoveUnify) {
+    const outcome = await window.api.moveInstall({
+      appName,
+      path,
+      runner,
+      // Required by the modal; only restarts a running Steam.
+      restartSteam: true,
+      unify
+    })
+    if (outcome?.warnings?.length) {
+      showDialogModal({
+        showDialog: true,
+        title: t('box.warning.title', 'Warning'),
+        message: (
+          <div className="steamMoveMessage">
+            {outcome.warnings.join('\n\n')}
+          </div>
+        ),
+        buttons: [{ text: t('box.ok', 'OK') }]
+      })
+      return
+    }
+    if (!outcome?.duplicate) return
+    // Installed in both libraries: offer to keep the destination's copy.
     showDialogModal({
       showDialog: true,
-      message:
-        runner === 'steam' ? t('box.move.steamMessage') : t('box.move.message'),
+      title: t('box.move.steam-duplicate.title', 'Game already installed'),
+      message: (
+        <div className="steamMoveMessage">
+          {t(
+            'box.move.steam-duplicate.message',
+            '{{game}} is already installed in the destination library:\n{{destination}}\n\nWhich copy do you want to keep? The other one is deleted.',
+            { game: title, destination: path }
+          )}
+        </div>
+      ),
+      buttons: [
+        {
+          text: t(
+            'box.move.steam-duplicate.keep-destination',
+            'Keep destination copy'
+          ),
+          onClick: () => void moveSteamGame(path, 'destination')
+        },
+        {
+          text: t('box.move.steam-duplicate.keep-source', 'Keep current copy'),
+          onClick: () => void moveSteamGame(path, 'source')
+        },
+        { text: t('box.cancel', { ns: 'translation', defaultValue: 'Cancel' }) }
+      ]
+    })
+  }
+
+  function handleMoveInstall() {
+    // Steam games only move between Steam libraries, picked in their own modal.
+    if (runner === 'steam') {
+      setShowSteamMoveModal(true)
+      return
+    }
+    showDialogModal({
+      showDialog: true,
+      message: t('box.move.message'),
       title: t('box.move.title'),
       buttons: [
         { text: t('box.yes'), onClick: onMoveInstallYesClick },
@@ -289,7 +347,10 @@ export default function GamesSubmenu({
     !isThirdPartyManaged
 
   const hasWine =
-    !is.win && !is.native && gameSettings?.wineVersion.type !== 'crossover'
+    isInstalled &&
+    !is.win &&
+    !is.native &&
+    gameSettings?.wineVersion.type !== 'crossover'
 
   const onBrowseFiles = useCallback(() => {
     const path = gameInfo.install.install_path || gameInfo.folder_name
@@ -300,12 +361,18 @@ export default function GamesSubmenu({
   }, [gameInfo])
 
   const onBrowsePrefix = useCallback(() => {
-    const path = gameSettings?.winePrefix
+    // Steam games ignore Heroic's Wine prefix: they use the custom folder from
+    // their settings, else Steam's compatdata folder in the game's library.
+    const path =
+      runner === 'steam'
+        ? gameSettings?.steamPrefix ||
+          steamCompatdataPrefix(gameInfo.install.install_path, appName)
+        : gameSettings?.winePrefix
 
     if (path) {
       window.api.openFolder(path)
     }
-  }, [gameSettings])
+  }, [gameSettings, runner, gameInfo, appName])
 
   return (
     <>
@@ -326,6 +393,13 @@ export default function GamesSubmenu({
           <BulkGameMigrationDialog
             games={[gameInfo]}
             onClose={() => setShowMigrationDialog(false)}
+          />
+        )}
+        {showSteamMoveModal && (
+          <SteamMoveModal
+            installPath={gameInfo.install.install_path}
+            onMove={(destination) => void moveSteamGame(destination)}
+            onClose={() => setShowSteamMoveModal(false)}
           />
         )}
         <div className={`submenu`}>
@@ -355,7 +429,7 @@ export default function GamesSubmenu({
               >
                 {t('gamepage:box.uninstall.entirely', 'Uninstall entirely')}
               </MenuItem>{' '}
-              {!isSideloaded && !isThirdPartyManaged && (
+              {canUpdate && !isSideloaded && !isThirdPartyManaged && (
                 <MenuItem
                   glyph={ArrowUpCircle}
                   onClick={async () => handleUpdate()}
@@ -389,7 +463,7 @@ export default function GamesSubmenu({
                   {t('submenu.change', 'Change install path')}
                 </MenuItem>
               )}{' '}
-              {!isSideloaded && !isThirdPartyManaged && (
+              {canRepair && !isSideloaded && !isThirdPartyManaged && (
                 <MenuItem
                   glyph={CircleCheck}
                   onClick={async () => handleRepair(appName)}

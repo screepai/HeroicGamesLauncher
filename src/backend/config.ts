@@ -419,8 +419,10 @@ class GlobalConfigV0 extends GlobalConfig {
       hideChangelogsOnStartup: false,
       disableDiscounts: false,
       enableGOGAffiliate: false,
+      enableHumbleAffiliate: false,
       language: 'en',
       maxWorkers: 0,
+      downloadUnits: 'mib',
       minimizeOnLaunch: false,
       nvidiaPrime: false,
       enviromentOptions: [],
@@ -470,8 +472,7 @@ class GlobalConfigV0 extends GlobalConfig {
       vndbCategoryLabelSyncMode: 'ask',
       vndbLabelCategorySyncMode: 'ask',
       vndbApiToken: '',
-      disableGOGPresence: false,
-      afterDownloadAction: 'none'
+      disableGOGPresence: false
     }
     // @ts-expect-error TODO: We need to settle on *one* place to define settings defaults
     return settings

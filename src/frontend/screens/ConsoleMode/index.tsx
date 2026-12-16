@@ -34,6 +34,7 @@ import InstallOverlay from './InstallOverlay'
 import {
   BTN_L1,
   BTN_R1,
+  BTN_L2,
   BTN_R2,
   BTN_SELECT,
   getActionButtonLabel,
@@ -96,6 +97,7 @@ export default function ConsoleMode() {
     steam,
     zoom,
     itchio,
+    humbleBundle,
     libraryStatus,
     sideloadedLibrary,
     refreshLibrary,
@@ -112,7 +114,7 @@ export default function ConsoleMode() {
 
   const [activeStore, setActiveStore] = useState<StoreKey>('all')
   const [sortMode, setSortMode] = useState<ConsoleSortMode>('last_played')
-  const [filteringByInstalled, setFilteringByInstalled] = useState(false)
+  const [filteringByInstalled, setFilteringByInstalled] = useState(true)
   const [focusedIndex, setFocusedIndex] = useState(0)
   const [launchingGame, setLaunchingGame] = useState<GameInfo | null>(null)
   const [installingGame, setInstallingGame] = useState<GameInfo | null>(null)
@@ -153,7 +155,8 @@ export default function ConsoleMode() {
       amazon.library.length === 0 &&
       zoom.library.length === 0 &&
       itchio.library.length === 0 &&
-      steam.library.length === 0
+      steam.library.length === 0 &&
+      humbleBundle.library.length === 0
     ) {
       void refreshLibrary({ runInBackground: true })
     }
@@ -174,13 +177,16 @@ export default function ConsoleMode() {
       ...steam.library,
       ...zoom.library,
       ...itchio.library,
+      ...humbleBundle.library,
       ...sideloadedLibrary
     ]
     return all.filter(
       (g) =>
         !g.install?.is_dlc &&
-        !g.thirdPartyManagedApp &&
-        !hiddenAppNames.has(g.app_name)
+        !hiddenAppNames.has(g.app_name) &&
+        // Validate it's a supported 3rd party app
+        // TODO: This should probably be abstracted
+        (!g.thirdPartyManagedApp || g.isEAManaged || g.isUbisoftManaged)
     )
   }, [
     epic.library,
@@ -189,6 +195,7 @@ export default function ConsoleMode() {
     steam.library,
     zoom.library,
     itchio.library,
+    humbleBundle.library,
     sideloadedLibrary,
     hiddenGames
   ])
@@ -251,6 +258,11 @@ export default function ConsoleMode() {
       },
       { key: 'zoom', label: 'ZOOM', enabled: storesWithGames.has('zoom') },
       {
+        key: 'humble-bundle',
+        label: 'Humble',
+        enabled: storesWithGames.has('humble-bundle')
+      },
+      {
         key: 'itchio',
         label: 'itch.io',
         enabled: storesWithGames.has('itchio')
@@ -273,11 +285,10 @@ export default function ConsoleMode() {
   const columns = useColumnCount(cardRefs, visibleGames.length)
 
   useEffect(() => {
-    // always make sane focused index
-    if (focusedIndex >= visibleGames.length || focusedIndex < 0) {
-      setFocusedIndex(
-        Math.max(0, Math.min(focusedIndex, visibleGames.length - 1))
-      )
+    // always make sane focused index, but we could be temporarily setting
+    // the focused index to be negative if the user is in the top bar
+    if (focusedIndex >= visibleGames.length) {
+      setFocusedIndex(Math.min(focusedIndex, visibleGames.length - 1))
     }
   }, [visibleGames.length, focusedIndex])
 
@@ -308,6 +319,7 @@ export default function ConsoleMode() {
   )
 
   const quit = useCallback(() => navigate('/'), [navigate])
+  const returnFocusToCard = () => cardRefs.current[focusedIndex]?.focus()
 
   const activateGame = useCallback(
     (game: GameInfo) => {
@@ -360,7 +372,10 @@ export default function ConsoleMode() {
     setLaunchingGame(game)
   }, [updateNoticeGame])
 
-  const dismissUpdateNotice = useCallback(() => setUpdateNoticeGame(null), [])
+  const dismissUpdateNotice = useCallback(() => {
+    setUpdateNoticeGame(null)
+    returnFocusToCard()
+  }, [])
 
   const handleCancelDownload = useCallback(() => {
     if (!cancelDownloadGame) return
@@ -369,10 +384,10 @@ export default function ConsoleMode() {
     void sendKill(game.app_name, game.runner)
   }, [cancelDownloadGame])
 
-  const dismissCancelDownload = useCallback(
-    () => setCancelDownloadGame(null),
-    []
-  )
+  const dismissCancelDownload = useCallback(() => {
+    setCancelDownloadGame(null)
+    returnFocusToCard()
+  }, [])
 
   const handleRemoveFromQueue = useCallback(() => {
     if (!queuedNoticeGame) return
@@ -392,7 +407,14 @@ export default function ConsoleMode() {
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       e.stopPropagation()
-      cardRefs.current[focusedIndex]?.focus()
+      // we should be between [-columns and -1] at this point,
+      // make the focused index be somewhere in the middle
+      const returnFocusButton = Math.min(
+        focusedIndex + columns,
+        visibleGames.length - 1
+      )
+      cardRefs.current[returnFocusButton]?.focus()
+      setFocusedIndex(returnFocusButton)
       return
     }
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
@@ -433,6 +455,8 @@ export default function ConsoleMode() {
         const first = topBarRef.current?.querySelector<HTMLButtonElement>(
           'button:not(:disabled)'
         )
+        // make the focused index negative to not focus on any card
+        setFocusedIndex((i) => i - columns)
         first?.focus()
       } else {
         setFocusedIndex((i) => Math.max(i - columns, 0))
@@ -484,8 +508,9 @@ export default function ConsoleMode() {
   // Read by gamepad.ts to block the Guide/back buttons during launch.
   useEffect(() => {
     if (!launchingGame) return
-    document.body.classList.add('console-launching')
-    return () => document.body.classList.remove('console-launching')
+    document.body.classList.add('console-launching', 'console-ignore-back')
+    return () =>
+      document.body.classList.remove('console-launching', 'console-ignore-back')
   }, [launchingGame])
 
   const cycleSort = useCallback(() => {
@@ -496,8 +521,14 @@ export default function ConsoleMode() {
     })
   }, [])
 
+  const toggleInstalledGames = useCallback(
+    () => setFilteringByInstalled((v) => !v),
+    []
+  )
+
   useGamepadButtonPress(BTN_L1, () => cycleStore(-1), idle)
   useGamepadButtonPress(BTN_R1, () => cycleStore(1), idle)
+  useGamepadButtonPress(BTN_L2, toggleInstalledGames, idle)
   // Skip sort during quit combo
   useGamepadButtonPress(
     BTN_R2,
@@ -664,7 +695,10 @@ export default function ConsoleMode() {
       {launchingGame && (
         <LaunchOverlay
           game={launchingGame}
-          onDismiss={() => setLaunchingGame(null)}
+          onDismiss={() => {
+            setLaunchingGame(null)
+            returnFocusToCard()
+          }}
         />
       )}
 
@@ -691,7 +725,10 @@ export default function ConsoleMode() {
       {installingGame && (
         <InstallOverlay
           game={installingGame}
-          onDismiss={() => setInstallingGame(null)}
+          onDismiss={() => {
+            setInstallingGame(null)
+            returnFocusToCard()
+          }}
         />
       )}
 

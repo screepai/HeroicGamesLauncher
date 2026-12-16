@@ -22,6 +22,8 @@ export default tseslint.config(
       // React hooks rules
       'react-hooks/rules-of-hooks': 'warn',
 
+      'import-x/no-duplicates': 'error',
+
       // FIXME: All of these rules should be errors instead
       '@typescript-eslint/no-base-to-string': 'warn',
       '@typescript-eslint/no-floating-promises': 'warn',
@@ -78,6 +80,12 @@ export default tseslint.config(
     }
   },
   {
-    ignores: ['build/', '**/*.js', 'eslint.config.mjs', '.github/scripts/']
+    ignores: [
+      'build/',
+      '**/*.js',
+      'eslint.config.mjs',
+      '.github/scripts/',
+      '.agents/'
+    ]
   }
 )

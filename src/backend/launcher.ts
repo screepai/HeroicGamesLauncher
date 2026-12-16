@@ -97,6 +97,7 @@ import { getUmuEnvironment } from './utils/umu_environment'
 import type { PartialDeep } from 'type-fest'
 import type LogWriter from './logger/log_writer'
 import { isEnabled } from './storeManagers/legendary/eos_overlay/eos_overlay'
+import { stopAureliaDaemonOnExit } from './storeManagers/steam/aurelia'
 import { Game } from 'common/types/game_manager'
 import { getKnownFixesFor } from './known_fixes/utils'
 
@@ -192,8 +193,8 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
   })
 
   const mainWindow = getMainWindow()
-  if (minimizeOnLaunch && !noTrayIcon) {
-    mainWindow?.hide()
+  if (minimizeOnLaunch && !noTrayIcon && mainWindow?.isVisible()) {
+    mainWindow.hide()
   }
 
   // Prevent display from sleep
@@ -286,9 +287,10 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
     await gogPresence.setPresence()
   }
   // Stop display sleep blocker
-  if (powerDisplayId !== null) {
+  if (powerDisplayId !== null && powerDisplayId !== undefined) {
     logInfo('Stopping Display Power Saver Blocker', LogPrefix.Backend)
     powerSaveBlocker.stop(powerDisplayId)
+    powerDisplayId = null
   }
 
   // Update playtime and last played date
@@ -302,17 +304,21 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
   tsStore.set(`${appName}.totalPlayed`, Math.floor(totalPlaytime))
 
   const { disablePlaytimeSync } = GlobalConfig.get().getSettings()
-  if (runner === 'gog') {
-    if (!disablePlaytimeSync) {
+  if (!disablePlaytimeSync) {
+    if (runner === 'gog') {
       await libraryManagerMap['gog']
         .getGame(appName)
         .updateGOGPlaytime(startPlayingDate, finishedPlayingDate)
-    } else {
-      logWarning(
-        'Posting playtime session to server skipped - playtime sync disabled',
-        { prefix: LogPrefix.Backend }
-      )
+    } else if (runner === 'legendary') {
+      await libraryManagerMap['legendary']
+        .getGame(appName)
+        .updateEpicPlaytime(startPlayingDate, finishedPlayingDate)
     }
+  } else if (runner === 'gog' || runner === 'legendary') {
+    logWarning(
+      'Posting playtime session to server skipped - playtime sync disabled',
+      { prefix: LogPrefix.Backend }
+    )
   }
   await addRecentGame(gameInfo)
 
@@ -362,6 +368,7 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
 
   // Exit if we've been launched without UI
   if (isCLINoGui) {
+    await stopAureliaDaemonOnExit()
     app.exit()
   }
 
@@ -1162,6 +1169,9 @@ function setupWrapperEnvVars(wrapperEnv: WrapperEnv) {
       ret.HEROIC_APP_SOURCE = 'zoom'
       ret.STORE = 'zoomplatform'
       break
+    case 'humble-bundle':
+      ret.HEROIC_APP_SOURCE = 'humble-bundle'
+      break
   }
 
   return ret
@@ -1186,8 +1196,10 @@ function setupWineEnvVars(gameSettings: GameSettings, gameId = '0') {
 
       // Disable Winemenubuilder to not mess with file associations
       const wmbDisableString = 'winemenubuilder.exe=d'
-      // If the user already set WINEDLLOVERRIDES, append to the end
-      const dllOverridesVar = gameSettings.enviromentOptions.find(
+      // If the user already set WINEDLLOVERRIDES, append to the end. A partial
+      // config (a preset that was just created, for example) may not carry the
+      // list at all, and that used to crash before the prefix existed.
+      const dllOverridesVar = (gameSettings.enviromentOptions ?? []).find(
         ({ key }) => key.toLowerCase() === 'winedlloverrides'
       )
       if (dllOverridesVar) {
@@ -1341,21 +1353,12 @@ function setupWineEnvVars(gameSettings: GameSettings, gameId = '0') {
     }
     // add back default wine/dxvk debug logging
     if (gameSettings?.verboseLogs) {
-      if (
-        !gameSettings?.enviromentOptions.find((env) => env.key === 'WINEDEBUG')
-      )
+      const envOptions = gameSettings.enviromentOptions ?? []
+      if (!envOptions.find((env) => env.key === 'WINEDEBUG'))
         ret.WINEDEBUG = '+fixme'
-      if (
-        !gameSettings?.enviromentOptions.find(
-          (env) => env.key === 'DXVK_LOG_LEVEL'
-        )
-      )
+      if (!envOptions.find((env) => env.key === 'DXVK_LOG_LEVEL'))
         ret.DXVK_LOG_LEVEL = 'info'
-      if (
-        !gameSettings?.enviromentOptions.find(
-          (env) => env.key === 'VKD3D_DEBUG'
-        )
-      )
+      if (!envOptions.find((env) => env.key === 'VKD3D_DEBUG'))
         ret.VKD3D_DEBUG = 'fixme'
     }
   }
@@ -1421,6 +1424,34 @@ function setupWineEnvVars(gameSettings: GameSettings, gameId = '0') {
     )
   }
   return ret
+}
+
+// Heroic's own prefix and identity
+const PROTON_LAUNCH_KEYS = [
+  'STEAM_COMPAT_CLIENT_INSTALL_PATH',
+  'WINEPREFIX',
+  'STEAM_COMPAT_DATA_PATH',
+  'PROTONPATH',
+  'STEAM_COMPAT_APP_ID',
+  'SteamAppId',
+  'SteamGameId',
+  'PROTON_LOG_DIR',
+  'PROTON_EAC_RUNTIME',
+  'PROTON_BATTLEYE_RUNTIME'
+]
+
+/** Proton tweaks for an external launcher. */
+function setupProtonSettingsEnvVars(
+  gameSettings: GameSettings
+): Record<string, string> {
+  const { wineVersion } = gameSettings
+  const proton: WineInstallation =
+    wineVersion?.type === 'proton'
+      ? wineVersion
+      : { bin: '', name: '', type: 'proton' }
+  const env = setupWineEnvVars({ ...gameSettings, wineVersion: proton })
+  for (const key of PROTON_LAUNCH_KEYS) delete env[key]
+  return env
 }
 
 function setupWrappers(
@@ -1616,6 +1647,12 @@ async function runWineCommand({
     PROTON_VERB: protonVerb
   }
 
+  // UMU uses GAMEID to pick Proton fixes and store metadata. Sideloaded apps
+  // (and installers) have no store-provided id, so allow overriding it.
+  if (settings.umuGameId?.trim()) {
+    env_vars.GAMEID = settings.umuGameId.trim()
+  }
+
   if (ignoreLogging) {
     delete env_vars['PROTON_LOG']
   }
@@ -1661,7 +1698,7 @@ async function runWineCommand({
       options?.logWriters?.forEach((writer) => writer.writeString(data))
 
       if (options?.onOutput) {
-        options.onOutput(data, child)
+        options.onOutput(data, child, 'stdout')
       }
 
       stdout.push(data)
@@ -1671,7 +1708,7 @@ async function runWineCommand({
       options?.logWriters?.forEach((writer) => writer.writeString(data))
 
       if (options?.onOutput) {
-        options.onOutput(data, child)
+        options.onOutput(data, child, 'stderr')
       }
 
       stderr.push(data)
@@ -1760,6 +1797,38 @@ function appNameFromCommandParts(commandParts: string[], runner: Runner) {
   return appNameIndex > -1 ? commandParts[appNameIndex] : ''
 }
 
+function buildPowerShellCommand(
+  commandParts: string[],
+  fullRunnerPath: string
+): string[] {
+  if (fullRunnerPath.toLowerCase().endsWith('.lnk')) {
+    const script =
+      `$process = Start-Process cmd.exe -ArgumentList '/c ""${fullRunnerPath}""' ` +
+      '-Wait -NoNewWindow -PassThru'
+    return [
+      '-NoProfile',
+      '-Command',
+      `${script}; if ($null -eq $process) { exit 1 }; exit $process.ExitCode`
+    ]
+  }
+
+  const argsAsString = commandParts
+    .map((part) => part.replaceAll('\\', '\\\\'))
+    .map((part) => `"\`"${part}\`""`)
+    .join(',')
+  const startProcessParts = [
+    'Start-Process',
+    `"\`"${fullRunnerPath}\`""`,
+    '-Wait',
+    '-NoNewWindow',
+    '-PassThru'
+  ]
+  let script = `$process = ${startProcessParts.join(' ')}`
+  if (argsAsString) script += ` -ArgumentList ${argsAsString}`
+  script += '; if ($null -eq $process) { exit 1 }; exit $process.ExitCode'
+  return ['-NoProfile', '-Command', script]
+}
+
 async function callRunner(
   commandParts: string[],
   runner: RunnerProps,
@@ -1782,6 +1851,14 @@ async function callRunner(
   // requires a "./"
   if (!isWindows && !isAbsolute(bin) && runner.dir) bin = './' + bin
 
+  // Build the redacted command before any PowerShell rewriting: the
+  // sensitive flags are part of the original arguments, not the wrapper.
+  const safeCommand = getRunnerCallWithoutCredentials(
+    [...commandParts],
+    options?.env,
+    fullRunnerPath
+  )
+
   // On Windows: Use PowerShell's `Start-Process` to wait for the process and
   // its children to exit, provided PowerShell is available
   if (shouldUsePowerShell === null)
@@ -1789,27 +1866,9 @@ async function callRunner(
       isWindows && !!(await searchForExecutableOnPath('powershell'))
 
   if (shouldUsePowerShell && options?.waitForChildProcesses !== false) {
-    const argsAsString = commandParts
-      .map((part) => part.replaceAll('\\', '\\\\'))
-      .map((part) => `"\`"${part}\`""`)
-      .join(',')
-    commandParts = [
-      '-NoProfile',
-      'Start-Process',
-      `"\`"${fullRunnerPath}\`""`,
-      '-Wait',
-      '-NoNewWindow'
-    ]
-    if (argsAsString) commandParts.push('-ArgumentList', argsAsString)
-
+    commandParts = buildPowerShellCommand(commandParts, fullRunnerPath)
     bin = fullRunnerPath = 'powershell'
   }
-
-  const safeCommand = getRunnerCallWithoutCredentials(
-    [...commandParts],
-    options?.env,
-    fullRunnerPath
-  )
 
   const prefix = `${options.logMessagePrefix ?? 'Running command'}:`
   logInfo([prefix, safeCommand], runner.logPrefix)
@@ -1842,7 +1901,8 @@ async function callRunner(
       signal: abortController.signal
     })
 
-    const stdout = memoryLog()
+    // JSON results must stay complete
+    const stdout = memoryLog(options?.fullOutput ? Infinity : undefined)
     const stderr = memoryLog()
 
     child.stdout.setEncoding('utf-8')
@@ -1854,10 +1914,10 @@ async function callRunner(
       options?.logWriters?.forEach((writer) => writer.writeString(stringToLog))
 
       if (options?.onOutput) {
-        options.onOutput(data, child)
+        options.onOutput(data, child, 'stdout')
       }
 
-      stdout.push(data.trim())
+      stdout.push(options?.fullOutput ? data : data.trim())
     })
 
     child.stderr.setEncoding('utf-8')
@@ -1869,7 +1929,7 @@ async function callRunner(
       options?.logWriters?.forEach((writer) => writer.writeString(stringToLog))
 
       if (options?.onOutput) {
-        options.onOutput(data, child)
+        options.onOutput(data, child, 'stderr')
       }
 
       stderr.push(data.trim())
@@ -1877,7 +1937,10 @@ async function callRunner(
 
     child.on('close', (code, signal) => {
       errorHandler(
-        `${stdout.join().concat(stderr.join())}`,
+        // Full stdout is data only
+        options?.fullOutput
+          ? stderr.join()
+          : `${stdout.join().concat(stderr.join())}`,
         appName,
         runner.name
       )
@@ -1888,7 +1951,8 @@ async function callRunner(
 
       res({
         stdout: stdout.join(),
-        stderr: stderr.join('\n')
+        stderr: stderr.join('\n'),
+        exitCode: code ?? undefined
       })
     })
 
@@ -1898,8 +1962,8 @@ async function callRunner(
   })
 
   promise = promise
-    .then(({ stdout, stderr }) => {
-      return { stdout, stderr, fullCommand: safeCommand }
+    .then(({ stdout, stderr, exitCode }) => {
+      return { stdout, stderr, fullCommand: safeCommand, exitCode }
     })
     .catch((error) => {
       if (abortController.signal.aborted) {
@@ -1954,7 +2018,13 @@ function getRunnerCallWithoutCredentials(
   const modifiedCommand = [...command]
   // Redact sensitive arguments (Authorization Code for Legendary, token for
   // GOGDL, password (`-p`)/Steam Guard code for Aurelia)
-  for (const sensitiveArg of ['--code', '--token', '-p', '--guard']) {
+  for (const sensitiveArg of [
+    '--code',
+    '--token',
+    '--password',
+    '-p',
+    '--guard'
+  ]) {
     // PowerShell's argument formatting is quite different, instead of having
     // arguments as members of `command`, they're all in one specific member
     // (the one after "-ArgumentList")
@@ -2150,9 +2220,12 @@ export {
   setupEnvVars,
   setupWrapperEnvVars,
   setupWineEnvVars,
+  setupProtonSettingsEnvVars,
   setupWrappers,
   runWineCommand,
   callRunner,
+  buildPowerShellCommand,
+  getRunnerCallWithoutCredentials,
   getWinePath,
   launchEventCallback,
   getKnownFixesEnvVariables

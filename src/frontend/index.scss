@@ -58,6 +58,10 @@ body:has(.MuiDialog-root) {
   overflow: hidden !important;
 }
 
+body:has(.CarouselFullscreen) {
+  overflow: hidden !important;
+}
+
 .simple-keyboard-wrapper {
   display: none;
   &[open] {
@@ -77,6 +81,14 @@ body:has(.MuiDialog-root) {
 :focus-visible {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
+}
+
+.heroicLogo__mark {
+  fill: var(--logo-mark, var(--role-brand));
+}
+
+.heroicLogo__ink {
+  fill: var(--logo-ink, var(--text-on-brand));
 }
 
 // These are always wrapped by a component that draws the ring itself.

@@ -1,6 +1,6 @@
 const mockLibraryStoreGet = jest.fn()
 const mockLibraryStoreSet = jest.fn()
-const mockAddShortcuts = jest.fn()
+const mockAddShortcuts = jest.fn().mockResolvedValue(undefined)
 const mockSendFrontendMessage = jest.fn()
 const mockGetAllGameOverrides = jest.fn()
 const mockSetGameOverrides = jest.fn()
@@ -185,6 +185,7 @@ const localLibrarySettings = {
 describe('SideloadLibraryManager.addNewApp', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockAddShortcuts.mockResolvedValue(undefined)
     mockGetAllGameOverrides.mockReturnValue({})
     mockVndbMatchesStoreGet.mockReturnValue({})
     mockGetDecryptedApiToken.mockReturnValue('')
@@ -283,6 +284,7 @@ describe('SideloadLibraryManager.addNewApp', () => {
 describe('SideloadLibraryManager.changeGameInstallPath', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockAddShortcuts.mockResolvedValue(undefined)
     mockGetAllGameOverrides.mockReturnValue({})
     mockVndbMatchesStoreGet.mockReturnValue({})
     mockGetDecryptedApiToken.mockReturnValue('')
@@ -488,13 +490,13 @@ describe('SideloadLibraryManager metadata backup and restore', () => {
     const manager = new SideloadLibraryManager()
 
     const withoutSecretsPath = await manager.backupMetadata(tempDirectory, {})
-    const withSecretsPath = await manager.backupMetadata(tempDirectory, {
-      includeSecrets: true
-    })
-
     const withoutSecrets = JSON.parse(
       await readFile(withoutSecretsPath, 'utf8')
     ) as Record<string, unknown>
+
+    const withSecretsPath = await manager.backupMetadata(tempDirectory, {
+      includeSecrets: true
+    })
     const withSecrets = JSON.parse(
       await readFile(withSecretsPath, 'utf8')
     ) as Record<string, unknown>

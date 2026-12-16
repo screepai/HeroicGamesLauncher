@@ -159,14 +159,68 @@
 /* Rows inside the queue and completed lists */
 
 .DownloadItem--row {
+  position: relative;
   grid-template-columns: var(--dm-columns);
   grid-template-areas: 'game type store time actions';
   align-items: center;
   gap: var(--space-md-fixed);
   padding: var(--space-sm-fixed) var(--space-xs-fixed);
   margin-inline: calc(var(--space-xs-fixed) * -1);
-  border-radius: 12px;
+  border-radius: var(--radius-sm);
   transition: background-color 150ms ease;
+}
+
+.DownloadItem--dragging {
+  opacity: 0.45;
+}
+
+.DownloadItem--dropAbove::before,
+.DownloadItem--dropBelow::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.DownloadItem--dropAbove::before {
+  top: -2px;
+}
+
+.DownloadItem--dropBelow::after {
+  bottom: -2px;
+}
+
+.DownloadItem__grip {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--on-panel-faint, var(--text-secondary));
+  cursor: grab;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.DownloadItem--row:hover .DownloadItem__grip,
+.DownloadItem--dragging .DownloadItem__grip {
+  opacity: 1;
+}
+
+.DownloadItem__reorder {
+  display: none;
+  align-items: center;
+  gap: var(--space-3xs-fixed);
+}
+
+body.gamepad-active .DownloadItem__reorder {
+  display: inline-flex;
+}
+
+.DownloadItem__reorderButton[aria-disabled='true'] {
+  color: var(--text-neutral-faint);
+  opacity: 0.5;
+  cursor: default;
 }
 
 .DownloadList--finished .DownloadItem--row {
@@ -176,6 +230,10 @@
 .DownloadItem--row:hover,
 .DownloadItem--row:focus-within {
   background: var(--input-background);
+}
+
+.DownloadItem--row[draggable='true'] {
+  cursor: grab;
 }
 
 /* The hero card for the download in progress */
@@ -198,14 +256,28 @@
 }
 
 .DownloadItem--hero .DownloadItem__cover {
+  position: relative;
   width: 136px;
   aspect-ratio: 3 / 4;
-  border-radius: 16px;
+  border-radius: var(--radius-sm);
+}
+
+.DownloadItem__coverStore {
+  position: absolute;
+  top: var(--space-xs-fixed);
+  left: var(--space-xs-fixed);
+  width: 32px;
+  height: 32px;
+  padding: 6px;
 }
 
 .DownloadItem--hero .DownloadItem__text {
   flex: 1 1 auto;
   gap: var(--space-2xs-fixed);
+}
+
+.DownloadItem--hero .DownloadItem__text > .Badge {
+  align-self: flex-start;
 }
 
 .DownloadItem--hero .DownloadItem__title {

@@ -179,6 +179,7 @@ export function syncVndbGameMatches(
       aliases: update.aliases,
       source: update.source,
       imageUrl: update.imageUrl,
+      screenshots: update.screenshots,
       released: update.released,
       average: update.average,
       rating: update.rating,
@@ -266,7 +267,8 @@ function matchNeedsVisualNovelDetails(match: VndbGameMatch) {
     match.rating === undefined ||
     match.lengthMinutes === undefined ||
     match.description === undefined ||
-    match.tags === undefined
+    match.tags === undefined ||
+    match.screenshots === undefined
   )
 }
 

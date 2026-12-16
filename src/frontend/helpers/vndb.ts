@@ -358,6 +358,7 @@ export function vndbMatchToSearchResult(
     aliases: match.aliases,
     source: match.source ?? 'visualNovel',
     imageUrl: match.imageUrl,
+    screenshots: match.screenshots,
     released: match.released,
     average: match.average,
     rating: match.rating,

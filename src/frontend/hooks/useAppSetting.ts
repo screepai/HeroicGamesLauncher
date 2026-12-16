@@ -17,11 +17,13 @@ export default function useAppSetting<T extends keyof AppSettings>(
   useEffect(() => {
     let isMounted = true
 
-    void window.api.requestAppSettings().then((settings) => {
-      if (isMounted) {
-        setValue(settings[key] ?? fallback)
-      }
-    })
+    if (typeof window.api?.requestAppSettings === 'function') {
+      void window.api.requestAppSettings().then((settings) => {
+        if (isMounted) {
+          setValue(settings[key] ?? fallback)
+        }
+      })
+    }
 
     const handleSettingChanged = (event: Event) => {
       const { detail } = event as CustomEvent<AppSettingChangedDetail>

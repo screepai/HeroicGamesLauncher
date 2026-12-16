@@ -1,4 +1,5 @@
 import type { Release, ReleaseVn, VisualNovel, VnRelation } from 'vndb-kana-api'
+import type { GameScreenshot } from 'common/types'
 import type {
   VndbRelease,
   VndbReleaseVisualNovel,
@@ -16,6 +17,7 @@ export type PartialVisualNovel = Partial<
     | 'titles'
     | 'aliases'
     | 'image'
+    | 'screenshots'
     | 'released'
     | 'average'
     | 'rating'
@@ -62,6 +64,7 @@ export type PartialVndbReleaseVn = Partial<
     | 'titles'
     | 'aliases'
     | 'image'
+    | 'screenshots'
     | 'released'
     | 'rtype'
   >
@@ -203,6 +206,26 @@ function getVisualNovelAliases(
   ])
 }
 
+function mapScreenshots(
+  screenshots: PartialVisualNovel['screenshots']
+): GameScreenshot[] | undefined {
+  if (!screenshots) {
+    return undefined
+  }
+
+  return screenshots
+    .filter(
+      (screenshot) =>
+        Boolean(screenshot.url) &&
+        (screenshot.sexual ?? 0) < 1 &&
+        (screenshot.violence ?? 0) < 1
+    )
+    .map((screenshot) => ({
+      full: screenshot.url,
+      ...(screenshot.thumbnail ? { thumbnail: screenshot.thumbnail } : {})
+    }))
+}
+
 export function mapVisualNovel(vn: PartialVisualNovel): VndbSearchResult {
   const relations = vn.relations?.map(mapRelation) ?? []
 
@@ -212,6 +235,7 @@ export function mapVisualNovel(vn: PartialVisualNovel): VndbSearchResult {
     aliases: getVisualNovelAliases(vn),
     source: 'visualNovel',
     imageUrl: vn.image?.url,
+    screenshots: mapScreenshots(vn.screenshots),
     released: vn.released,
     average: vn.average,
     rating: vn.rating,

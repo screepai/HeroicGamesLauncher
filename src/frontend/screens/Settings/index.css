@@ -4,7 +4,7 @@
   justify-content: flex-start;
   grid-template-columns: 1fr 5fr;
   width: 100%;
-  border-radius: 1rem;
+  border-radius: var(--radius-sm);
   grid-area: content;
   padding: var(--space-xl-fixed) var(--space-5xl-fixed) var(--space-3xl-fixed);
   position: relative;
@@ -276,7 +276,7 @@ a {
 .customCSSArea {
   display: block;
   resize: vertical;
-  border-radius: 12px;
+  border-radius: var(--radius-sm);
   width: 100%;
   min-height: 200px;
   background: var(--input-background);
@@ -338,8 +338,10 @@ a {
 
 .settingsSidebar {
   position: sticky;
-  top: calc(var(--settings-header-block) + var(--space-md-fixed));
-  z-index: 2;
+  /* Narrow: the sidebar sits directly under the measured header. The wide
+     layout adds the gap below. */
+  top: var(--settings-sticky-header, var(--settings-header-block));
+  z-index: 3;
   display: flex;
   flex-direction: column;
   gap: var(--space-sm);
@@ -360,7 +362,7 @@ a {
 }
 
 .SettingsSearchTarget {
-  border-radius: 10px;
+  border-radius: var(--radius-sm);
   box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 55%, transparent);
   animation: settingsSearchTargetFade 2s ease forwards;
 }
@@ -383,10 +385,17 @@ a {
 }
 
 @media screen and (min-width: 1101px) {
+  .settingsSidebar {
+    top: calc(
+      var(--settings-sticky-header, var(--settings-header-block)) +
+        var(--space-md-fixed)
+    );
+  }
+
   .settingsSearchRow {
     position: sticky;
-    top: var(--settings-header-block);
-    z-index: 2;
+    top: var(--settings-sticky-header, var(--settings-header-block));
+    z-index: 3;
     padding-block: var(--space-xs);
     background: var(--body-background, var(--background));
   }
@@ -411,7 +420,7 @@ a {
   }
 
   .settingsSidebar {
-    top: var(--settings-header-block);
+    top: var(--settings-sticky-header, var(--settings-header-block));
     background: var(--body-background);
     padding-block-end: var(--space-2xs-fixed);
   }
@@ -435,7 +444,7 @@ a {
 .Settings .headerTitle {
   position: sticky;
   top: 0;
-  z-index: 3;
+  z-index: 4;
   margin: 0;
   min-height: var(--settings-header-height);
   padding-block: var(--space-md-fixed);
@@ -563,7 +572,7 @@ a {
   width: 100%;
 }
 
-.Settings [role='tabpanel'] > div {
+.Settings [role='tabpanel'] > div:not(.settingsTabs) {
   display: flex;
   flex-direction: column;
   gap: var(--space-md);
@@ -572,15 +581,18 @@ a {
 
 .Settings .settingsTabs {
   position: sticky;
-  top: calc(var(--settings-header-block) + var(--space-md-fixed));
+  top: var(
+    --settings-sticky-tabs,
+    calc(var(--settings-header-block) + var(--space-md-fixed))
+  );
   z-index: 2;
   margin-block-end: var(--space-sm);
-  padding-block: var(--space-2xs);
+  padding-block: var(--space-2xs) 0;
   background: var(--body-background, var(--background));
 }
 
 .Settings .defaults-hint {
-  border-radius: 12px;
+  border-radius: var(--radius-sm);
   line-height: 1.5;
 }
 
@@ -651,7 +663,7 @@ a {
 }
 
 .Settings .log-box {
-  border-radius: 14px;
+  border-radius: var(--radius-sm);
 }
 
 .Settings .settingsWrapper > p,

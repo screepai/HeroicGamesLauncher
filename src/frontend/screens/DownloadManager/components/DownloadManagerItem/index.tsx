@@ -1,13 +1,15 @@
 import './index.css'
 
-import { ReactNode, useContext, useEffect, useState } from 'react'
+import { DragEvent, ReactNode, useContext, useEffect, useState } from 'react'
 
 import { DMQueueElement, DownloadManagerState } from 'common/types'
 import {
+  ArrowDown,
+  ArrowUp,
   CircleCheck,
   CircleX,
-  Download,
   Gamepad2,
+  GripVertical,
   Loader,
   Pause,
   Play,
@@ -22,12 +24,16 @@ import {
   Icon,
   ProgressBar,
   StoreBadge,
+  PlatformIcon,
   Tooltip
 } from 'frontend/components/UI'
 import { handleStopInstallation } from 'frontend/helpers/library'
 import { getGameInfo, getIntlLocale, getStoreName } from 'frontend/helpers'
 import { useTranslation } from 'react-i18next'
 import { hasProgress } from 'frontend/hooks/hasProgress'
+import { getProgressSummary, rowAmountUnits } from './getProgressSummary'
+import { formatSize } from 'common/format'
+import { useDisplayUnits } from 'frontend/state/DisplayUnits'
 import { useInstallProgress } from 'frontend/state/InstallProgress'
 import ContextProvider from 'frontend/state/ContextProvider'
 import { useNavigate } from 'react-router-dom'
@@ -40,10 +46,20 @@ type Props = {
   variant?: 'row' | 'hero'
   /** Leading hero action, e.g. limiter. */
   extraAction?: ReactNode
-  /** Extra controls rendered under the hero actions. */
-  heroFooter?: ReactNode
   handleClearItem?: (appName: string) => void
   showStatusColumn?: boolean
+  reorder?: {
+    dragging: boolean
+    dropSide: 'above' | 'below' | null
+    canMoveUp: boolean
+    canMoveDown: boolean
+    onMove: (direction: 'up' | 'down') => void
+    onDragStart: (event: DragEvent<HTMLDivElement>) => void
+    onDragEnter: (event: DragEvent<HTMLDivElement>) => void
+    onDragOver: (event: DragEvent<HTMLDivElement>) => void
+    onDrop: (event: DragEvent<HTMLDivElement>) => void
+    onDragEnd: () => void
+  }
 }
 
 /*
@@ -55,6 +71,8 @@ type Props = {
   t('download-manager.ETA', 'Estimated time')
   t('download-manager.install-type.install', 'Install')
   t('download-manager.install-type.update', 'Update')
+  t('download-manager.queue.move-up', 'Move up')
+  t('download-manager.queue.move-down', 'Move down')
 */
 
 const options: Intl.DateTimeFormatOptions = {
@@ -80,12 +98,20 @@ const DownloadManagerItem = ({
   position,
   variant = 'row',
   extraAction,
-  heroFooter,
   handleClearItem,
-  showStatusColumn = false
+  showStatusColumn = false,
+  reorder
 }: Props) => {
-  const { amazon, epic, gog, itchio, zoom, steam, showDialogModal } =
-    useContext(ContextProvider)
+  const {
+    amazon,
+    epic,
+    gog,
+    itchio,
+    zoom,
+    steam,
+    humbleBundle,
+    showDialogModal
+  } = useContext(ContextProvider)
   const { t, i18n } = useTranslation('gamepage')
   const { t: t2 } = useTranslation('translation')
   const isPaused = state && ['idle', 'paused'].includes(state)
@@ -99,7 +125,8 @@ const DownloadManagerItem = ({
     ...amazon.library,
     ...itchio.library,
     ...zoom.library,
-    ...steam.library
+    ...steam.library,
+    ...humbleBundle.library
   ]
 
   const { params, addToQueueTime, endTime, type, startTime } = element
@@ -109,6 +136,7 @@ const DownloadManagerItem = ({
     path,
     gameInfo: DmGameInfo,
     size,
+    sizeBytes,
     platformToInstall
   } = params
 
@@ -260,11 +288,7 @@ const DownloadManagerItem = ({
         <Badge variant="warning" glyph={Pause}>
           {t2('queue.label.paused', 'Paused')}
         </Badge>
-      ) : (
-        <Badge variant="success" glyph={Download}>
-          {t2('queue.label.downloading', 'Downloading')}
-        </Badge>
-      )
+      ) : null
     }
 
     if (finished) {
@@ -326,24 +350,51 @@ const DownloadManagerItem = ({
   const { fullDate, hour, date } = getTime()
   const platform = platformToInstall === 'osx' ? 'Mac' : platformToInstall
   const storeName = getStoreName(runner, t2('Other'))
+  const units = useDisplayUnits((state) => state.units)
+  const hasNumericSize = sizeBytes !== undefined
+  const sizeText = hasNumericSize
+    ? formatSize(sizeBytes, units)
+    : size || formatSize(undefined, units)
+  // Legacy rows keep the old preformatted total, so their amount must stay in
+  // the same (binary) family instead of following the setting.
+  const amountUnits = rowAmountUnits(hasNumericSize, units)
   const details = isHero
     ? `${date} ${hour}`
-    : [size, platform].filter(Boolean).join(' · ')
+    : [sizeText, platform].filter(Boolean).join(' · ')
 
   const hasStarted =
     Boolean(liveProgress?.downSpeed) || Boolean(liveProgress?.percent)
   const isPreparing =
     current && !isPaused && !finished && !canceled && !hasStarted
 
-  const progressSummary = [
-    size,
-    `(${progress.bytes} · ${Math.round(progress.percent ?? 0)}%)`
-  ]
+  const progressSummary = [sizeText, getProgressSummary(progress, amountUnits)]
     .filter(Boolean)
     .join(' ')
 
   const actionButtons = (
     <span className="DownloadItem__actions">
+      {reorder && (
+        <span className="DownloadItem__reorder">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => reorder.canMoveUp && reorder.onMove('up')}
+            aria-disabled={!reorder.canMoveUp}
+            className="DownloadItem__reorderButton"
+            aria-label={t2('download-manager.queue.move-up', 'Move up')}
+            icon={<Icon glyph={ArrowUp} size="md" />}
+          />
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => reorder.canMoveDown && reorder.onMove('down')}
+            aria-disabled={!reorder.canMoveDown}
+            className="DownloadItem__reorderButton"
+            aria-label={t2('download-manager.queue.move-down', 'Move down')}
+            icon={<Icon glyph={ArrowDown} size="md" />}
+          />
+        </span>
+      )}
       {current && (
         <Tooltip content={secondaryIconTitle()}>
           <Button
@@ -383,10 +434,26 @@ const DownloadManagerItem = ({
   return (
     <div
       className={classNames('DownloadItem', `DownloadItem--${variant}`, {
-        'DownloadItem--canceled': canceled
+        'DownloadItem--canceled': canceled,
+        'DownloadItem--dragging': reorder?.dragging,
+        'DownloadItem--dropAbove': reorder?.dropSide === 'above',
+        'DownloadItem--dropBelow': reorder?.dropSide === 'below'
+      })}
+      {...(reorder && {
+        draggable: true,
+        onDragStart: reorder.onDragStart,
+        onDragEnter: reorder.onDragEnter,
+        onDragOver: reorder.onDragOver,
+        onDrop: reorder.onDrop,
+        onDragEnd: reorder.onDragEnd
       })}
     >
       <div className="DownloadItem__game">
+        {reorder && (
+          <span className="DownloadItem__grip" aria-hidden="true">
+            <Icon glyph={GripVertical} size="sm" />
+          </span>
+        )}
         {position !== undefined && (
           <span className="DownloadItem__position">{position}</span>
         )}
@@ -409,6 +476,13 @@ const DownloadManagerItem = ({
           ) : (
             <Icon glyph={Gamepad2} size="lg" />
           )}
+          {isHero && (
+            <StoreBadge
+              runner={runner}
+              title={storeName}
+              className="DownloadItem__coverStore"
+            />
+          )}
         </span>
         <div className="DownloadItem__text">
           <div className="DownloadItem__titleRow">
@@ -427,13 +501,15 @@ const DownloadManagerItem = ({
             >
               {title}
             </span>
-            {!showStatusColumn && statusBadge()}
-            {isHero && <Badge variant="info">{storeName}</Badge>}
-            {isHero && platform && <Badge variant="accent">{platform}</Badge>}
+            {isHero && platformToInstall && (
+              <PlatformIcon platform={platformToInstall} />
+            )}
+            {!isHero && !showStatusColumn && statusBadge()}
           </div>
           <span className="DownloadItem__details" title={path}>
             {details}
           </span>
+          {isHero && statusBadge()}
           {isHero && (
             <div className="DownloadItem__progress">
               <span className="DownloadItem__progressSummary">
@@ -450,7 +526,6 @@ const DownloadManagerItem = ({
             </div>
           )}
           {isHero && actionButtons}
-          {isHero && heroFooter}
         </div>
       </div>
 
@@ -460,9 +535,7 @@ const DownloadManagerItem = ({
 
       {!isHero && (
         <span className="DownloadItem__type">
-          <Badge variant={type === 'update' ? 'info' : 'neutral'}>
-            {translatedTypes[type]}
-          </Badge>
+          <Badge variant="neutral">{translatedTypes[type]}</Badge>
         </span>
       )}
 

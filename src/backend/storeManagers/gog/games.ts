@@ -48,6 +48,7 @@ import {
   getRunnerLogWriter
 } from 'backend/logger'
 import { GOGUser } from './user'
+import { toIntlLocale } from 'common/utils'
 import { parseGogdlOutput } from 'backend/cloud_saves/parse'
 import { backupSaves } from 'backend/cloud_saves/backup'
 import {
@@ -78,6 +79,7 @@ import { t } from 'i18next'
 import { dialog } from 'electron'
 import { showDialogBoxModalAuto } from '../../dialog/dialog'
 import { sendFrontendMessage } from '../../ipc'
+import { getGogScreenshots } from '../storeManagerCommon/screenshots'
 import { Game, RemoveArgs } from 'common/types/game_manager'
 import {
   getWineFlagsArray,
@@ -92,6 +94,7 @@ import { spawn } from 'child_process'
 import { getUmuId } from 'backend/wiki_game_info/umu/utils'
 import { gogdlConfigPath, gogSupportPath } from './constants'
 import { isLinux, isMac, isWindows } from 'backend/constants/environment'
+import { installLanguageArgs } from './languages'
 
 import type LogWriter from 'backend/logger/log_writer'
 
@@ -166,17 +169,20 @@ export default class GOGGame implements Game {
 
     const extra: ExtraInfo = {
       about: gameInfo.extra?.about,
+      genres: gameInfo.extra?.genres,
       reqs,
       releaseDate,
       storeUrl: gogStoreUrl,
-      changelog: productInfo?.data.changelog
+      changelog: productInfo?.data.changelog,
+      screenshots: getGogScreenshots(gamesData)
     }
     return extra
   }
 
   async getAchievements(lang = 'en-US'): Promise<GOGAchievement[]> {
+    const locale = toIntlLocale(lang)
     const cached = achievementStore.get(this.id)
-    if (cached) return cached
+    if (cached?.locale === locale) return cached.achievements
 
     if (!GOGUser.isLoggedIn()) return []
     const credentials = await GOGUser.getCredentials()
@@ -187,7 +193,7 @@ export default class GOGGame implements Game {
       .get(url, {
         headers: {
           Authorization: `Bearer ${credentials.access_token}`,
-          'X-Gog-Lc': lang
+          'X-Gog-Lc': locale
         }
       })
       .catch(() => {
@@ -199,7 +205,7 @@ export default class GOGGame implements Game {
     }
 
     const achievements: GOGAchievement[] = response.data.items
-    achievementStore.set(this.id, achievements)
+    achievementStore.set(this.id, { locale, achievements })
 
     return achievements
   }
@@ -280,7 +286,7 @@ export default class GOGGame implements Game {
   }
 
   private defaultTmpProgress = () => ({
-    bytes: '',
+    bytes: undefined,
     eta: '',
     percent: undefined,
     diskSpeed: undefined,
@@ -315,10 +321,10 @@ export default class GOGGame implements Game {
     }
 
     // parse log for game download progress
-    if (progress.bytes === '') {
+    if (progress.bytes === undefined) {
       const bytesMatch = data.match(/Downloaded: (\S+) MiB/m)
-      progress.bytes =
-        bytesMatch && bytesMatch?.length >= 2 ? `${bytesMatch[1]}MB` : ''
+      const bytes = Number(bytesMatch?.at(1))
+      progress.bytes = bytesMatch && !Number.isNaN(bytes) ? bytes : undefined
     }
 
     // parse log for download speed
@@ -410,8 +416,7 @@ export default class GOGGame implements Game {
       '--support',
       join(gogSupportPath, this.id),
       ...withDlcs,
-      '--lang',
-      String(installLanguage),
+      ...installLanguageArgs(installLanguage),
       ...buildArgs,
       ...branchArgs,
       ...workers
@@ -485,6 +490,7 @@ export default class GOGGame implements Game {
       executable: '',
       install_path,
       install_size: getFileSize(sizeOnDisk),
+      install_size_bytes: sizeOnDisk,
       is_dlc: false,
       version: additionalInfo
         ? additionalInfo.version
@@ -1378,6 +1384,7 @@ export default class GOGGame implements Game {
     }
     const sizeOnDisk = await getPathDiskSize(join(gameObject.install_path))
     gameObject.install_size = getFileSize(sizeOnDisk)
+    gameObject.install_size_bytes = sizeOnDisk
     installedGamesStore.set('installed', installedArray)
     libraryManagerMap['gog'].refreshInstalled()
     const gameSettings = await this.getSettings()

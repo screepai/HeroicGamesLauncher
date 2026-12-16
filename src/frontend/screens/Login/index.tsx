@@ -14,6 +14,7 @@ import useSetting from 'frontend/hooks/useSetting'
 
 export const epicLoginPath = '/loginweb/legendary'
 export const gogLoginPath = '/loginweb/gog'
+export const humbleBundleLoginPath = '/loginweb/humble-bundle'
 export const amazonLoginPath = '/loginweb/nile'
 export const zoomLoginPath = '/loginweb/zoom'
 export const itchioLoginPath = '/loginweb/itchio'
@@ -26,6 +27,7 @@ export default React.memo(function NewLogin() {
     zoom,
     itchio,
     steam,
+    humbleBundle,
     disableGOGAffiliate,
     setDisableGOGAffiliate,
     showDialogModal
@@ -82,6 +84,9 @@ export default React.memo(function NewLogin() {
   )
 
   const steamUser = steam.users[0]
+  const [isHumbleBundleLoggedIn, setIsHumbleBundleLoggedIn] = useState(
+    Boolean(humbleBundle.email)
+  )
 
   const systemInfo = useAwaited(window.api.systemInfo.get)
 
@@ -110,13 +115,15 @@ export default React.memo(function NewLogin() {
     setIsZoomLoggedIn(Boolean(zoom.username))
     setIsItchioLoggedIn(Boolean(itchio.username))
     setIsSteamLoggedIn(Boolean(steam.users?.[0]))
+    setIsHumbleBundleLoggedIn(Boolean(humbleBundle.email))
   }, [
     epic.username,
     gog.username,
     amazon.user_id,
     zoom.username,
     itchio.username,
-    steam.users
+    steam.users,
+    humbleBundle.email
   ])
 
   if (loading) {
@@ -159,6 +166,27 @@ export default React.memo(function NewLogin() {
 
       {oldMac && <p className="disabledMessage">{oldMacMessage}</p>}
 
+      {disableGOGAffiliate && (
+        <Alert
+          variant="info"
+          className="storesPage__notice"
+          actions={
+            <Button
+              variant="link"
+              size="sm"
+              onClick={handleActivateGOGAffiliate}
+            >
+              {t('login.gog_affiliate.activate', 'Activate now')}
+            </Button>
+          }
+        >
+          {t(
+            'login.gog_support',
+            'Enable GOG affiliate links to help support Heroic.'
+          )}
+        </Alert>
+      )}
+
       <div className="storeCardGrid">
         <StoreCard
           storeKey="gog"
@@ -173,28 +201,6 @@ export default React.memo(function NewLogin() {
           loginUrl={gogLoginPath}
           storeRoute="/store/gog"
           logout={gog.logout}
-          notice={
-            disableGOGAffiliate ? (
-              <Alert
-                variant="info"
-                actionsPlacement="block"
-                actions={
-                  <Button
-                    variant="link"
-                    size="sm"
-                    onClick={handleActivateGOGAffiliate}
-                  >
-                    {t('login.gog_affiliate.activate', 'Activate now')}
-                  </Button>
-                }
-              >
-                {t(
-                  'login.gog_support',
-                  'Enable GOG affiliate links to help support Heroic.'
-                )}
-              </Alert>
-            ) : undefined
-          }
           disabled={oldMac}
         />
         <StoreCard
@@ -282,6 +288,21 @@ export default React.memo(function NewLogin() {
             disabled={oldMac}
           />
         )}
+        <StoreCard
+          storeKey="humble-bundle"
+          runner="humble-bundle"
+          title={t('login.title_humble_bundle', 'Humble Bundle')}
+          description={t(
+            'login.description_humble_bundle',
+            'Play games from your Humble Bundle library.'
+          )}
+          isLoggedIn={isHumbleBundleLoggedIn}
+          user={humbleBundle.email}
+          loginUrl={humbleBundleLoginPath}
+          storeRoute="/store/humble-bundle"
+          logout={humbleBundle.logout}
+          disabled={oldMac}
+        />
       </div>
     </div>
   )

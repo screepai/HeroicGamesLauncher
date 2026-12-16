@@ -8,7 +8,7 @@ import useAppSetting from 'frontend/hooks/useAppSetting'
 import { Alert, PathSelectionBox } from 'frontend/components/UI'
 import { isWindowsPlatform } from 'common/utils'
 import { isDefaultWinePrefix } from 'frontend/helpers/winePrefix'
-import { steamCompatdataPrefix } from 'frontend/helpers/steamPrefix'
+import { steamCompatdataPrefix } from 'common/steamPrefix'
 import SettingsContext from '../SettingsContext'
 import { defaultWineVersion } from '../util'
 import DedicatedWinePrefixSetup from './DedicatedWinePrefixSetup'
@@ -22,6 +22,10 @@ const WinePrefix = () => {
   const sharedWinePrefix = useAppSetting('sharedWinePrefix', '')
   const defaultWinePrefix = useAppSetting('winePrefix', '')
   const isWin = platform === 'win32'
+  const isMacWindowsSteam =
+    runner === 'steam' &&
+    platform === 'darwin' &&
+    gameInfo?.install?.platform === 'windows'
 
   const [winePrefix, setWinePrefix] = useSetting('winePrefix', sharedWinePrefix)
   const usesSharedPrefix = isDefaultWinePrefix(winePrefix, [
@@ -36,12 +40,19 @@ const WinePrefix = () => {
   const showPrefixCreation = platform === 'linux' && isInstalledWindowsGame
   const [steamPrefix, setSteamPrefix] = useSetting('steamPrefix', '')
 
+  const prefixLabel = isMacWindowsSteam
+    ? t('setting.windowsSteamPrefix', 'Windows Steam prefix')
+    : t('setting.wineprefix', 'WinePrefix folder')
+  const prefixDialogTitle = isMacWindowsSteam
+    ? t('box.windowsSteamPrefix', 'Select Windows Steam prefix folder')
+    : t('box.wineprefix')
+
   if (isWin || wineVersion.type === 'crossover') {
     return null
   }
 
   // Empty: Steam's compatdata folder
-  if (runner === 'steam') {
+  if (runner === 'steam' && !isMacWindowsSteam) {
     const compatdata = steamCompatdataPrefix(
       gameInfo?.install.install_path,
       gameInfo?.app_name
@@ -68,11 +79,11 @@ const WinePrefix = () => {
     <>
       <PathSelectionBox
         htmlId="selectWinePrefix"
-        label={t('setting.wineprefix')}
+        label={prefixLabel}
         path={winePrefix}
         onPathChange={setWinePrefix}
         type="directory"
-        pathDialogTitle={t('box.wineprefix')}
+        pathDialogTitle={prefixDialogTitle}
         pathDialogDefaultPath={winePrefix}
         noDeleteButton
         info={

@@ -6,11 +6,13 @@ import './index.css'
 
 type BadgeVariant =
   | 'neutral'
+  | 'strong'
   | 'accent'
   | 'info'
   | 'success'
   | 'warning'
   | 'error'
+  | 'brand'
   | 'gradient'
 
 interface BadgeProps {
@@ -18,6 +20,8 @@ interface BadgeProps {
   variant?: BadgeVariant
   glyph?: LucideIcon
   title?: string
+  /** Accessible label for badges whose title carries extra meaning. */
+  ariaLabel?: string
   className?: string
   onOverlay?: boolean
 }
@@ -27,6 +31,7 @@ export default function Badge({
   variant = 'neutral',
   glyph,
   title,
+  ariaLabel,
   className,
   onOverlay = false
 }: BadgeProps) {
@@ -39,6 +44,8 @@ export default function Badge({
         className
       )}
       title={title}
+      role={ariaLabel ? 'img' : undefined}
+      aria-label={ariaLabel}
     >
       {glyph && <Icon glyph={glyph} size="xs" />}
       {children}

@@ -1,3 +1,4 @@
+import './cli_version'
 import {
   initImagesCache,
   clearImagesCache,
@@ -7,10 +8,13 @@ import { fetchLastestReleases } from './utils/releases'
 import { getControllerBatteries } from './utils/controller_battery'
 import {
   DiskSpaceData,
-  MoveGameResult,
+  MoveGameOutcome,
   StatusPromise,
   WineInstallation
 } from 'common/types'
+import { isDuplicateInstallError } from 'backend/storeManagers/steam/utils'
+import type { InstallResult } from 'common/types/game_manager'
+import { runnerCapabilities } from 'common/runnerCapabilities'
 import * as path from 'path'
 import {
   BrowserWindow,
@@ -47,9 +51,12 @@ import { LegendaryUser } from 'backend/storeManagers/legendary/user'
 import { GOGUser } from './storeManagers/gog/user'
 import gogPresence from './storeManagers/gog/presence'
 import { NileUser } from './storeManagers/nile/user'
+import { addGameToCatalog } from './storeManagers/itchio/library'
 import { ItchioUser } from './storeManagers/itchio/user'
 import { ITCHIO_OAUTH_REDIRECT_URI } from 'common/types/itchio'
+import { serializeInstallInfoError } from 'common/utils'
 import { ZoomUser } from './storeManagers/zoom/user'
+import { HumbleBundleUser } from './storeManagers/humble_bundle/user'
 import { SteamUser } from './storeManagers/steam/user'
 import {
   clearCache,
@@ -89,7 +96,11 @@ import {
   removeGameFromHeroicCallback,
   uninstallGameCallback
 } from './utils/uninstaller'
-import { handleProtocol, shouldHideWindowForProtocolArgs } from './protocol'
+import {
+  handleProtocol,
+  isGameLaunchArgs,
+  shouldHideWindowForProtocolArgs
+} from './protocol'
 import {
   init as initLogger,
   logDebug,
@@ -99,7 +110,10 @@ import {
   logWarning,
   createGameLogWriter
 } from './logger'
-import { gameInfoStore } from 'backend/storeManagers/legendary/electronStores'
+import {
+  epicPlaytimeSyncQueue,
+  gameInfoStore
+} from 'backend/storeManagers/legendary/electronStores'
 import { launchEventCallback, runWineCommand, validWine } from './launcher'
 import { initQueue } from './downloadmanager/downloadqueue'
 import {
@@ -129,6 +143,14 @@ import {
   initStoreManagers,
   libraryManagerMap
 } from './storeManagers'
+import {
+  detectPresetExecutable,
+  downloadPresetInstaller,
+  getPresetArtwork,
+  getPresetStatuses,
+  runPresetInstaller
+} from './storeManagers/sideload/presets'
+import { addScannedGames, scanPresetGames } from './storeManagers/sideload/scan'
 import {
   setGameOverrides,
   getGameOverrides,
@@ -162,7 +184,6 @@ import {
   isSteamDeckGameMode,
   isWindows
 } from './constants/environment'
-import { turnOffScreen } from './utils/power'
 import {
   configPath,
   gamesConfigPath,
@@ -349,9 +370,12 @@ if (!gotTheLock) {
   app.quit()
 } else {
   app.on('second-instance', (event, argv) => {
-    // Someone tried to run a second instance, we should focus our window.
+    // Someone tried to run a second instance, we should focus our window,
+    // unless this is a game launch: starting a game should never change the
+    // main window's current visibility state (open, minimized, or hidden),
+    // it should just be left as it is.
     const mainWindow = getMainWindow()
-    if (!shouldHideWindowForProtocolArgs(argv)) {
+    if (!isGameLaunchArgs(argv)) {
       mainWindow?.show()
     }
 
@@ -415,11 +439,6 @@ if (!gotTheLock) {
 
     const settings = GlobalConfig.get().getSettings()
 
-    // Reset afterDownloadAction to none on startup
-    if (settings.afterDownloadAction !== 'none') {
-      GlobalConfig.get().setSetting('afterDownloadAction', 'none')
-    }
-
     if (settings && settings.analyticsOptIn === true) {
       void startPlausible()
     }
@@ -430,8 +449,12 @@ if (!gotTheLock) {
 
     // Make sure lock is not present when starting up
     playtimeSyncQueue.delete('lock')
+    epicPlaytimeSyncQueue.delete('lock')
     if (!settings.disablePlaytimeSync) {
       runOnceWhenOnline(() => libraryManagerMap['gog'].syncQueuedPlaytime())
+      runOnceWhenOnline(() =>
+        libraryManagerMap['legendary'].syncQueuedEpicPlaytime()
+      )
     } else {
       logDebug('Skipping playtime sync queue upload - playtime sync disabled', {
         prefix: LogPrefix.Backend
@@ -724,6 +747,9 @@ addHandler('checkGameUpdates', async (): Promise<string[]> => {
   for (const runner of Object.keys(
     libraryManagerMap
   ) as (keyof typeof libraryManagerMap)[]) {
+    // Stores without an update flow never contribute to the update badges
+    if (!runnerCapabilities[runner].update) continue
+
     let gamesToUpdate = await libraryManagerMap[runner].listUpdateableGames()
     if (autoUpdateGames) {
       gamesToUpdate = autoUpdate(runner, gamesToUpdate)
@@ -890,9 +916,36 @@ addHandler(
   }
 )
 
-addHandler('getUserInfo', () => {
+addHandler(
+  'getInstallInfoResult',
+  async (event, appName, runner, installPlatform, build, branch) => {
+    try {
+      const info = await libraryManagerMap[runner].getInstallInfo(
+        appName,
+        installPlatform,
+        {
+          branch,
+          build
+        }
+      )
+      return { info: info ?? null }
+    } catch (error) {
+      logError(
+        error,
+        runner === 'legendary' ? LogPrefix.Legendary : LogPrefix.Gog
+      )
+      return { info: null, error: serializeInstallInfoError(error) }
+    }
+  }
+)
+
+addHandler('getUserInfo', async () => {
   return LegendaryUser.getUserInfo()
 })
+
+addHandler('getHumbleBundleUserInfo', async () =>
+  HumbleBundleUser.getUserInfo()
+)
 
 addHandler('getAmazonUserInfo', async () => NileUser.getUserData())
 
@@ -901,7 +954,9 @@ addHandler('isLoggedIn', () => LegendaryUser.isLoggedIn())
 
 addHandler('login', async (event, sid) => LegendaryUser.login(sid))
 addHandler('authGOG', async (event, code) => GOGUser.login(code))
+addHandler('authHumbleBundle', () => HumbleBundleUser.login())
 addHandler('logoutLegendary', () => LegendaryUser.logout())
+addHandler('logoutHumble', () => HumbleBundleUser.logout())
 addListener('logoutGOG', () => GOGUser.logout())
 
 addHandler('getAmazonLoginData', () => NileUser.getLoginData())
@@ -916,6 +971,12 @@ addHandler('authItchioOAuth', async (_event, data) =>
   ItchioUser.loginWithOAuthCode(data)
 )
 addHandler('logoutItchio', async () => ItchioUser.logout())
+addHandler('itchioAddGameToCatalog', async (_event, appName) => {
+  const result = await addGameToCatalog(appName)
+  return result.error
+    ? { status: 'failed' as const, error: result.error }
+    : { status: 'done' as const }
+})
 
 addHandler('authZoom', async (event, url) => {
   const login = await ZoomUser.login(url)
@@ -924,7 +985,6 @@ addHandler('authZoom', async (event, url) => {
   }
   return login
 })
-addHandler('turnOffScreen', async () => turnOffScreen())
 
 addListener('logoutZoom', () => ZoomUser.logout())
 addHandler('getZoomUserInfo', async () => ZoomUser.getUserDetails())
@@ -1090,7 +1150,10 @@ addHandler('repair', async (event, appName, runner) => {
 
 addHandler(
   'moveInstall',
-  async (event, { appName, path, runner }): Promise<MoveGameResult> => {
+  async (
+    event,
+    { appName, path, runner, restartSteam, unify }
+  ): Promise<MoveGameOutcome> => {
     sendGameStatusUpdate({
       appName,
       runner,
@@ -1100,6 +1163,26 @@ addHandler(
     const { title, install } = libraryManagerMap[runner]
       .getGame(appName)
       .getGameInfo()
+    const onMoveError = (errorMessage: string): MoveGameOutcome => {
+      notify({
+        title,
+        body: i18next.t('notify.error.move', 'Error Moving Game')
+      })
+      logError(
+        `Error while moving ${appName} to ${path}: ${errorMessage} `,
+        LogPrefix.Backend
+      )
+      showDialogBoxModalAuto({
+        event,
+        title: i18next.t('box.error.title', 'Error'),
+        message: i18next.t('box.error.moving', 'Error Moving Game {{error}}', {
+          error: errorMessage
+        }),
+        type: 'ERROR'
+      })
+      return { status: 'error', error: errorMessage }
+    }
+
     try {
       const installPath = install.install_path
       if (installPath) {
@@ -1110,67 +1193,39 @@ addHandler(
             !relativePath.startsWith(`..${sep}`) &&
             !isAbsolute(relativePath))
         ) {
-          throw new Error(
+          return onMoveError(
             `New install path (${path}) cannot be inside the current install path (${installPath}).`
           )
         }
       }
       notify({ title, body: i18next.t('notify.moving', 'Moving game') })
 
-      const moveRes = await libraryManagerMap[runner]
+      const moveRes: InstallResult = await libraryManagerMap[runner]
         .getGame(appName)
-        .moveInstall(path)
+        .moveInstall(path, { restartSteam, unify })
+
+      if (
+        moveRes.status === 'error' &&
+        runner === 'steam' &&
+        // A retry already chose; fail then.
+        !unify &&
+        isDuplicateInstallError(moveRes.error, moveRes.kind)
+      ) {
+        // Not a failure: the frontend asks which copy to keep.
+        return { status: 'error', duplicate: true }
+      }
+
       if (moveRes.status === 'error') {
         const errorMessage =
           moveRes.error ?? i18next.t('box.error.generic', 'Error')
-        notify({
-          title,
-          body: i18next.t('notify.error.move', 'Error Moving Game')
-        })
-        logError(
-          `Error while moving ${appName} to ${path}: ${errorMessage} `,
-          LogPrefix.Backend
-        )
-
-        showDialogBoxModalAuto({
-          event,
-          title: i18next.t('box.error.title', 'Error'),
-          message: i18next.t(
-            'box.error.moving',
-            'Error Moving Game {{error}}',
-            {
-              error: errorMessage
-            }
-          ),
-          type: 'ERROR'
-        })
-        return { status: 'error', error: errorMessage }
+        return onMoveError(errorMessage)
       }
 
       notify({ title, body: i18next.t('notify.moved') })
       logInfo(`Finished moving ${appName} to ${path}.`, LogPrefix.Backend)
-      return { status: 'done' }
+      return { status: 'done', warnings: moveRes.warnings }
     } catch (error) {
-      const errorMessage = String(error)
-      notify({
-        title,
-        body: i18next.t('notify.error.move', 'Error Moving Game')
-      })
-
-      logError(
-        `Error while moving ${appName} to ${path}: ${errorMessage} `,
-        LogPrefix.Backend
-      )
-
-      showDialogBoxModalAuto({
-        event,
-        title: i18next.t('box.error.title', 'Error'),
-        message: i18next.t('box.error.moving', 'Error moving game {{error}}', {
-          error: errorMessage
-        }),
-        type: 'ERROR'
-      })
-      return { status: 'error', error: errorMessage }
+      return onMoveError(String(error))
     } finally {
       sendGameStatusUpdate({
         appName,
@@ -1619,6 +1674,32 @@ addHandler('restoreLocalLibraryMetadata', (_e, args) =>
       })
 )
 
+addHandler('getSideloadPresetArtwork', async (e, presetId) =>
+  getPresetArtwork(presetId)
+)
+
+addHandler('downloadSideloadPresetInstaller', async (e, presetId) =>
+  downloadPresetInstaller(presetId)
+)
+
+addHandler('runSideloadPresetInstaller', async (e, presetId, silent) =>
+  runPresetInstaller(presetId, silent)
+)
+
+addHandler('detectSideloadPresetExecutable', async (e, presetId) =>
+  detectPresetExecutable(presetId)
+)
+
+addHandler('getSideloadPresetStatuses', async () => getPresetStatuses())
+
+addHandler('scanSideloadPresetGames', async (e, presetId) =>
+  scanPresetGames(presetId)
+)
+
+addHandler('addScannedSideloadGames', async (e, presetId, gameIds) =>
+  addScannedGames(presetId, gameIds)
+)
+
 addListener('setGameMetadataOverride', (e, args) => {
   const { appName, title, art_cover, art_square, isVisualNovel } = args
   setGameOverrides(appName, {
@@ -1685,6 +1766,13 @@ addHandler(
     }
     if (runner === 'gog') {
       return libraryManagerMap[runner].getGame(appName).getGOGPlaytime()
+    }
+    if (runner === 'itchio') {
+      return libraryManagerMap['itchio'].getItchioPlaytime(appName)
+    }
+
+    if (runner === 'legendary') {
+      return libraryManagerMap[runner].getEpicPlaytime(appName)
     }
 
     return

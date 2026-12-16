@@ -9,6 +9,7 @@ import {
   DisableLogs,
   DisableDiscounts,
   DisableGOGAffiliate,
+  DisableHumbleAffiliate,
   DownloadNoHTTPS,
   ExperimentalFeatures,
   HideWindowOnProtocolLaunch,
@@ -180,6 +181,7 @@ export default function AdvancedSetting({
         <DisableLogs />
         <DisableDiscounts />
         <DisableGOGAffiliate />
+        <DisableHumbleAffiliate />
         <AllowInstallationBrokenAnticheat />
         <HideWindowOnProtocolLaunch />
       </SettingsCard>

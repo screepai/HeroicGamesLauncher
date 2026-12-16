@@ -1,39 +1,28 @@
 import { useContext } from 'react'
 import { useTranslation } from 'react-i18next'
-import { CalendarDays, Code2, MonitorPlay, Tags } from 'lucide-react'
 import { GameInfo } from 'common/types'
-import { DetailList, Panel, StoreBadge } from 'frontend/components/UI'
+import { DetailList } from 'frontend/components/UI'
 import type { DetailItem } from 'frontend/components/UI/DetailList'
 import { getIntlLocale } from 'frontend/helpers'
-import { getTopVndbTags } from 'frontend/helpers/vndb'
 import { getReleaseDate } from 'frontend/helpers/releaseDate'
 import GameContext from '../../GameContext'
+import { usePlayStats } from './GameStats'
 
 interface Props {
   gameInfo: GameInfo
+  showPlayStats: boolean
+  achievementPercentage?: number
 }
 
-const STORE_NAMES: Record<string, string> = {
-  legendary: 'Epic Games',
-  gog: 'GOG',
-  nile: 'Amazon Games',
-  zoom: 'ZOOM',
-  itchio: 'itch.io',
-  sideload: 'Sideloaded'
-}
-
-const GameDetails = ({ gameInfo }: Props) => {
+const GameDetails = ({
+  gameInfo,
+  showPlayStats,
+  achievementPercentage
+}: Props) => {
   const { t, i18n } = useTranslation('gamepage')
-  const { gameExtraInfo, runner, wikiInfo, is, vndbMatch } =
-    useContext(GameContext)
+  const playStats = usePlayStats(gameInfo, achievementPercentage)
+  const { gameExtraInfo, wikiInfo, is, vndbMatch } = useContext(GameContext)
 
-  const gameGenres =
-    gameExtraInfo?.genres || wikiInfo?.pcgamingwiki?.genres || []
-  const genres = gameGenres.some(Boolean)
-    ? gameGenres
-    : getTopVndbTags(vndbMatch?.tags, { category: 'cont', limit: 5 }).map(
-        (tag) => tag.name
-      )
   const vndbDevelopers = [
     ...new Set((vndbMatch?.developers ?? []).filter(Boolean))
   ]
@@ -54,7 +43,6 @@ const GameDetails = ({ gameInfo }: Props) => {
 
   if (developer) {
     items.push({
-      glyph: Code2,
       label: t('info.developer', 'Developer'),
       value: developer
     })
@@ -62,42 +50,29 @@ const GameDetails = ({ gameInfo }: Props) => {
 
   if (releaseDate) {
     items.push({
-      glyph: CalendarDays,
       label: t('label.releaseDate', 'Release date'),
       value: releaseDate
     })
   }
 
-  if (genres.length && genres[0] !== '') {
-    items.push({
-      glyph: Tags,
-      label: t('info.genres', 'Genres'),
-      value: genres.join(', ')
-    })
-  }
-
   if (gameInfo.is_installed && installPlatform) {
     items.push({
-      glyph: MonitorPlay,
       label: t('info.installedPlatform', 'Installed platform'),
       value: installPlatform === 'osx' ? 'macOS' : installPlatform
     })
   }
 
+  if (showPlayStats) {
+    items.push(...playStats)
+  }
+
   return (
-    <Panel tone="glass" className="gameDetails">
-      <div className="gameDetails__header">
-        <h3 className="gameDetails__title">
-          {t('game.details', 'Game details')}
-        </h3>
-        <StoreBadge
-          runner={runner}
-          vndb={Boolean(vndbMatch?.vndbId)}
-          title={vndbMatch?.vndbId ? 'VNDB' : (STORE_NAMES[runner] ?? runner)}
-        />
-      </div>
-      <DetailList items={items} />
-    </Panel>
+    <section className="gameDetails gamePage__infoColumn">
+      <h3 className="gamePage__infoTitle">
+        {t('game.detailsSection', 'Details')}
+      </h3>
+      <DetailList layout="inline" items={items} />
+    </section>
   )
 }
 

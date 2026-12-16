@@ -10,14 +10,21 @@ import {
   Runner,
   WineInstallation
 } from 'common/types'
+import {
+  getSideloadPresetPlatform,
+  type SideloadPreset,
+  type SideloadPresetPlatform
+} from 'common/sideload_presets'
 import { Modal } from 'frontend/components/UI/Modal'
 
 import './index.scss'
 
 import DownloadDialog from './DownloadDialog'
 import ImportDialog from './ImportDialog'
+import PresetPicker from './PresetPicker'
 import SideloadDialog from './SideloadDialog'
 import WineSelector from './WineSelector'
+import { isWineVersionListed } from './WineSelector/selectDefaultWineVersion'
 import { Alert, SelectField } from 'frontend/components/UI'
 import { useTranslation } from 'react-i18next'
 import ThirdPartyDialog from './ThirdPartyDialog'
@@ -50,17 +57,22 @@ function InstallModal({
   sideloadTitle: suggestedSideloadTitle,
   sideloadDefaultPath
 }: Props) {
-  const { platform, isLinuxArm } = useContext(ContextProvider)
+  const { platform, isLinuxArm, showDialogModal } = useContext(ContextProvider)
   const { t, i18n } = useTranslation('gamepage')
   const { action = 'install' } = useInstallGameModal()
 
   const [winePrefix, setWinePrefix] = useState('...')
   const [wineVersion, setWineVersion] = useState<WineInstallation>()
   const [wineVersionList, setWineVersionList] = useState<WineInstallation[]>([])
+  const [userPickedWineVersion, setUserPickedWineVersion] = useState(false)
+  const [useSharedPrefix, setUseSharedPrefix] = useState(false)
   const [crossoverBottle, setCrossoverBottle] = useState('')
   const [sideloadTitle, setSideloadTitle] = useState(
     suggestedSideloadTitle ?? t('sideload.field.title', 'Title')
   )
+  const [preset, setPreset] = useState<SideloadPreset>()
+  const [customFlow, setCustomFlow] = useState(false)
+  const [presetBusy, setPresetBusy] = useState(false)
 
   const [steamPlatforms, setSteamPlatforms] = useState<
     InstallPlatform[] | null
@@ -99,6 +111,10 @@ function InstallModal({
   const isWin = platform === 'win32'
   const isLinux = platform === 'linux'
   const isSideload = runner === 'sideload'
+  // Sideloaded entries carry their own platform; the edit flow must start from
+  // it instead of the install defaults (which pick Windows on Linux).
+  const sideloadedPlatform =
+    isSideload && appName ? gameInfo?.install?.platform : undefined
 
   const platforms: AvailablePlatforms = [
     {
@@ -127,11 +143,20 @@ function InstallModal({
     }
   ]
 
-  const availablePlatforms: AvailablePlatforms = platforms.filter(
-    (p) => p.available
+  const sideloadedPlatforms = platforms.filter(
+    (p) => p.value === sideloadedPlatform
   )
+  // While editing, the platform cannot be changed, so only the platform the
+  // entry was added with is listed.
+  const availablePlatforms: AvailablePlatforms = sideloadedPlatforms.length
+    ? sideloadedPlatforms
+    : platforms.filter((p) => p.available)
 
   const getDefaultplatform = (): InstallPlatform => {
+    if (sideloadedPlatform) {
+      return sideloadedPlatform
+    }
+
     if (runner === 'steam') {
       // Prefer the current OS's platform
       const currentPlatform: InstallPlatform = isMac
@@ -149,6 +174,13 @@ function InstallModal({
       return 'Mac'
     }
 
+    // When a game has a Linux upload, prefer it on Linux. Windows stays
+    // selectable through Wine, like other stores' Windows default.
+    // Skip ARM: Linux uploads are x86_64 and need FEX/box64 there.
+    if (isLinux && !isLinuxArm && gameInfo?.is_linux_native) {
+      return 'linux'
+    }
+
     return 'Windows'
   }
 
@@ -164,7 +196,10 @@ function InstallModal({
   }, [steamPlatforms, runner])
 
   const hasWine =
-    platformToInstall === 'Windows' && !isWin && runner !== 'steam'
+    platformToInstall === 'Windows' && !isWin && (runner !== 'steam' || isMac)
+
+  const wineSelectionValid =
+    !hasWine || isWineVersionListed(wineVersion, wineVersionList)
 
   useEffect(() => {
     if (hasWine) {
@@ -183,7 +218,8 @@ function InstallModal({
   }, [hasWine, wineVersion])
 
   function platformSelection() {
-    const showPlatformSelection = availablePlatforms.length > 1
+    const showPlatformSelection =
+      availablePlatforms.length > 1 || Boolean(sideloadedPlatform)
 
     if (!showPlatformSelection) {
       return null
@@ -230,17 +266,73 @@ function InstallModal({
   const isThirdPartyManagedApp = gameInfo && !!gameInfo.thirdPartyManagedApp
   const isImportMode = action === 'import'
 
-  const closeModal = () => closeInstallGameModal()
+  const closeModal = () => {
+    if (presetBusy) {
+      showDialogModal({
+        title: t(
+          'sideload.presets.closing.title',
+          'Installation is still running'
+        ),
+        message: t(
+          'sideload.presets.closing.message',
+          'The installer is still running. Close the window anyway? The installer may keep running in the background.'
+        ),
+        type: 'MESSAGE',
+        buttons: [
+          {
+            text: t('sideload.presets.closing.continue', 'Close anyway'),
+            variant: 'primary',
+            onClick: () => closeInstallGameModal()
+          },
+          {
+            text: t('sideload.presets.closing.cancel', 'Keep installing')
+          }
+        ]
+      })
+      return
+    }
+
+    closeInstallGameModal()
+  }
+
+  const showPresetPicker =
+    isSideload && !appName && !preset && !customFlow && !isImportMode
+
+  const handlePresetSelect = (selectedPreset: SideloadPreset) => {
+    setPresetBusy(false)
+    setPreset(selectedPreset)
+    setSideloadTitle(selectedPreset.title)
+    setPlatformToInstall(getSideloadPresetPlatform(selectedPreset))
+  }
+
+  const handleBackToPresets = () => {
+    setPresetBusy(false)
+    setPreset(undefined)
+    setCustomFlow(false)
+    setSideloadTitle(t('sideload.field.title', 'Title'))
+    setPlatformToInstall(getDefaultplatform())
+    setWineVersion(undefined)
+    setWinePrefix('...')
+    setCrossoverBottle('')
+  }
+  const isDownloadDialog =
+    showDownloadDialog && !isThirdPartyManagedApp && !isImportMode
 
   return (
     <div className="InstallModal">
       <Modal
         onClose={closeModal}
         showCloseButton
-        size="lg"
+        size={isDownloadDialog ? 'md' : 'lg'}
         className="InstallModal__dialog"
       >
-        {isThirdPartyManagedApp ? (
+        {showPresetPicker ? (
+          <PresetPicker
+            platform={platform as SideloadPresetPlatform}
+            onSelectPreset={handlePresetSelect}
+            onCustom={() => setCustomFlow(true)}
+          />
+        ) : isThirdPartyManagedApp ? (
           <ThirdPartyDialog
             appName={appName}
             runner={runner}
@@ -264,6 +356,10 @@ function InstallModal({
                 setWineVersion={setWineVersion}
                 crossoverBottle={crossoverBottle}
                 setCrossoverBottle={setCrossoverBottle}
+                userPickedWineVersion={userPickedWineVersion}
+                onWineVersionPicked={() => setUserPickedWineVersion(true)}
+                useSharedPrefix={useSharedPrefix}
+                setUseSharedPrefix={setUseSharedPrefix}
                 initiallyOpen
               />
             ) : null}
@@ -292,6 +388,10 @@ function InstallModal({
                 setWineVersion={setWineVersion}
                 crossoverBottle={crossoverBottle}
                 setCrossoverBottle={setCrossoverBottle}
+                userPickedWineVersion={userPickedWineVersion}
+                onWineVersionPicked={() => setUserPickedWineVersion(true)}
+                useSharedPrefix={useSharedPrefix}
+                setUseSharedPrefix={setUseSharedPrefix}
               />
             ) : null}
           </ImportDialog>
@@ -301,34 +401,42 @@ function InstallModal({
             runner={runner}
             winePrefix={winePrefix}
             wineVersion={wineVersion}
+            wineSelectionValid={wineSelectionValid}
             availablePlatforms={availablePlatforms}
             backdropClick={closeModal}
             platformToInstall={platformToInstall}
             setPlatformToInstall={setPlatformToInstall}
             gameInfo={gameInfo}
             crossoverBottle={crossoverBottle}
-          >
-            {platformSelection()}
-            {hasWine ? (
-              <WineSelector
-                appName={appName}
-                winePrefix={winePrefix}
-                wineVersion={wineVersion}
-                wineVersionList={wineVersionList}
-                title={gameInfo?.title}
-                setWinePrefix={setWinePrefix}
-                setWineVersion={setWineVersion}
-                crossoverBottle={crossoverBottle}
-                setCrossoverBottle={setCrossoverBottle}
-              />
-            ) : null}
-          </DownloadDialog>
+            platformSelection={platformSelection()}
+            wineSelector={
+              hasWine ? (
+                <WineSelector
+                  appName={appName}
+                  winePrefix={winePrefix}
+                  wineVersion={wineVersion}
+                  wineVersionList={wineVersionList}
+                  title={gameInfo?.title}
+                  setWinePrefix={setWinePrefix}
+                  setWineVersion={setWineVersion}
+                  crossoverBottle={crossoverBottle}
+                  setCrossoverBottle={setCrossoverBottle}
+                  userPickedWineVersion={userPickedWineVersion}
+                  onWineVersionPicked={() => setUserPickedWineVersion(true)}
+                  useSharedPrefix={useSharedPrefix}
+                  setUseSharedPrefix={setUseSharedPrefix}
+                  noDetails
+                />
+              ) : null
+            }
+          />
         ) : (
           <SideloadDialog
             title={sideloadTitle}
             setTitle={setSideloadTitle}
             winePrefix={winePrefix}
             wineVersion={wineVersion}
+            wineSelectionValid={wineSelectionValid}
             availablePlatforms={availablePlatforms}
             backdropClick={closeModal}
             platformToInstall={platformToInstall}
@@ -336,6 +444,9 @@ function InstallModal({
             defaultPath={sideloadDefaultPath}
             crossoverBottle={crossoverBottle}
             platformSelection={platformSelection()}
+            preset={preset}
+            onBackToPresets={preset ? handleBackToPresets : undefined}
+            onPresetBusyChange={setPresetBusy}
             wineSelector={
               hasWine ? (
                 <WineSelector
@@ -347,9 +458,18 @@ function InstallModal({
                   setWineVersion={setWineVersion}
                   crossoverBottle={crossoverBottle}
                   setCrossoverBottle={setCrossoverBottle}
+                  userPickedWineVersion={userPickedWineVersion}
+                  onWineVersionPicked={() => setUserPickedWineVersion(true)}
+                  useSharedPrefix={useSharedPrefix}
+                  setUseSharedPrefix={setUseSharedPrefix}
                   title={sideloadTitle}
                   initiallyOpen
                   noDetails
+                  preferredWineType={
+                    preset?.launcher?.preferredWineType?.[
+                      platform as SideloadPresetPlatform
+                    ]
+                  }
                 />
               ) : null
             }

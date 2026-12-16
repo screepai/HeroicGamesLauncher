@@ -27,6 +27,7 @@ export function searchResultToMatchUpdate(
     aliases: result?.aliases,
     source: result?.source,
     imageUrl: result?.imageUrl,
+    screenshots: result?.screenshots,
     released: result?.released,
     average: result?.average,
     rating: result?.rating,
