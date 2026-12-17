@@ -111,7 +111,10 @@ import {
   mergeDiscordRpcConfig
 } from 'common/discordRpc'
 import { parseRouteFromWindowTitle } from './discord_rpc/routeParser'
-import { getActiveWindowTitle } from './discord_rpc/windowTitle'
+import {
+  getActiveWindowTitle,
+  getGameWindowTitle
+} from './discord_rpc/windowTitle'
 import {
   configPath,
   fixAsarPath,
@@ -749,6 +752,19 @@ function constructAndUpdateRPC(gameInfo: GameInfo): RpcClient {
     }
   }
 
+  const getGameInstallDir = (info: GameInfo): string | null => {
+    const installPath = info.install?.install_path?.trim()
+    if (installPath) {
+      return installPath
+    }
+    const executable = info.install?.executable?.trim()
+    if (executable) {
+      const dir = dirname(executable)
+      return dir && dir !== '.' ? dir : null
+    }
+    return null
+  }
+
   const pollWindowTitle = async () => {
     if (destroyed) {
       return
@@ -776,14 +792,26 @@ function constructAndUpdateRPC(gameInfo: GameInfo): RpcClient {
         ? getVndbGameMatch(latestGameInfo.app_name, latestGameInfo.runner)
         : null
 
-    const activeTitle = await getActiveWindowTitle()
-    if (!activeTitle) {
-      return
+    const knownTitles = getKnownTitles(vndbMatch)
+    const installDir = getGameInstallDir(latestGameInfo)
+    let parsedRoute: string | null = null
+
+    if (installDir) {
+      const gameWindowTitle = await getGameWindowTitle(installDir)
+      if (gameWindowTitle) {
+        parsedRoute = parseRouteFromWindowTitle(gameWindowTitle, knownTitles, {
+          fromGameWindow: true
+        })
+      }
     }
-    const parsedRoute = parseRouteFromWindowTitle(
-      activeTitle,
-      getKnownTitles(vndbMatch)
-    )
+
+    if (!parsedRoute) {
+      const activeTitle = await getActiveWindowTitle()
+      if (activeTitle) {
+        parsedRoute = parseRouteFromWindowTitle(activeTitle, knownTitles)
+      }
+    }
+
     if (parsedRoute && parsedRoute !== detectedRoute) {
       detectedRoute = parsedRoute
       await updateActivity()

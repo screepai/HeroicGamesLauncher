@@ -45,4 +45,61 @@ describe('parseRouteFromWindowTitle', () => {
       ])
     ).toBeNull()
   })
+
+  it('extracts route and strips trailing standalone number when fromGameWindow is true', () => {
+    const knownTitles = [
+      'Happy Weekend',
+      'ハッピーウィークエンド',
+      'ハピウィク',
+      'Hapiwiku'
+    ]
+
+    expect(
+      parseRouteFromWindowTitle('【Hinata Mizugame 07】', knownTitles, {
+        fromGameWindow: true
+      })
+    ).toBe('Hinata Mizugame')
+
+    expect(
+      parseRouteFromWindowTitle('【Hinata Mizugame 07】', knownTitles)
+    ).toBeNull()
+  })
+
+  it('keeps trailing numbers after chapter-like words and CJK chapter/episode forms', () => {
+    expect(parseRouteFromWindowTitle('Some VN - Chapter 2', ['Some VN'])).toBe(
+      'Chapter 2'
+    )
+
+    expect(
+      parseRouteFromWindowTitle('【第3章】', ['Some VN'], {
+        fromGameWindow: true
+      })
+    ).toBe('第3章')
+
+    expect(
+      parseRouteFromWindowTitle('【第12話】', ['Some VN'], {
+        fromGameWindow: true
+      })
+    ).toBe('第12話')
+
+    expect(parseRouteFromWindowTitle('Some VN - Ep. 4', ['Some VN'])).toBe(
+      'Ep. 4'
+    )
+
+    expect(parseRouteFromWindowTitle('Some VN - Day 7', ['Some VN'])).toBe(
+      'Day 7'
+    )
+  })
+
+  it('strips trailing standalone numbers in focused-window mode and preserves original if stripping leaves nothing meaningful', () => {
+    expect(
+      parseRouteFromWindowTitle('Some VN - Hinata Mizugame 07', ['Some VN'])
+    ).toBe('Hinata Mizugame')
+
+    expect(
+      parseRouteFromWindowTitle('【A 07】', ['Some VN'], {
+        fromGameWindow: true
+      })
+    ).toBe('A 07')
+  })
 })

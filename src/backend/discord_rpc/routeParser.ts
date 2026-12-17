@@ -86,13 +86,42 @@ function isMeaningfulRoute(
   return true
 }
 
+const CHAPTER_LIKE_SUFFIX_PATTERN =
+  /(?:\b(?:chapter|ch\.?|episode|ep\.?|part|act|day|vol\.?|volume|scene|stage|phase|route)|(?:第(?:\s*\d+\s*[章話])?))$/i
+
+function stripTrailingStandaloneNumber(
+  route: string,
+  normalizedTitles: string[]
+): string {
+  const match = route.match(/^(.*?)\s+\d+$/)
+  if (!match) {
+    return route
+  }
+
+  const withoutNumber = match[1].trim()
+  if (
+    !withoutNumber ||
+    CHAPTER_LIKE_SUFFIX_PATTERN.test(withoutNumber) ||
+    !isMeaningfulRoute(withoutNumber, normalizedTitles)
+  ) {
+    return route
+  }
+
+  return withoutNumber
+}
+
+export interface ParseRouteOptions {
+  fromGameWindow?: boolean
+}
+
 /**
  * Extracts a chapter, route, or scene label from a running visual novel's
  * active window title, stripping the game title itself and engine/version noise.
  */
 export function parseRouteFromWindowTitle(
   windowTitle: string | null | undefined,
-  knownTitles: Array<string | null | undefined>
+  knownTitles: Array<string | null | undefined>,
+  options?: ParseRouteOptions
 ): string | null {
   const raw = windowTitle?.trim()
   if (!raw) {
@@ -108,23 +137,25 @@ export function parseRouteFromWindowTitle(
     .map(normalizeForCompare)
     .filter((t) => t.length > 0)
 
-  // Verify the active window actually looks related to the running VN when
-  // known titles exist (prevents leaking unrelated browser/chat window titles).
-  const normalizedWindow = normalizeForCompare(raw)
-  const matchesKnownTitle =
-    normalizedTitles.length === 0 ||
-    normalizedTitles.some(
-      (title) =>
-        title.length >= 3 &&
-        (normalizedWindow.includes(title) ||
-          title
-            .split(' ')
-            .filter((word) => word.length >= 4)
-            .some((word) => normalizedWindow.includes(word)))
-    )
+  if (!options?.fromGameWindow) {
+    // Verify the active window actually looks related to the running VN when
+    // known titles exist (prevents leaking unrelated browser/chat window titles).
+    const normalizedWindow = normalizeForCompare(raw)
+    const matchesKnownTitle =
+      normalizedTitles.length === 0 ||
+      normalizedTitles.some(
+        (title) =>
+          title.length >= 3 &&
+          (normalizedWindow.includes(title) ||
+            title
+              .split(' ')
+              .filter((word) => word.length >= 4)
+              .some((word) => normalizedWindow.includes(word)))
+      )
 
-  if (!matchesKnownTitle) {
-    return null
+    if (!matchesKnownTitle) {
+      return null
+    }
   }
 
   // First check CJK bracketed route/chapter labels like 【Chapter 2】 or 「真紅ルート」
@@ -132,7 +163,7 @@ export function parseRouteFromWindowTitle(
   for (let i = bracketMatches.length - 1; i >= 0; i -= 1) {
     const candidate = cleanSegment(bracketMatches[i][1])
     if (isMeaningfulRoute(candidate, normalizedTitles)) {
-      return candidate
+      return stripTrailingStandaloneNumber(candidate, normalizedTitles)
     }
   }
 
@@ -152,5 +183,8 @@ export function parseRouteFromWindowTitle(
     return null
   }
 
-  return segments[segments.length - 1]
+  return stripTrailingStandaloneNumber(
+    segments[segments.length - 1],
+    normalizedTitles
+  )
 }
