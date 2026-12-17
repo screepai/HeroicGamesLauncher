@@ -10,6 +10,11 @@ import type { VndbGameMatch } from 'common/types/vndb'
 import { refreshVndbClientApiToken, vndbClient } from './client'
 import { getAllStoredMatches } from './matches'
 import { getVndbFeatureSettings } from './shared'
+import { getVndbUserLists } from './userLists'
+
+// VNDB built-in user list label IDs representing played/started VNs:
+// 1 = Playing, 2 = Finished, 3 = Stalled, 4 = Dropped (5 = Wishlist is not excluded).
+const PLAYED_LIST_LABEL_IDS = new Set([1, 2, 3, 4])
 
 const recommendationsCache = new CacheStore<VndbRecommendationsResult>(
   'vndb-recommendations-v1',
@@ -237,7 +242,25 @@ export async function getVndbRecommendations(options?: {
     return empty
   }
 
-  const cacheKey = `${profile.topTags.map((t) => t.id).join(',')}:${profile.ownedVndbIds.size}:${limit}`
+  const playedVndbIds = new Set<string>()
+  try {
+    const userLists = await getVndbUserLists()
+    for (const entry of userLists.entries) {
+      const hasPlayedLabel = entry.labelIds.some((id) =>
+        PLAYED_LIST_LABEL_IDS.has(id)
+      )
+      if (hasPlayedLabel || typeof entry.vote === 'number') {
+        playedVndbIds.add(entry.id)
+      }
+    }
+  } catch (error) {
+    logError(
+      ['Failed to load VNDB user lists for recommendations:', String(error)],
+      LogPrefix.Backend
+    )
+  }
+
+  const cacheKey = `${profile.topTags.map((t) => t.id).join(',')}:${profile.ownedVndbIds.size}:${playedVndbIds.size}:${limit}`
   if (!options?.forceRefresh) {
     const cached = recommendationsCache.get(cacheKey)
     if (cached) {
@@ -258,12 +281,16 @@ export async function getVndbRecommendations(options?: {
       fields: RECOMMENDATION_FIELDS,
       sort: 'rating',
       reverse: true,
-      results: 50
+      results: 100
     })
 
     const candidates = (response.results ?? []) as RecommendationCandidate[]
     const scored = candidates
-      .filter((candidate) => !profile.ownedVndbIds.has(candidate.id))
+      .filter(
+        (candidate) =>
+          !profile.ownedVndbIds.has(candidate.id) &&
+          !playedVndbIds.has(candidate.id)
+      )
       .map((candidate) => scoreRecommendationCandidate(candidate, profile))
       .filter(
         (rec) => rec.matchedTags.length > 0 || rec.matchedDevelopers.length > 0
