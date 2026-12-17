@@ -34,8 +34,22 @@
   object-fit: cover;
 }
 
+.Carousel__image {
+  position: relative;
+  z-index: 1;
+}
+
 .Carousel__image--contain {
   object-fit: contain;
+}
+
+.Carousel__image--preview {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  filter: blur(8px);
+  transform: scale(1.03);
 }
 
 .Carousel__badge {

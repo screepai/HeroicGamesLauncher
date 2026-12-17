@@ -103,6 +103,14 @@ class Tray {
 
 const ipcMain = new EventEmitter()
 
+const net = {
+  fetch: jest.fn()
+}
+
+const protocol = {
+  handle: jest.fn()
+}
+
 export {
   dialog,
   app,
@@ -112,5 +120,7 @@ export {
   nativeImage,
   Tray,
   ipcMain,
+  net,
+  protocol,
   screen
 }

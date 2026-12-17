@@ -47,6 +47,13 @@ const Carousel = ({
   const [failedSources, setFailedSources] = useState<ReadonlySet<string>>(
     () => new Set()
   )
+  const [loadedSources, setLoadedSources] = useState<ReadonlySet<string>>(
+    () => new Set()
+  )
+  const loadedSourcesRef = useRef<ReadonlySet<string>>(loadedSources)
+  loadedSourcesRef.current = loadedSources
+  const failedSourcesRef = useRef<ReadonlySet<string>>(failedSources)
+  failedSourcesRef.current = failedSources
   const thumbnailsRef = useRef<HTMLDivElement>(null)
   const zoomButtonRef = useRef<HTMLButtonElement>(null)
   const lastInputRef = useRef<'keyboard' | 'pointer'>('pointer')
@@ -110,6 +117,46 @@ const Carousel = ({
     list.addEventListener('wheel', onWheel, { passive: false })
     return () => list.removeEventListener('wheel', onWheel)
   }, [hasMany])
+
+  // Preload adjacent slides so autoplay and next/previous clicks feel instant.
+  useEffect(() => {
+    if (total <= 1) return
+    const candidates = [
+      images[(activeIndex + 1) % total]?.src,
+      images[(activeIndex - 1 + total) % total]?.src
+    ].filter(
+      (src): src is string =>
+        typeof src === 'string' &&
+        src.length > 0 &&
+        !failedSourcesRef.current.has(src) &&
+        !loadedSourcesRef.current.has(src)
+    )
+    const preloads: HTMLImageElement[] = []
+    for (const src of new Set(candidates)) {
+      const preload = new Image()
+      preload.src =
+        src.startsWith('http') || src.startsWith('file://')
+          ? `imagecache://${encodeURIComponent(src)}`
+          : src
+      preloads.push(preload)
+    }
+    return () => {
+      for (const preload of preloads) {
+        if (!preload.complete) {
+          preload.src = ''
+        }
+      }
+    }
+  }, [activeIndex, images, total])
+
+  const markLoaded = (src: string) => () => {
+    setLoadedSources((previous) => {
+      if (previous.has(src)) return previous
+      const next = new Set(previous)
+      next.add(src)
+      return next
+    })
+  }
 
   const markFailed =
     (src: string) => (event: React.SyntheticEvent<HTMLImageElement>) => {
@@ -213,15 +260,35 @@ const Carousel = ({
             {showsPlaceholder(image.src) ? (
               <div className="Carousel__placeholder">{placeholder}</div>
             ) : (
-              <CachedImage
-                src={image.src}
-                alt={image.alt}
-                loading="eager"
-                onError={markFailed(image.src)}
-                className={classNames('Carousel__image', {
-                  'Carousel__image--contain': image.fit === 'contain'
-                })}
-              />
+              <>
+                {image.thumbnail &&
+                  !loadedSources.has(image.src) &&
+                  !failedSources.has(image.thumbnail) && (
+                    <CachedImage
+                      src={image.thumbnail}
+                      alt=""
+                      aria-hidden="true"
+                      loading="eager"
+                      className={classNames(
+                        'Carousel__image',
+                        'Carousel__image--preview',
+                        {
+                          'Carousel__image--contain': image.fit === 'contain'
+                        }
+                      )}
+                    />
+                  )}
+                <CachedImage
+                  src={image.src}
+                  alt={image.alt}
+                  loading="eager"
+                  onLoad={markLoaded(image.src)}
+                  onError={markFailed(image.src)}
+                  className={classNames('Carousel__image', {
+                    'Carousel__image--contain': image.fit === 'contain'
+                  })}
+                />
+              </>
             )}
           </div>
         </div>
@@ -253,6 +320,7 @@ const Carousel = ({
                   <CachedImage
                     src={thumbnailSrc}
                     alt=""
+                    loading={index < 5 ? 'eager' : 'lazy'}
                     onError={markFailed(thumbnailSrc)}
                     className={classNames('Carousel__thumbnailImage', {
                       'Carousel__image--contain': item.fit === 'contain'

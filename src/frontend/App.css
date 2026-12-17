@@ -172,7 +172,7 @@ img.loading {
 }
 
 img.loaded {
-  transition: opacity 500ms;
+  transition: opacity 150ms ease-out;
   opacity: 1;
 }
 
