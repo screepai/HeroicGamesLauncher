@@ -726,7 +726,7 @@ export default function VnHub() {
                       )}
                       {randomListPick.lengthMinutes ? (
                         <span>
-                          • {formatDurationForRpc(randomListPick.lengthMinutes)}
+                          {formatDurationForRpc(randomListPick.lengthMinutes)}
                         </span>
                       ) : null}
                     </div>
@@ -815,11 +815,11 @@ export default function VnHub() {
                               </span>
                             )}
                             {typeof entry.rating === 'number' && (
-                              <span>• {(entry.rating / 10).toFixed(2)}/10</span>
+                              <span>{(entry.rating / 10).toFixed(2)}/10</span>
                             )}
                             {entry.lengthMinutes ? (
                               <span>
-                                • {formatDurationForRpc(entry.lengthMinutes)}
+                                {formatDurationForRpc(entry.lengthMinutes)}
                               </span>
                             ) : null}
                           </div>
@@ -936,11 +936,11 @@ export default function VnHub() {
                         )}
                         {item.lengthMinutes ? (
                           <span>
-                            • {formatDurationForRpc(item.lengthMinutes)}
+                            {formatDurationForRpc(item.lengthMinutes)}
                           </span>
                         ) : null}
                         {item.developers[0] ? (
-                          <span>• {item.developers[0]}</span>
+                          <span>{item.developers[0]}</span>
                         ) : null}
                       </div>
                       <div className="vnHub__recReasons">

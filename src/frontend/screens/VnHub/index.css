@@ -257,11 +257,34 @@
   color: var(--text-neutral-muted);
 }
 
+/* Separators live in CSS so a missing first item never leaves a stray bullet. */
+.vnHub__recMeta > span + span::before {
+  content: '•' / '';
+  margin-inline-end: var(--space-2xs);
+}
+
 .vnHub__recReasons {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-3xs);
   margin-top: var(--space-3xs);
+  min-width: 0;
+}
+
+/* Long VNDB tag names wrap inside the card instead of running past its edge. */
+.vnHub__recReasons .Badge {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* The default neutral badge surface equals the card surface, so lift it. */
+.vnHub__recCard .Badge--neutral {
+  --badge-surface: color-mix(
+    in oklab,
+    var(--text-neutral-muted) 16%,
+    var(--bg-surface-raised)
+  );
 }
 
 .vnHub__recActions {
