@@ -189,6 +189,12 @@ export const generalSearchEntries: SettingsSearchEntry[] = [
     titleKey: 'setting.disablePlaytimeSync'
   },
   {
+    id: 'autoPausePlaytimeOnUnfocus',
+    tab: 'general',
+    sectionKey: 'settings.section.gameplay',
+    titleKey: 'setting.autoPausePlaytimeOnUnfocus'
+  },
+  {
     id: 'shortcutsToDesktop',
     tab: 'general',
     sectionKey: 'settings.section.gameplay',

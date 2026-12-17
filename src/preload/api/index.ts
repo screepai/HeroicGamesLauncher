@@ -11,6 +11,8 @@ import * as ReadingLog from './readingLog'
 import * as Screenshots from './screenshots'
 import * as Shorekeeper from './shorekeeper'
 import * as VnCompatibility from './vnCompatibility'
+import * as VnEngine from './vnEngine'
+import * as Walkthrough from './walkthrough'
 import * as ImportExport from './importExport'
 import * as Steam from './steam'
 
@@ -28,6 +30,8 @@ export default {
   ...Screenshots,
   ...Shorekeeper,
   ...VnCompatibility,
+  ...VnEngine,
+  ...Walkthrough,
   ...ImportExport,
   ...Steam
 }

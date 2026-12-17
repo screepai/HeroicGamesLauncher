@@ -1,10 +1,18 @@
+// Shiori COMMON_CLEANERS rules adapted from Shiori (https://github.com/lennmoe/shiori), MIT License, Copyright (c) 2026 len.
+const STEAM_SUFFIX_PATTERN = /\s*[-–—]\s*steam\s*$/gi
+
 const ENGINE_NOISE_PATTERNS = [
+  /\s*\[ver\.[^\]]*\]/gi,
+  /\s*[[(]\s*v?\d+(?:[.;]\d+)+[a-z]?\s*[\])]/gi,
+  /\s*[[(（【][^\])）】]*\b(?:edition|hd|remaster(?:ed)?|english|steam|uncensored|full\s*voice|patch(?:ed)?|translat\w*)\b[^\])）】]*[\])）】]/gi,
+  /[([（【]?\bR[-\s]?18\+?(?!\d)(?:版|\s*edition)?[)\]）】]?(?:版|\s*edition)?[@＠]*/gi,
+  STEAM_SUFFIX_PATTERN,
   /\b(?:ver(?:sion)?\.?\s*\d+(?:\.\d+)*[a-z]?)\b/gi,
   /\bv\d+(?:\.\d+)+[a-z]?\b/gi,
   /\b\d{3,4}\s*[x×]\s*\d{3,4}\b/gi,
   /\b\d+(?:\.\d+)?\s*fps\b/gi,
   /\b(?:kirikiri\s*[2z]?|kag\d?|ren'?py|artemis(?:\s+engine)?|siglus(?:engine)?|qlie|catsystem2|bgi|ethornell|majiro|yuris|real\s*live|wine\s*desktop)\b/gi,
-  /\[\s*\]|\(\s*\)/g
+  /[[(（【]\s*[\])）】]/g
 ]
 
 const IGNORED_SEGMENTS = new Set([
@@ -161,7 +169,7 @@ export function parseRouteFromWindowTitle(
   // First check CJK bracketed route/chapter labels like 【Chapter 2】 or 「真紅ルート」
   const bracketMatches = [...raw.matchAll(/[【「『]([^】」』]{2,80})[】」』]/g)]
   for (let i = bracketMatches.length - 1; i >= 0; i -= 1) {
-    const candidate = cleanSegment(bracketMatches[i][1])
+    const candidate = cleanSegment(bracketMatches[i][0])
     if (isMeaningfulRoute(candidate, normalizedTitles)) {
       return stripTrailingStandaloneNumber(candidate, normalizedTitles)
     }
@@ -173,6 +181,7 @@ export function parseRouteFromWindowTitle(
     const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     remainder = remainder.replace(new RegExp(escaped, 'gi'), ' | ')
   }
+  remainder = remainder.replace(STEAM_SUFFIX_PATTERN, '')
 
   const segments = remainder
     .split(/\s+(?:[-—–|/:]+)\s+|[|—–]/)

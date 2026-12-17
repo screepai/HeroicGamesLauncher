@@ -1,0 +1,175 @@
+.NowReadingBar {
+  /* Not sticky: Library, Settings and tables pin their own headers to top: 0,
+     and a sticky bar would cover them. It scrolls away with the page. */
+  position: relative;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm-fixed);
+  padding: var(--space-xs-fixed) var(--space-lg-fixed);
+  background: color-mix(in srgb, var(--background-darker) 82%, transparent);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.App.frameless .NowReadingBar {
+  padding-inline-end: 140px;
+}
+
+.NowReadingBar__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm-fixed);
+  min-width: 0;
+  max-width: 520px;
+  padding: 5px 14px 5px 6px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--background) 85%, transparent);
+  color: var(--text-default);
+  text-align: start;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+
+/* The tight start padding is sized for the round cover; without one the text
+   needs the same inset as the end. */
+.NowReadingBar__pill:not(:has(.NowReadingBar__cover)) {
+  padding-inline-start: 14px;
+}
+
+.NowReadingBar__pill:hover {
+  border-color: var(--accent);
+}
+
+.NowReadingBar__cover {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.NowReadingBar__meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+.NowReadingBar__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  min-width: 0;
+  white-space: nowrap;
+  color: var(--text-success);
+}
+
+.NowReadingBar__statusText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.NowReadingBar--paused .NowReadingBar__status {
+  color: var(--text-warning);
+}
+
+.NowReadingBar__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.NowReadingBar__title {
+  font-size: 0.85rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.NowReadingBar__times {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-inline-start: 6px;
+  padding-inline-start: 10px;
+  border-left: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.12));
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.NowReadingBar__total {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-default);
+}
+
+.NowReadingBar__session {
+  font-size: 0.75rem;
+  color: var(--text-secondary, rgba(255, 255, 255, 0.65));
+}
+
+.NowReadingBar__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 22%, var(--background));
+  color: var(--text-default);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    transform 100ms ease;
+}
+
+.NowReadingBar__toggle:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 34%, var(--background));
+  border-color: var(--accent);
+}
+
+.NowReadingBar__toggle:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.NowReadingBar__toggle--resume {
+  background: var(--bg-brand);
+  border-color: var(--bg-brand);
+  color: var(--text-on-brand);
+}
+
+.NowReadingBar__toggle--resume:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--bg-brand) 85%, var(--on-panel));
+}
+
+/* Narrow windows: keep title and times readable, the toggle goes icon-only
+   (its aria-label keeps the accessible name). */
+@container main-content (max-width: 640px) {
+  .NowReadingBar {
+    padding-inline: var(--space-sm-fixed);
+  }
+
+  .NowReadingBar__toggle {
+    padding: 8px;
+  }
+
+  .NowReadingBar__toggleLabel {
+    display: none;
+  }
+}

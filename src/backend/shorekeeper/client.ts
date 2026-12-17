@@ -74,14 +74,20 @@ export interface ShorekeeperConnectionOverride {
   deviceName?: string
 }
 
+export function getShorekeeperDeviceName(
+  override?: ShorekeeperConnectionOverride
+): string {
+  const cfg = getShorekeeperConfig()
+  return (override?.deviceName ?? cfg.deviceName).trim() || os.hostname()
+}
+
 export function resolveShorekeeperConnection(
   override?: ShorekeeperConnectionOverride
 ) {
   const cfg = getShorekeeperConfig()
   const url = normalizeShorekeeperUrl(override?.url ?? cfg.url)
   const token = (override?.token ?? getDecryptedShorekeeperToken()).trim()
-  const deviceName =
-    (override?.deviceName ?? cfg.deviceName).trim() || os.hostname()
+  const deviceName = getShorekeeperDeviceName(override)
 
   if (!url) {
     throw new Error('Shorekeeper server URL is not configured')
@@ -161,6 +167,16 @@ export async function fetchShorekeeperManifest(
   return shorekeeperJson<ShorekeeperGameManifest>(
     `/api/games/${encodeURIComponent(gameId)}/manifest`,
     { signal },
+    override
+  )
+}
+
+export async function fetchShorekeeperMetadata(
+  override?: ShorekeeperConnectionOverride
+): Promise<ShorekeeperMetadataPayload> {
+  return shorekeeperJson<ShorekeeperMetadataPayload>(
+    '/api/metadata',
+    {},
     override
   )
 }

@@ -74,6 +74,7 @@ import type {
 } from './itchio'
 import type { DiscordRpcPrivacyMode } from './discordRpc'
 import type {
+  ActiveReadingSessionState,
   ReadingSession,
   ReadingSummary,
   VndbRecommendationsResult,
@@ -84,6 +85,13 @@ import type {
   SaveEditedScreenshotArgs
 } from './screenshots'
 import type {
+  ShorekeeperBackupDownloadResult,
+  ShorekeeperBackupItem,
+  ShorekeeperGameStatus,
+  ShorekeeperOffloadCandidate,
+  ShorekeeperOffloadProgress,
+  ShorekeeperOffloadResult,
+  ShorekeeperBackupUploadResult,
   ShorekeeperExtractOnServerOptions,
   ShorekeeperExtractOnServerResult,
   ShorekeeperHealth,
@@ -119,11 +127,21 @@ import type {
   VnCompatibilityPrefixCreateArgs,
   VnCompatibilityResult
 } from './vnCompatibility'
+import type {
+  WalkthroughFindResult,
+  WalkthroughLoadOptions,
+  WalkthroughResult,
+  WalkthroughSearchResult,
+  WalkthroughSelectResult
+} from './walkthrough'
+import type { WalkthroughProgress } from '../walkthroughProgress'
 import type { GetLogFileArgs } from 'backend/logger/paths'
+import type { VndbShorekeeperAvailabilityItem } from 'backend/shorekeeper/vndbAvailability'
 import type {
   HeroicApplyOptions,
   HeroicApplyResult,
   HeroicBackupDiscoveryResult,
+  HeroicBackupStageId,
   HeroicBackupValidationReport,
   HeroicExportOptions,
   HeroicExportResult,
@@ -760,6 +778,11 @@ interface AsyncIPCFunctions {
     vndbId?: string
   }) => Promise<ReadingSession | null>
   'readingLog.deleteSession': (sessionId: string) => Promise<boolean>
+  'readingLog.getActiveSession': () => Promise<ActiveReadingSessionState | null>
+  'readingLog.togglePause': () => Promise<ActiveReadingSessionState | null>
+  'readingLog.setPaused': (
+    paused: boolean
+  ) => Promise<ActiveReadingSessionState | null>
   'screenshots.list': (appName?: string) => Promise<CapturedScreenshot[]>
   'screenshots.readDataUrl': (id: string) => Promise<string | null>
   'screenshots.capture': (args: {
@@ -792,6 +815,11 @@ interface AsyncIPCFunctions {
     installPath?: string
     error?: string
   }>
+  'shorekeeper.removeLocalCache': (appName: string) => Promise<{
+    status: 'done' | 'error'
+    mode?: 'nas-direct' | 'remote'
+    error?: string
+  }>
   'shorekeeper.detectSaveFolder': (appName: string) => Promise<string | null>
   'shorekeeper.syncSaves': (args: {
     appName: string
@@ -808,6 +836,78 @@ interface AsyncIPCFunctions {
     args: ShorekeeperPushGameOptions
   ) => Promise<ShorekeeperPushGameResult>
   'shorekeeper.openSaveBackupsFolder': (appName?: string) => Promise<string>
+  'vnEngine.detectForGame': (
+    appName: string,
+    runner: Runner
+  ) => Promise<{ engine: string | null; isVnEngine: boolean }>
+  'vnEngine.detectForPath': (
+    executablePath: string
+  ) => Promise<{ engine: string | null; isVnEngine: boolean }>
+  'walkthrough.findForGame': (
+    appName: string,
+    runner: Runner,
+    options?: WalkthroughLoadOptions
+  ) => Promise<WalkthroughFindResult>
+  'walkthrough.search': (query: string) => Promise<WalkthroughSearchResult>
+  'walkthrough.load': (
+    url: string,
+    options?: WalkthroughLoadOptions
+  ) => Promise<WalkthroughResult>
+  'walkthrough.select': (
+    appName: string,
+    runner: Runner,
+    url: string | null
+  ) => Promise<WalkthroughSelectResult>
+  'walkthrough.translate': (url: string) => Promise<WalkthroughResult>
+  'walkthrough.matchRoute': (
+    appName: string,
+    runner: Runner,
+    routeText: string
+  ) => Promise<number | null>
+  'walkthrough.getProgress': (
+    appName: string,
+    runner: Runner,
+    url: string
+  ) => Promise<WalkthroughProgress>
+  'walkthrough.setStepChecked': (
+    appName: string,
+    runner: Runner,
+    url: string,
+    stepId: string,
+    checked: boolean
+  ) => Promise<WalkthroughProgress>
+  'walkthrough.setCurrentRoute': (
+    appName: string,
+    runner: Runner,
+    url: string,
+    routeIndex: number | null
+  ) => Promise<WalkthroughProgress>
+  'walkthrough.resetProgress': (
+    appName: string,
+    runner: Runner,
+    url: string
+  ) => Promise<WalkthroughProgress>
+  'shorekeeper.listBackups': () => Promise<ShorekeeperBackupItem[]>
+  'shorekeeper.uploadBackup': (args: {
+    stages: HeroicBackupStageId[]
+    fileName?: string
+  }) => Promise<ShorekeeperBackupUploadResult>
+  'shorekeeper.downloadBackup': (
+    fileName: string
+  ) => Promise<ShorekeeperBackupDownloadResult>
+  'shorekeeper.deleteBackup': (fileName: string) => Promise<boolean>
+  'shorekeeper.getVndbListAvailability': () => Promise<
+    VndbShorekeeperAvailabilityItem[]
+  >
+  'shorekeeper.getOffloadCandidates': () => Promise<
+    ShorekeeperOffloadCandidate[]
+  >
+  'shorekeeper.offloadGame': (
+    appName: string
+  ) => Promise<ShorekeeperOffloadResult>
+  'shorekeeper.getGameStatus': (
+    appName: string
+  ) => Promise<ShorekeeperGameStatus>
   'vnCompatibility.get': (args: {
     titles: string[]
     engine?: string
@@ -815,6 +915,14 @@ interface AsyncIPCFunctions {
   'vnCompatibility.installCodecs': (
     args: VnCompatibilityCodecInstallArgs
   ) => Promise<VnCompatibilityCodecInstallResult>
+  'vnCompatibility.getInstalledCodecs': (
+    winePrefix: string
+  ) => Promise<string[]>
+  'vnCompatibility.installJapaneseFonts': (args: {
+    appName: string
+    runner: Runner
+  }) => Promise<VnCompatibilityCodecInstallResult>
+  'vnCompatibility.hasJapaneseFonts': (winePrefix: string) => Promise<boolean>
   'vnCompatibility.createDedicatedPrefix': (
     args: VnCompatibilityPrefixCreateArgs
   ) => Promise<VnCompatibilityPrefixCreateResult>
@@ -867,6 +975,7 @@ interface AsyncIPCFunctions {
 }
 
 interface FrontendMessages {
+  'shorekeeper.offloadProgress': (progress: ShorekeeperOffloadProgress) => void
   gameStatusUpdate: (status: GameStatus) => void
   'vnCompatibility.codecProgress': (
     progress: VnCompatibilityCodecProgress
@@ -920,6 +1029,10 @@ interface FrontendMessages {
   steamLoginStatus: (status: { state: string; message?: string }) => void
   steamCloudSyncStatusChanged: (status: SteamCloudSyncStatus) => void
   steamDataFetchFailed: (failure: SteamDataFetchFailure) => void
+  customCategoriesChanged: (payload: {
+    customCategories: Record<string, string[]>
+    customCategoriesOrder: string[]
+  }) => void
   metadataChanged: (
     overrides: Record<
       string,
@@ -942,6 +1055,9 @@ interface FrontendMessages {
   }) => void
   screenshotCaptured: (screenshot: CapturedScreenshot) => void
   shorekeeperTransferProgress: (progress: ShorekeeperTransferProgress) => void
+  activeReadingSessionChanged: (
+    session: ActiveReadingSessionState | null
+  ) => void
 
   // Used inside tests, so we can be a bit lenient with the type checking here
   message: (...params: unknown[]) => void

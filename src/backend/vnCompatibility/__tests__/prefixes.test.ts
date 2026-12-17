@@ -58,8 +58,10 @@ import {
   createDedicatedPrefix,
   getDedicatedPrefixPath,
   getRecipePrefixPath,
+  hasJapaneseFonts,
   isInside,
-  normalizeWinePrefixPath
+  normalizeWinePrefixPath,
+  recordJapaneseFontsInstalled
 } from '../prefixes'
 import { isWindowsPlatform } from 'common/utils'
 
@@ -260,5 +262,48 @@ describe('createDedicatedPrefix', () => {
 
     expect(verifyWinePrefixMock).not.toHaveBeenCalled()
     expect(writeConfigMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('japaneseFonts managed prefix metadata', () => {
+  it('defaults to false when missing and round-trips true once recorded', () => {
+    const files = new Map<string, string>()
+    const metadataPath = '/prefixes/recipes/wmp10quartz/.heroic-prefix.json'
+    files.set(
+      metadataPath,
+      JSON.stringify({
+        version: 1,
+        kind: 'recipe',
+        recipe: {
+          name: 'wmp10quartz',
+          architecture: '32-bit',
+          specialCodecs: ['quartz2'],
+          winetricks: ['wmp10']
+        },
+        installedSpecialCodecs: []
+      })
+    )
+    existsSyncMock.mockImplementation((path: string) => files.has(path))
+    readFileSyncMock.mockImplementation((path: string) => files.get(path) ?? '')
+    writeFileSyncMock.mockImplementation((path: string, data: string) => {
+      files.set(path, data)
+    })
+    renameSyncMock.mockImplementation((from: string, to: string) => {
+      const content = files.get(from)
+      if (content !== undefined) {
+        files.set(to, content)
+        files.delete(from)
+      }
+    })
+
+    expect(hasJapaneseFonts('/prefixes/recipes/wmp10quartz')).toBe(false)
+    expect(hasJapaneseFonts('/prefixes/missing')).toBe(false)
+
+    recordJapaneseFontsInstalled('/prefixes/recipes/wmp10quartz')
+
+    expect(hasJapaneseFonts('/prefixes/recipes/wmp10quartz')).toBe(true)
+    expect(JSON.parse(files.get(metadataPath) ?? '{}')).toMatchObject({
+      japaneseFonts: true
+    })
   })
 })

@@ -359,3 +359,95 @@ export function switchShorekeeperGameToNasDirect(appName: string): {
   sendFrontendMessage('refreshLibrary', 'sideload')
   return { status: 'done', installPath: mountedDir }
 }
+
+export async function removeShorekeeperLocalCache(appName: string): Promise<{
+  status: 'done' | 'error'
+  mode?: 'nas-direct' | 'remote'
+  error?: string
+}> {
+  const games = [...sideloadLibraryStore.get('games', [])]
+  const index = games.findIndex((g) => g.app_name === appName)
+  if (index === -1 || !games[index].shorekeeper) {
+    return { status: 'error', error: 'Shorekeeper game not found in library' }
+  }
+
+  const game = games[index]
+  const sk = game.shorekeeper!
+  if (sk.mode !== 'cached') {
+    return {
+      status: 'error',
+      error: 'This game does not have a local Shorekeeper cache copy'
+    }
+  }
+
+  const cfg = getShorekeeperConfig()
+  const localDir =
+    game.install.install_path?.trim() ||
+    game.folder_name?.trim() ||
+    (game.install.executable ? dirname(game.install.executable) : '')
+
+  if (!localDir) {
+    return { status: 'error', error: 'Local cache folder path is unknown' }
+  }
+
+  const normalizedLocal = localDir.replace(/\\/g, '/').replace(/\/+$/, '')
+  const normalizedSmb = cfg.smbMountPath.replace(/\\/g, '/').replace(/\/+$/, '')
+  if (
+    normalizedSmb &&
+    (normalizedLocal.toLowerCase() === normalizedSmb.toLowerCase() ||
+      normalizedLocal
+        .toLowerCase()
+        .startsWith(`${normalizedSmb.toLowerCase()}/`))
+  ) {
+    return {
+      status: 'error',
+      error: 'Refusing to delete files inside the Shorekeeper NAS share mount'
+    }
+  }
+
+  try {
+    if (existsSync(localDir)) {
+      await rm(localDir, { recursive: true, force: true })
+    }
+  } catch (error) {
+    return {
+      status: 'error',
+      error: error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  // Re-evaluate whether NAS direct play is available, otherwise mark remote.
+  const nasDir =
+    cfg.smbMountPath && !sk.isArchive
+      ? join(cfg.smbMountPath, ...sk.relativePath.split('/').filter(Boolean))
+      : undefined
+  const nasExists = Boolean(nasDir && existsSync(nasDir))
+  const nasExe =
+    nasExists && nasDir && sk.executableRelPath
+      ? join(nasDir, ...sk.executableRelPath.split('/').filter(Boolean))
+      : undefined
+  const nextMode: 'nas-direct' | 'remote' = nasExists ? 'nas-direct' : 'remote'
+
+  updateTransferredGame(appName, (current) => ({
+    ...current,
+    is_installed: nasExists,
+    canRunOffline: false,
+    folder_name: nasExists ? nasDir : undefined,
+    install: {
+      ...current.install,
+      install_path: nasExists ? nasDir : undefined,
+      executable: nasExe && existsSync(nasExe) ? nasExe : undefined
+    },
+    shorekeeper: {
+      ...sk,
+      mode: nextMode,
+      lastSyncedAt: new Date().toISOString()
+    }
+  }))
+
+  logInfo(
+    `Removed local Shorekeeper cache for ${game.title} (now ${nextMode})`,
+    LogPrefix.Backend
+  )
+  return { status: 'done', mode: nextMode }
+}

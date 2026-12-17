@@ -45,11 +45,17 @@ export const FORK_BACKUP_PATHS = {
   vndbMatches: 'vndb/matches.json',
   gameOverrides: 'gameOverrides/overrides.json',
   categoryOrder: 'categories/customCategoriesOrder.json',
+  uiPreferences: 'ui/preferences.json',
+  gameLists: 'lists/gameLists.json',
+  readingLog: 'readingLog/sessions.json',
   secrets: 'secrets/secrets.json'
 } as const
 
 /** Stage ids this module owns (the wizard shows them as optional extras). */
 export const FORK_STAGE_IDS: readonly HeroicBackupStageId[] = [
+  'uiPreferences',
+  'gameLists',
+  'readingLog',
   'vndbMatches',
   'gameOverrides',
   'categoryOrder',
@@ -220,6 +226,47 @@ export async function exportForkStages(
     const order = configStore.get('games.customCategoriesOrder', [])
     addJson(zip, FORK_BACKUP_PATHS.categoryOrder, order)
     manifest.counts.categoryOrder = order.length
+  }
+
+  if (stages.includes('uiPreferences')) {
+    const uiPreferences = {
+      theme: configStore.get('theme', ''),
+      zoomPercent: configStore.get('zoomPercent', 100),
+      contentFontFamily: configStore.get('contentFontFamily', ''),
+      actionsFontFamily: configStore.get('actionsFontFamily', ''),
+      allTilesInColor: configStore.get('allTilesInColor', false),
+      titlesAlwaysVisible: configStore.get('titlesAlwaysVisible', false),
+      disableDialogBackdropClose: configStore.get(
+        'disableDialogBackdropClose',
+        false
+      ),
+      disableAnimations: configStore.get('disableAnimations', false),
+      language: configStore.get('language', 'en')
+    }
+    addJson(zip, FORK_BACKUP_PATHS.uiPreferences, uiPreferences)
+    manifest.counts.uiPreferencesIncluded = true
+  }
+
+  if (stages.includes('gameLists')) {
+    const favourites = configStore.get('games.favourites', [])
+    const hidden = configStore.get('games.hidden', [])
+    const shown = configStore.get('games.shown', [])
+    const recent = configStore.get('games.recent', [])
+    addJson(zip, FORK_BACKUP_PATHS.gameLists, {
+      favourites,
+      hidden,
+      shown,
+      recent
+    })
+    manifest.counts.favourites = favourites.length
+    manifest.counts.hiddenGames = hidden.length
+  }
+
+  if (stages.includes('readingLog')) {
+    const { getReadingSessions } = await import('backend/reading_log')
+    const sessions = getReadingSessions()
+    addJson(zip, FORK_BACKUP_PATHS.readingLog, sessions)
+    manifest.counts.readingSessions = sessions.length
   }
 
   if (stages.includes('secrets')) {
@@ -473,6 +520,7 @@ type GameOverride = {
   art_cover?: string
   art_square?: string
   isVisualNovel?: boolean
+  discordPrivacy?: 'public' | 'hide-cover' | 'title-only' | 'hidden'
 }
 
 function parseOverride(value: unknown): GameOverride | undefined {
@@ -481,6 +529,14 @@ function parseOverride(value: unknown): GameOverride | undefined {
   if (typeof value.title === 'string') override.title = value.title
   if (typeof value.isVisualNovel === 'boolean') {
     override.isVisualNovel = value.isVisualNovel
+  }
+  if (
+    value.discordPrivacy === 'public' ||
+    value.discordPrivacy === 'hide-cover' ||
+    value.discordPrivacy === 'title-only' ||
+    value.discordPrivacy === 'hidden'
+  ) {
+    override.discordPrivacy = value.discordPrivacy
   }
   // Artwork can be a local file path; one from another OS cannot work here.
   for (const key of ['art_cover', 'art_square'] as const) {
@@ -607,6 +663,169 @@ async function applySecrets(zip: AdmZip): Promise<HeroicApplyStageResult> {
  * Runs the reconcile pass over what the upstream stages wrote, then the fork
  * stages that were selected.
  */
+function applyUiPreferences(zip: AdmZip): HeroicApplyStageResult {
+  const raw = readJsonEntry(zip, FORK_BACKUP_PATHS.uiPreferences)
+  if (!isRecord(raw)) {
+    return { stage: 'uiPreferences', ok: true, message: 'Not in backup' }
+  }
+
+  let applied = 0
+  if (typeof raw.theme === 'string' && raw.theme.trim()) {
+    configStore.set('theme', raw.theme)
+    applied++
+  }
+  if (typeof raw.zoomPercent === 'number' && Number.isFinite(raw.zoomPercent)) {
+    configStore.set('zoomPercent', raw.zoomPercent)
+    applied++
+  }
+  if (typeof raw.contentFontFamily === 'string' && raw.contentFontFamily) {
+    configStore.set('contentFontFamily', raw.contentFontFamily)
+    applied++
+  }
+  if (typeof raw.actionsFontFamily === 'string' && raw.actionsFontFamily) {
+    configStore.set('actionsFontFamily', raw.actionsFontFamily)
+    applied++
+  }
+  if (typeof raw.allTilesInColor === 'boolean') {
+    configStore.set('allTilesInColor', raw.allTilesInColor)
+    applied++
+  }
+  if (typeof raw.titlesAlwaysVisible === 'boolean') {
+    configStore.set('titlesAlwaysVisible', raw.titlesAlwaysVisible)
+    applied++
+  }
+  if (typeof raw.disableDialogBackdropClose === 'boolean') {
+    configStore.set(
+      'disableDialogBackdropClose',
+      raw.disableDialogBackdropClose
+    )
+    applied++
+  }
+  if (typeof raw.disableAnimations === 'boolean') {
+    configStore.set('disableAnimations', raw.disableAnimations)
+    applied++
+  }
+  if (typeof raw.language === 'string' && raw.language.trim()) {
+    configStore.set('language', raw.language)
+    applied++
+  }
+
+  return {
+    stage: 'uiPreferences',
+    ok: true,
+    message: `${applied} UI preference(s)`
+  }
+}
+
+function mergeAppNameList<T extends { appName: string }>(
+  existing: T[],
+  incoming: T[],
+  rollbackMode: boolean
+): T[] {
+  if (rollbackMode) return incoming
+  const seen = new Set(incoming.map((item) => item.appName))
+  return [...incoming, ...existing.filter((item) => !seen.has(item.appName))]
+}
+
+function isNamedListItem(
+  value: unknown
+): value is { appName: string; title: string } {
+  return (
+    isRecord(value) &&
+    typeof value.appName === 'string' &&
+    typeof value.title === 'string'
+  )
+}
+
+function applyGameLists(
+  zip: AdmZip,
+  rollbackMode: boolean
+): HeroicApplyStageResult {
+  const raw = readJsonEntry(zip, FORK_BACKUP_PATHS.gameLists)
+  if (!isRecord(raw)) {
+    return { stage: 'gameLists', ok: true, message: 'Not in backup' }
+  }
+
+  let total = 0
+  if (Array.isArray(raw.favourites)) {
+    const incoming = raw.favourites.filter(isNamedListItem)
+    const next = mergeAppNameList(
+      configStore.get('games.favourites', []),
+      incoming,
+      rollbackMode
+    )
+    configStore.set('games.favourites', next)
+    total += incoming.length
+  }
+  if (Array.isArray(raw.hidden)) {
+    const incoming = raw.hidden.filter(isNamedListItem)
+    const next = mergeAppNameList(
+      configStore.get('games.hidden', []),
+      incoming,
+      rollbackMode
+    )
+    configStore.set('games.hidden', next)
+    total += incoming.length
+  }
+  if (Array.isArray(raw.shown)) {
+    const incoming = raw.shown.filter(isNamedListItem)
+    const next = mergeAppNameList(
+      configStore.get('games.shown', []),
+      incoming,
+      rollbackMode
+    )
+    configStore.set('games.shown', next)
+  }
+  if (Array.isArray(raw.recent)) {
+    const incoming = raw.recent.filter(isNamedListItem)
+    const next = mergeAppNameList(
+      configStore.get('games.recent', []),
+      incoming,
+      rollbackMode
+    )
+    configStore.set('games.recent', next)
+  }
+
+  return {
+    stage: 'gameLists',
+    ok: true,
+    message: `${total} list item(s)`
+  }
+}
+
+async function applyReadingLog(
+  zip: AdmZip,
+  rollbackMode: boolean
+): Promise<HeroicApplyStageResult> {
+  const raw = readJsonEntry(zip, FORK_BACKUP_PATHS.readingLog)
+  if (!Array.isArray(raw)) {
+    return { stage: 'readingLog', ok: true, message: 'Not in backup' }
+  }
+
+  const incoming = raw.filter(
+    (entry) =>
+      isRecord(entry) &&
+      typeof entry.id === 'string' &&
+      typeof entry.appName === 'string' &&
+      typeof entry.durationMinutes === 'number'
+  )
+
+  if (rollbackMode) {
+    const { readingLogStore } =
+      await import('backend/reading_log/electronStore')
+    readingLogStore.set('sessions', incoming as never)
+  } else {
+    const { importMergedReadingSessions } = await import('backend/reading_log')
+    importMergedReadingSessions(incoming as never)
+  }
+
+  return {
+    stage: 'readingLog',
+    ok: true,
+    message: `${incoming.length} session(s)`
+  }
+}
+
 export async function applyForkStages(
   zip: AdmZip,
   options: HeroicApplyOptions,
@@ -617,6 +836,15 @@ export async function applyForkStages(
   reconcileUpstreamApply(zip, options, local, warnings, rollbackMode)
 
   const results: HeroicApplyStageResult[] = []
+  if (options.stages.includes('uiPreferences')) {
+    results.push(applyUiPreferences(zip))
+  }
+  if (options.stages.includes('gameLists')) {
+    results.push(applyGameLists(zip, rollbackMode))
+  }
+  if (options.stages.includes('readingLog')) {
+    results.push(await applyReadingLog(zip, rollbackMode))
+  }
   if (options.stages.includes('vndbMatches')) {
     results.push(await applyVndbMatches(zip, rollbackMode))
   }

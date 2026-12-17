@@ -1,5 +1,5 @@
 import { ExecResult, GameInfo } from 'common/types'
-import { readFileSync, readdirSync } from 'graceful-fs'
+import { existsSync, readFileSync, readdirSync } from 'graceful-fs'
 import { join } from 'path'
 import { libraryStore } from './electronStores'
 import { logWarning, LogPrefix } from 'backend/logger'
@@ -7,11 +7,16 @@ import { getMigratedExecutablePath } from 'backend/utils'
 import { addShortcuts } from 'backend/shortcuts/shortcuts/shortcuts'
 import { sendFrontendMessage } from 'backend/ipc'
 import { isMac } from 'backend/constants/environment'
+import { gamesConfigPath } from 'backend/constants/paths'
+import { GameConfig } from 'backend/game_config'
+import { GlobalConfig } from 'backend/config'
+import { isWindows } from 'backend/constants/environment'
 import { LibraryManager, RunnerBackupPaths } from 'common/types/game_manager'
 import { BACKUP_PATHS } from 'backend/importExport/constants'
 import { sideloadLibraryPath } from './constants'
 import SideloadGame from './games'
 import { getExecutableDir } from './pathStyle'
+import { getVnEngineForGame, isJapaneseEngine } from 'backend/vn_engine/detect'
 import {
   backupMetadata,
   inspectMetadataBackup,
@@ -23,6 +28,44 @@ import type {
   RestoreSideloadLibraryMetadataOptions,
   RestoreSideloadLibraryMetadataResult
 } from './metadataBackup'
+
+function hasExplicitJpLocale(appName: string): boolean {
+  const configFilePath = join(gamesConfigPath, `${appName}.json`)
+  if (!existsSync(configFilePath)) {
+    return false
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(configFilePath, 'utf-8')) as Record<
+      string,
+      unknown
+    >
+    const gameSettings = parsed?.[appName]
+    return (
+      Boolean(gameSettings) &&
+      typeof gameSettings === 'object' &&
+      Object.prototype.hasOwnProperty.call(gameSettings, 'jpLocale') &&
+      (gameSettings as Record<string, unknown>).jpLocale !== undefined
+    )
+  } catch {
+    return false
+  }
+}
+
+async function applyDefaultJpLocale(appName: string): Promise<void> {
+  if (!gamesConfigPath || hasExplicitJpLocale(appName)) {
+    return
+  }
+  // On Windows the JP locale launches through Locale Emulator; without its
+  // path configured the launch is refused, so don't turn it on by default.
+  if (isWindows && !GlobalConfig.get().getSettings().localeEmulatorPath) {
+    return
+  }
+  const gameConfig = GameConfig.get(appName)
+  if (!gameConfig.config) {
+    gameConfig.config = await gameConfig.getSettings()
+  }
+  gameConfig.setSetting('jpLocale', true)
+}
 
 export default class SideloadLibraryManager implements LibraryManager {
   init = () => Promise.resolve()
@@ -112,6 +155,32 @@ export default class SideloadLibraryManager implements LibraryManager {
       void addShortcuts(new SideloadGame(app_name)).catch((error) => {
         logWarning(['Failed to add shortcuts:', error], LogPrefix.Sideload)
       })
+
+      void getVnEngineForGame(game)
+        .then(async ({ engine, isVnEngine }) => {
+          if (!isVnEngine) {
+            return
+          }
+          if (isVisualNovel === undefined) {
+            const latest = libraryStore.get('games', [])
+            const idx = latest.findIndex((value) => value.app_name === app_name)
+            if (idx !== -1 && latest[idx].isVisualNovel === undefined) {
+              const updated = [...latest]
+              updated[idx] = { ...latest[idx], isVisualNovel: true }
+              libraryStore.set('games', updated)
+              sendFrontendMessage('refreshLibrary', 'sideload')
+            }
+          }
+          if (isJapaneseEngine(engine)) {
+            await applyDefaultJpLocale(app_name)
+          }
+        })
+        .catch((error) => {
+          logWarning(
+            ['Failed to detect VN engine for sideloaded game:', error],
+            LogPrefix.Sideload
+          )
+        })
     }
 
     sendFrontendMessage('refreshLibrary', 'sideload')

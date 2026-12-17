@@ -50,7 +50,7 @@ import nileSetup from './storeManagers/nile/setup'
 import { spawn, spawnSync } from 'child_process'
 import shlex from 'shlex'
 import { isOnline } from './online_monitor'
-import { showDialogBoxModalAuto } from './dialog/dialog'
+import { notify, showDialogBoxModalAuto } from './dialog/dialog'
 import { legendarySetup } from './storeManagers/legendary/setup'
 import { libraryManagerMap } from 'backend/storeManagers'
 import { readFileSync, writeFileSync } from 'fs'
@@ -72,11 +72,17 @@ import { addRecentGame } from './recent_games/recent_games'
 import { tsStore } from './constants/key_value_stores'
 import { recordReadingSession } from './reading_log'
 import {
+  endActiveSession,
+  startActiveSession
+} from './reading_log/sessionTracker'
+import { getVndbGameMatch } from './vndb'
+import {
   registerScreenshotHotkey,
   unregisterScreenshotHotkey
 } from './screenshots'
 import { getShorekeeperConfig } from './shorekeeper/client'
 import { syncShorekeeperSaves } from './shorekeeper/saves'
+import { syncShorekeeperMetadata } from './shorekeeper/sync'
 import {
   defaultUmuPath,
   sharedWinePrefix,
@@ -269,6 +275,36 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
     status: 'launching'
   })
 
+  const vndbMatch = getVndbGameMatch(appName, runner)
+  const installDir =
+    gameInfo.install?.install_path?.trim() ||
+    (gameInfo.install?.executable?.trim()
+      ? dirname(gameInfo.install.executable.trim())
+      : null)
+  const storedTotalMinutes = tsStore.get(`${appName}.totalPlayed`, 0)
+  const artSquare =
+    gameInfo.overrides?.art_square ||
+    gameInfo.art_square ||
+    gameInfo.art_cover ||
+    vndbMatch?.imageUrl
+
+  startActiveSession({
+    appName,
+    runner,
+    title: gameInfo.overrides?.title || gameInfo.title,
+    artSquare,
+    installDir: installDir && installDir !== '.' ? installDir : null,
+    knownTitles: [
+      gameInfo.title,
+      gameInfo.overrides?.title,
+      vndbMatch?.vndbTitle,
+      vndbMatch?.originalTitle,
+      ...(vndbMatch?.aliases ?? [])
+    ],
+    storedTotalMinutes,
+    startedAt: startPlayingDate.getTime()
+  })
+
   const command = game.launch(
     logWriter,
     launchArguments,
@@ -312,12 +348,15 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
     powerDisplayId = null
   }
 
-  // Update playtime and last played date
+  // Update playtime and last played date (excluding any paused time)
   const finishedPlayingDate = new Date()
+  const endedSession = endActiveSession(appName, finishedPlayingDate.getTime())
+  const activeMs =
+    endedSession?.activeMs ??
+    Math.max(0, finishedPlayingDate.getTime() - startPlayingDate.getTime())
   tsStore.set(`${appName}.lastPlayed`, finishedPlayingDate.toISOString())
   // Playtime of this session in minutes
-  const sessionPlaytime =
-    (finishedPlayingDate.getTime() - startPlayingDate.getTime()) / 1000 / 60
+  const sessionPlaytime = activeMs / 1000 / 60
   const totalPlaytime =
     sessionPlaytime + tsStore.get(`${appName}.totalPlayed`, 0)
   tsStore.set(`${appName}.totalPlayed`, Math.floor(totalPlaytime))
@@ -326,19 +365,23 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
     runner,
     title: gameInfo.overrides?.title || gameInfo.title,
     startedAt: startPlayingDate,
-    endedAt: finishedPlayingDate
+    endedAt: finishedPlayingDate,
+    durationMinutes: sessionPlaytime
   })
 
+  const effectivePlaytimeStart = new Date(
+    finishedPlayingDate.getTime() - activeMs
+  )
   const { disablePlaytimeSync } = GlobalConfig.get().getSettings()
   if (!disablePlaytimeSync) {
     if (runner === 'gog') {
       await libraryManagerMap['gog']
         .getGame(appName)
-        .updateGOGPlaytime(startPlayingDate, finishedPlayingDate)
+        .updateGOGPlaytime(effectivePlaytimeStart, finishedPlayingDate)
     } else if (runner === 'legendary') {
       await libraryManagerMap['legendary']
         .getGame(appName)
-        .updateEpicPlaytime(startPlayingDate, finishedPlayingDate)
+        .updateEpicPlaytime(effectivePlaytimeStart, finishedPlayingDate)
     }
   } else if (runner === 'gog' || runner === 'legendary') {
     logWarning(
@@ -351,11 +394,61 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
   const skExitCfg = getShorekeeperConfig()
   if (
     skExitCfg.enabled &&
-    skExitCfg.autoSyncSaves &&
     (gameInfo.isVisualNovel || gameInfo.shorekeeper) &&
     isOnline()
   ) {
-    await syncShorekeeperSaves(appName, { resolution: 'auto' })
+    if (skExitCfg.autoSyncSaves) {
+      const saveResult = await syncShorekeeperSaves(appName, {
+        resolution: 'auto',
+        sessionStartedAt: startPlayingDate.getTime()
+      })
+      if (saveResult.status === 'no-save-folder') {
+        notify({
+          title,
+          body: i18next.t('shorekeeper.notify.noSaveFolder', {
+            defaultValue:
+              'Local save is safe, but no save folder was detected for Shorekeeper sync. Pick it once on the game page.'
+          })
+        })
+      } else if (saveResult.status === 'conflict') {
+        notify({
+          title,
+          body: i18next.t('shorekeeper.notify.saveConflict', {
+            defaultValue:
+              'Save conflict with Shorekeeper. Open the game page to choose local or server saves.'
+          })
+        })
+      } else if (saveResult.status === 'error') {
+        notify({
+          title,
+          body: i18next.t('shorekeeper.notify.saveError', {
+            defaultValue:
+              'Shorekeeper save sync failed (local save is safe): {{error}}',
+            error: saveResult.error
+          })
+        })
+      } else if (
+        saveResult.status === 'uploaded' &&
+        saveResult.discoveredSavePath
+      ) {
+        notify({
+          title,
+          body: i18next.t('shorekeeper.notify.saveAutoDetected', {
+            defaultValue:
+              'Auto-detected save folder and synced to Shorekeeper: {{path}}',
+            path: saveResult.discoveredSavePath
+          })
+        })
+      }
+    }
+    try {
+      await syncShorekeeperMetadata()
+    } catch (error) {
+      logWarning(
+        `Failed to sync Shorekeeper reading metadata for ${title}: ${error}`,
+        LogPrefix.Backend
+      )
+    }
   }
 
   if (autoSyncSaves && isOnline()) {

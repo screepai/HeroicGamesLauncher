@@ -103,18 +103,28 @@ import { configStore, tsStore } from './constants/key_value_stores'
 import { GITHUB_API } from './constants/urls'
 import { isLinux, isMac, isIntelMac, isWindows } from './constants/environment'
 import { getVndbGameMatch } from './vndb'
+import { getVndbUserLists } from './vndb/userLists'
+import { getVnEngineForGame } from './vn_engine/detect'
 import { attachOverrides } from './game_overrides'
 import {
   buildDiscordActivity,
   formatDurationForRpc as formatTotalPlayedForRPC,
   formatPlaytimeSinceInstallForRpc as formatPlaytimeSinceInstallForRPC,
+  getVndbTargetId,
   mergeDiscordRpcConfig
 } from 'common/discordRpc'
+import { formatLocalDateKey } from 'common/readingStats'
 import { parseRouteFromWindowTitle } from './discord_rpc/routeParser'
 import {
   getActiveWindowTitle,
   getGameWindowTitle
 } from './discord_rpc/windowTitle'
+import { getReadingSessions } from './reading_log'
+import {
+  getActiveElapsedMs,
+  getActiveSessionState,
+  onActiveSessionChange
+} from './reading_log/sessionTracker'
 import {
   configPath,
   fixAsarPath,
@@ -677,13 +687,53 @@ function constructAndUpdateRPC(gameInfo: GameInfo): RpcClient {
   let updateInterval: ReturnType<typeof setInterval> | undefined
   let routePollInterval: ReturnType<typeof setInterval> | undefined
   let detectedRoute: string | null = null
+  let detectedStatus: string | null = null
+  let detectedEngine: string | null = null
   let lastActivitySignature = ''
   let destroyed = false
 
-  const getSessionMinutes = () =>
-    Math.floor((Date.now() - startedAt) / 1000 / 60)
+  const VNDB_STATUS_LABELS: Record<number, string> = {
+    1: 'Playing',
+    2: 'Finished',
+    3: 'Stalled',
+    4: 'Dropped',
+    5: 'Wishlist'
+  }
+  const VNDB_STATUS_PRIORITY = [1, 2, 3, 4, 5] as const
+
+  const getActiveElapsed = () => {
+    const active = getActiveSessionState()
+    if (active && active.appName === gameInfo.app_name) {
+      return getActiveElapsedMs(gameInfo.app_name)
+    }
+    return Math.max(0, Date.now() - startedAt)
+  }
+
+  const isSessionPaused = () => {
+    const active = getActiveSessionState()
+    return Boolean(
+      active && active.appName === gameInfo.app_name && active.paused
+    )
+  }
+
+  const getSessionMinutes = () => Math.floor(getActiveElapsed() / 1000 / 60)
 
   const getCurrentTotalPlayed = () => storedTotalPlayed + getSessionMinutes()
+
+  const getTodayPlayedMinutes = () => {
+    const todayKey = formatLocalDateKey(new Date())
+    const priorTodayMinutes = getReadingSessions().reduce((sum, session) => {
+      if (
+        session.localDate === todayKey &&
+        session.appName === gameInfo.app_name &&
+        session.runner === gameInfo.runner
+      ) {
+        return sum + Math.max(0, Math.round(session.durationMinutes))
+      }
+      return sum
+    }, 0)
+    return priorTodayMinutes + getSessionMinutes()
+  }
 
   const getKnownTitles = (match: ReturnType<typeof getVndbGameMatch>) => [
     gameInfo.title,
@@ -711,14 +761,22 @@ function constructAndUpdateRPC(gameInfo: GameInfo): RpcClient {
         : null
 
     const mergedConfig = mergeDiscordRpcConfig(discordRpcConfig)
+    const activeElapsed = getActiveElapsed()
+    const paused = isSessionPaused()
+    const now = Date.now()
     const activity = buildDiscordActivity({
       gameInfo: latestGameInfo,
       vndbMatch,
       config: mergedConfig,
       route: detectedRoute,
-      startedAt,
+      startedAt: now - activeElapsed,
+      now,
       totalPlayedMinutes: getCurrentTotalPlayed(),
-      sessionPlayedMinutes: getSessionMinutes()
+      sessionPlayedMinutes: getSessionMinutes(),
+      todayPlayedMinutes: getTodayPlayedMinutes(),
+      status: detectedStatus,
+      engine: detectedEngine,
+      paused
     })
 
     if (!activity) {
@@ -818,6 +876,66 @@ function constructAndUpdateRPC(gameInfo: GameInfo): RpcClient {
     }
   }
 
+  const resolveSessionMetadata = async () => {
+    const { enableVndbIntegration, useVndbDiscordRichPresence } =
+      GlobalConfig.get().getSettings()
+    const latestGameInfo = attachOverrides(gameInfo)
+
+    const enginePromise = getVnEngineForGame(latestGameInfo)
+      .then((res) => res.engine)
+      .catch(() => null)
+
+    const statusPromise = (async (): Promise<string | null> => {
+      if (
+        !latestGameInfo.isVisualNovel ||
+        !enableVndbIntegration ||
+        !useVndbDiscordRichPresence
+      ) {
+        return null
+      }
+      const match = getVndbGameMatch(
+        latestGameInfo.app_name,
+        latestGameInfo.runner
+      )
+      const targetId = getVndbTargetId(match)
+      if (!targetId) {
+        return null
+      }
+      try {
+        const lists = await getVndbUserLists()
+        const entry = lists.entries.find(
+          (item) =>
+            item.id === targetId ||
+            (match?.vndbId ? item.id === match.vndbId : false)
+        )
+        if (!entry) {
+          return null
+        }
+        for (const statusId of VNDB_STATUS_PRIORITY) {
+          if (entry.labelIds.includes(statusId)) {
+            return VNDB_STATUS_LABELS[statusId]
+          }
+        }
+        return null
+      } catch {
+        return null
+      }
+    })()
+
+    const [engine, status] = await Promise.all([enginePromise, statusPromise])
+    if (destroyed) {
+      return
+    }
+    const changed = engine !== detectedEngine || status !== detectedStatus
+    detectedEngine = engine
+    detectedStatus = status
+    if (changed && client.user) {
+      await updateActivity()
+    }
+  }
+
+  void resolveSessionMetadata()
+
   client.on('ready', async () => {
     await updateActivity(true)
     if (updateInterval) {
@@ -833,11 +951,21 @@ function constructAndUpdateRPC(gameInfo: GameInfo): RpcClient {
     }
   })
 
+  const unsubscribeSession = onActiveSessionChange((session) => {
+    if (destroyed) {
+      return
+    }
+    if (session && session.appName === gameInfo.app_name) {
+      void updateActivity()
+    }
+  })
+
   client.login()
   logInfo('Started Discord Rich Presence', LogPrefix.Backend)
   return {
     destroy() {
       destroyed = true
+      unsubscribeSession()
       if (updateInterval) {
         clearInterval(updateInterval)
       }

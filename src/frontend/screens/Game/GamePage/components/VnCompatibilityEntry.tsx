@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { Button, DetailList, SettingsCard } from 'frontend/components/UI'
+import { Badge, Button, DetailList, SettingsCard } from 'frontend/components/UI'
 import type { DetailItem } from 'frontend/components/UI/DetailList'
 import type {
   VnCompatibilityEntry as CompatibilityEntry,
@@ -7,6 +7,27 @@ import type {
 } from 'common/types/vnCompatibility'
 
 export type CodecActionState = 'hidden' | 'shared-prefix' | 'busy' | 'ready'
+
+export function CompatibilityBadge({ value }: { value: string }) {
+  const { t } = useTranslation('gamepage')
+
+  if (value.includes('✅')) {
+    return <Badge variant="success">{t('compatibility.works', 'Works')}</Badge>
+  }
+  if (value.includes('⚠')) {
+    return (
+      <Badge variant="warning">
+        {t('compatibility.works-issues', 'Works with issues')}
+      </Badge>
+    )
+  }
+  if (value.includes('❌')) {
+    return <Badge variant="error">{t('compatibility.broken', 'Broken')}</Badge>
+  }
+  return (
+    <Badge variant="neutral">{t('compatibility.unknown', 'Unknown')}</Badge>
+  )
+}
 
 const winePrefixesUrl = 'https://www.vnwiki.xyz/linux/wineprefixes.html'
 const specialCodecsUrl = 'https://www.vnwiki.xyz/linux/special-codecs.html'
@@ -105,15 +126,18 @@ export default function VnCompatibilityEntry({
   entry: CompatibilityEntry
   prefixSetup: VnCompatibilityPrefixSetup | undefined
   codecAction: CodecActionState
-  onInstallCodecs: (prefix: string, codecs: string[]) => void
+  onInstallCodecs: (codecs: string[]) => void
 }) {
   const { t } = useTranslation('gamepage')
 
   const items: DetailItem[] = [
-    { label: t('compatibility.linux', 'Linux'), value: entry.linux || '❓' },
+    {
+      label: t('compatibility.linux', 'Linux'),
+      value: <CompatibilityBadge value={entry.linux} />
+    },
     {
       label: t('compatibility.steam-deck', 'Steam Deck'),
-      value: entry.steamDeck || '❓'
+      value: <CompatibilityBadge value={entry.steamDeck} />
     }
   ]
   if (entry.engine) {
@@ -140,7 +164,7 @@ export default function VnCompatibilityEntry({
         prefix={entry.winePrefix}
         setup={prefixSetup}
         codecAction={prefixSetup?.specialCodecs.length ? codecAction : 'hidden'}
-        onInstallCodecs={(codecs) => onInstallCodecs(entry.winePrefix, codecs)}
+        onInstallCodecs={onInstallCodecs}
       />
       {entry.notes.length > 0 && (
         <ul className="vnCompatibilityNotes">

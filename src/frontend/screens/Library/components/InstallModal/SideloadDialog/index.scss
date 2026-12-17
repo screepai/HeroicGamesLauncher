@@ -426,3 +426,14 @@
     flex-wrap: wrap;
   }
 }
+
+.sideloadEngineHint {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--on-panel-muted);
+  text-align: start;
+}
+
+.sideloadMetadataForm .sideloadEngineHint {
+  margin-block-start: calc(var(--space-xs) * -1);
+}

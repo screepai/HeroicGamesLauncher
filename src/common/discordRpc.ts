@@ -1,13 +1,118 @@
+// Adapted from Shiori (https://github.com/lennmoe/shiori), MIT License, Copyright (c) 2026 len.
+
 import type { GameInfo } from './types'
 import {
   DEFAULT_DISCORD_RPC_CONFIG,
   type DiscordRpcConfig,
-  type DiscordRpcPrivacyMode
+  type DiscordRpcCustomButton,
+  type DiscordRpcPrivacyMode,
+  type DiscordRpcTimerMode
 } from './types/discordRpc'
 import type { VndbGameMatch } from './types/vndb'
 
 export const DISCORD_RPC_PLACEHOLDER_IMAGE =
   'https://github.com/screepai/HeroicGamesLauncher/blob/main/public/imagekey.png?raw=true'
+
+export interface DiscordRpcTokenDescriptor {
+  token: string
+  description: string
+  sample: string
+}
+
+export const DISCORD_RPC_TOKENS: readonly DiscordRpcTokenDescriptor[] = [
+  {
+    token: 'title',
+    description: 'Resolved display title (VNDB, original, or game title)',
+    sample: 'Senren＊Banka'
+  },
+  {
+    token: 'romanized',
+    description: 'Romanized VNDB title (falls back to game title)',
+    sample: 'Senren＊Banka'
+  },
+  {
+    token: 'original',
+    description: 'Original (Japanese) VNDB title',
+    sample: '千恋＊万花'
+  },
+  {
+    token: 'developer',
+    description: 'VNDB developer summary',
+    sample: 'Yuzusoft'
+  },
+  {
+    token: 'route',
+    description: 'Current route or chapter detected from the game window title',
+    sample: 'Murasame Route'
+  },
+  {
+    token: 'chapter',
+    description: 'Alias for {route}',
+    sample: 'Murasame Route'
+  },
+  {
+    token: 'routeOrDeveloper',
+    description: 'Current route if detected, otherwise the developer',
+    sample: 'Murasame Route'
+  },
+  {
+    token: 'totalPlayed',
+    description: 'Total time played for this game',
+    sample: '35h11m'
+  },
+  {
+    token: 'sessionPlayed',
+    description: 'Time played in the current session',
+    sample: '1h20m'
+  },
+  {
+    token: 'today',
+    description: 'Time played today for this game',
+    sample: '1h20m'
+  },
+  {
+    token: 'playtimeSummary',
+    description: 'Total playtime with install date summary',
+    sample: 'Played for 35h11m since Jan 2, 2026'
+  },
+  {
+    token: 'progress',
+    description:
+      'Estimated completion percentage vs. VNDB length (hidden at 100%+)',
+    sample: '78%'
+  },
+  {
+    token: 'length',
+    description: 'VNDB estimated reading length',
+    sample: '45h'
+  },
+  {
+    token: 'rating',
+    description: 'VNDB community rating out of 10',
+    sample: '8.30/10'
+  },
+  {
+    token: 'status',
+    description:
+      "User's VNDB list status (Playing, Finished, Stalled, Dropped, Wishlist)",
+    sample: 'Playing'
+  },
+  {
+    token: 'engine',
+    description: 'Detected visual novel engine',
+    sample: 'SiglusEngine'
+  },
+  {
+    token: 'year',
+    description: 'Release year from VNDB',
+    sample: '2016'
+  },
+  {
+    token: 'vndb',
+    description: 'VNDB page URL for this visual novel',
+    sample: 'https://vndb.org/v19073'
+  }
+]
 
 const VNDB_LENGTH_LABELS: Record<number, string> = {
   1: 'Very short (<2h)',
@@ -16,6 +121,8 @@ const VNDB_LENGTH_LABELS: Record<number, string> = {
   4: 'Long (30-50h)',
   5: 'Very long (>50h)'
 }
+
+const TEMPLATE_SEPARATORS = [' - ', ' — ', '•', '·', '|', '・'] as const
 
 export interface DiscordActivityButton {
   label: string
@@ -31,6 +138,8 @@ export interface DiscordActivityPayload {
   statusDisplayType: number
   largeImageKey: string
   largeImageText: string
+  smallImageKey?: string
+  smallImageText?: string
   buttons?: DiscordActivityButton[]
 }
 
@@ -49,8 +158,13 @@ export interface BuildDiscordActivityInput {
   privacy?: DiscordRpcPrivacyMode
   route?: string | null
   startedAt: number
+  now?: number
   totalPlayedMinutes: number
   sessionPlayedMinutes: number
+  todayPlayedMinutes?: number | null
+  status?: string | null
+  engine?: string | null
+  paused?: boolean
 }
 
 export function mergeDiscordRpcConfig(
@@ -60,6 +174,19 @@ export function mergeDiscordRpcConfig(
     ...DEFAULT_DISCORD_RPC_CONFIG,
     ...(config ?? {})
   }
+}
+
+export function resolveDiscordTimerMode(
+  config: Pick<DiscordRpcConfig, 'timerMode' | 'showElapsedTimer'>
+): DiscordRpcTimerMode {
+  if (
+    config.timerMode === 'session' ||
+    config.timerMode === 'total' ||
+    config.timerMode === 'off'
+  ) {
+    return config.timerMode
+  }
+  return config.showElapsedTimer ? 'session' : 'off'
 }
 
 export function formatDurationForRpc(mins: number): string {
@@ -157,12 +284,7 @@ function resolveTitle(
 }
 
 function clampDiscordField(value: string): string | undefined {
-  const cleaned = value
-    .replace(/\s*[•|—-]\s*(?=[•|—-]\s*|$)/g, ' ')
-    .replace(/^\s*[•|—-]+\s*/, '')
-    .replace(/\s*[•|—-]+\s*$/, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim()
+  const cleaned = value.replace(/\s{2,}/g, ' ').trim()
 
   if (!cleaned) {
     return undefined
@@ -180,11 +302,32 @@ function formatProgressForRpc(
   if (!lengthMinutes || lengthMinutes <= 0) {
     return ''
   }
-  const percent = Math.min(
-    100,
-    Math.round((Math.max(0, totalPlayedMinutes) / lengthMinutes) * 100)
-  )
+  const safePlayed = Math.max(0, totalPlayedMinutes)
+  if (safePlayed >= lengthMinutes) {
+    return ''
+  }
+  const percent = Math.floor((safePlayed / lengthMinutes) * 100)
+  if (percent >= 100) {
+    return ''
+  }
   return `${percent}%`
+}
+
+function formatYearForRpc(match?: VndbGameMatch | null): string {
+  const released = match?.released?.trim()
+  if (!released) {
+    return ''
+  }
+  const yearMatch = /^(\d{4})/.exec(released)
+  return yearMatch ? yearMatch[1] : ''
+}
+
+function capitalizeStatus(status?: string | null): string {
+  const trimmed = status?.trim()
+  if (!trimmed) {
+    return ''
+  }
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1)
 }
 
 function formatRatingForRpc(match?: VndbGameMatch | null): string {
@@ -205,20 +348,172 @@ function formatLengthForRpc(match?: VndbGameMatch | null): string {
   return ''
 }
 
+function splitTemplateSegments(
+  template: string
+): Array<{ sep: string; segment: string }> {
+  const out: Array<{ sep: string; segment: string }> = []
+  let sep = ''
+  let rest = template
+
+  while (true) {
+    let bestIndex = -1
+    let bestSep = ''
+    for (const candidate of TEMPLATE_SEPARATORS) {
+      const idx = rest.indexOf(candidate)
+      if (idx !== -1 && (bestIndex === -1 || idx < bestIndex)) {
+        bestIndex = idx
+        bestSep = candidate
+      }
+    }
+    if (bestIndex === -1) {
+      out.push({ sep, segment: rest })
+      return out
+    }
+    out.push({ sep, segment: rest.slice(0, bestIndex) })
+    sep = bestSep
+    rest = rest.slice(bestIndex + bestSep.length)
+  }
+}
+
+function fillTemplateSegment(
+  segment: string,
+  tokens: Record<string, string>
+): string | null {
+  let out = ''
+  let known = 0
+  let filled = 0
+  let rest = segment
+
+  while (true) {
+    const open = rest.indexOf('{')
+    if (open === -1) {
+      out += rest
+      break
+    }
+    out += rest.slice(0, open)
+    const after = rest.slice(open + 1)
+    const close = after.indexOf('}')
+    if (close === -1) {
+      out += rest.slice(open)
+      break
+    }
+    const key = after.slice(0, close)
+    if (Object.prototype.hasOwnProperty.call(tokens, key)) {
+      const value = tokens[key]
+      known += 1
+      if (value.length > 0) {
+        filled += 1
+      }
+      out += value
+    } else {
+      out += rest.slice(open, open + close + 2)
+    }
+    rest = after.slice(close + 1)
+  }
+
+  const normalized = out.trim().split(/\s+/).filter(Boolean).join(' ')
+  if (!normalized || (known > 0 && filled === 0)) {
+    return null
+  }
+  return normalized
+}
+
+function fillDiscordTemplate(
+  template: string,
+  tokens: Record<string, string>
+): string {
+  if (!template.trim()) {
+    return ''
+  }
+
+  let out = ''
+  for (const { sep, segment } of splitTemplateSegments(template)) {
+    const text = fillTemplateSegment(segment, tokens)
+    if (!text) {
+      continue
+    }
+    if (out.length > 0) {
+      out += sep === '・' ? '・' : ` ${sep.trim()} `
+    }
+    out += text
+  }
+  return out
+}
+
 export function renderDiscordTemplate(
   template: string,
   tokens: Record<string, string>
 ): string | undefined {
-  if (!template.trim()) {
-    return undefined
-  }
-  const rendered = template.replace(
-    /\{([a-zA-Z0-9_]+)\}/g,
-    (_match, key: string) => {
-      return tokens[key] ?? ''
+  const filled = fillDiscordTemplate(template, tokens)
+  return clampDiscordField(filled)
+}
+
+function resolveDiscordButtons(
+  customButtons: DiscordRpcCustomButton[] | undefined,
+  tokens: Record<string, string>,
+  showVndbButton: boolean,
+  vndbId: string | null
+): DiscordActivityButton[] | undefined {
+  const validCustom: DiscordActivityButton[] = []
+  for (const button of customButtons ?? []) {
+    if (validCustom.length >= 2) {
+      break
     }
-  )
-  return clampDiscordField(rendered)
+    const rawLabel = fillDiscordTemplate(button.label ?? '', tokens)
+    const label = Array.from(rawLabel).slice(0, 32).join('').trim()
+    const url = fillDiscordTemplate(button.url ?? '', tokens).replace(
+      /\s+/g,
+      ''
+    )
+    const isHttpUrl = url.startsWith('https://') || url.startsWith('http://')
+    if (label && isHttpUrl) {
+      validCustom.push({ label, url })
+    }
+  }
+
+  if (validCustom.length > 0) {
+    return validCustom
+  }
+
+  if (showVndbButton && vndbId) {
+    return [{ label: 'View on VNDB', url: `https://vndb.org/${vndbId}` }]
+  }
+
+  return undefined
+}
+
+function resolveSmallIcon(
+  smallIcon: string,
+  smallTextTemplate: string,
+  tokens: Record<string, string>
+): { smallImageKey?: string; smallImageText?: string } {
+  const trimmedIcon = smallIcon.trim()
+  if (!trimmedIcon) {
+    return {}
+  }
+
+  let smallImageKey: string | undefined
+  if (trimmedIcon === 'app') {
+    smallImageKey = DISCORD_RPC_PLACEHOLDER_IMAGE
+  } else if (
+    trimmedIcon.startsWith('https://') ||
+    trimmedIcon.startsWith('http://')
+  ) {
+    smallImageKey = trimmedIcon
+  } else {
+    return {}
+  }
+
+  const trimmedTextTemplate = smallTextTemplate.trim()
+  const smallImageText =
+    trimmedIcon === 'app' && !trimmedTextTemplate
+      ? 'Heroic'
+      : renderDiscordTemplate(smallTextTemplate, tokens)
+
+  return {
+    smallImageKey,
+    ...(smallImageText ? { smallImageText } : {})
+  }
 }
 
 export function buildDiscordActivity(
@@ -232,6 +527,7 @@ export function buildDiscordActivity(
   }
 
   const config = mergeDiscordRpcConfig(input.config)
+  const timerMode = resolveDiscordTimerMode(config)
   const gameTitle = input.gameInfo.overrides?.title || input.gameInfo.title
   const vndbMatch = input.vndbMatch ?? null
   const title = resolveTitle(gameTitle, vndbMatch, config.titleSource)
@@ -255,7 +551,10 @@ export function buildDiscordActivity(
     return {
       name: title,
       type: 0,
-      ...(config.showElapsedTimer ? { startTimestamp: input.startedAt } : {}),
+      ...(timerMode !== 'off' && !input.paused
+        ? { startTimestamp: input.startedAt }
+        : {}),
+      ...(input.paused ? { state: 'Paused' } : {}),
       statusDisplayType: 0,
       largeImageKey: DISCORD_RPC_PLACEHOLDER_IMAGE,
       largeImageText: title
@@ -268,6 +567,12 @@ export function buildDiscordActivity(
     : ''
   const totalPlayed = formatDurationForRpc(input.totalPlayedMinutes)
   const sessionPlayed = formatDurationForRpc(input.sessionPlayedMinutes)
+  const today =
+    typeof input.todayPlayedMinutes === 'number' &&
+    Number.isFinite(input.todayPlayedMinutes) &&
+    input.todayPlayedMinutes > 0
+      ? formatDurationForRpc(input.todayPlayedMinutes)
+      : ''
   const playtimeSummary = formatPlaytimeSinceInstallForRpc(
     input.totalPlayedMinutes,
     input.gameInfo.install?.installed_at
@@ -275,42 +580,79 @@ export function buildDiscordActivity(
   const progress = formatProgressForRpc(input.totalPlayedMinutes, vndbMatch)
   const rating = formatRatingForRpc(vndbMatch)
   const length = formatLengthForRpc(vndbMatch)
+  const status = capitalizeStatus(input.status)
+  const engine = input.engine?.trim() ?? ''
+  const year = formatYearForRpc(vndbMatch)
+  const original = vndbMatch?.originalTitle?.trim() ?? ''
+  const romanized = vndbMatch?.vndbTitle?.trim() || gameTitle
+  const targetVndbId = getVndbTargetId(vndbMatch)
+  const vndb = targetVndbId ? `https://vndb.org/${targetVndbId}` : ''
 
   const tokens: Record<string, string> = {
     title,
+    romanized,
+    original,
     developer,
     route,
     chapter: route,
     routeOrDeveloper: route || developer,
     totalPlayed,
     sessionPlayed,
+    today,
     playtimeSummary,
     progress,
     rating,
-    length
+    length,
+    status,
+    engine,
+    year,
+    vndb
   }
 
+  const name = renderDiscordTemplate(config.nameTemplate, tokens) ?? title
   const details = renderDiscordTemplate(config.detailsTemplate, tokens)
-  const state = renderDiscordTemplate(config.stateTemplate, tokens)
+  const rawState = renderDiscordTemplate(config.stateTemplate, tokens)
+  const state = input.paused
+    ? clampDiscordField(rawState ? `Paused • ${rawState}` : 'Paused')
+    : rawState
   const largeImageText =
     (hasValidCover
       ? renderDiscordTemplate(config.largeImageTextTemplate, tokens)
       : undefined) ?? (hasValidCover ? title : 'Heroic Games Launcher')
 
-  const vndbId = config.showVndbButton ? getVndbTargetId(vndbMatch) : null
-  const buttons: DiscordActivityButton[] | undefined = vndbId
-    ? [{ label: 'View on VNDB', url: `https://vndb.org/${vndbId}` }]
-    : undefined
+  const smallIconFields = resolveSmallIcon(
+    config.smallIcon,
+    config.smallTextTemplate,
+    tokens
+  )
+
+  const buttons = resolveDiscordButtons(
+    config.buttons,
+    tokens,
+    config.showVndbButton,
+    targetVndbId
+  )
+
+  const now = input.now ?? Date.now()
+  let startTimestamp: number | undefined
+  if (!input.paused) {
+    if (timerMode === 'total') {
+      startTimestamp = now - Math.max(0, input.totalPlayedMinutes) * 60_000
+    } else if (timerMode === 'session') {
+      startTimestamp = input.startedAt
+    }
+  }
 
   return {
-    name: title,
+    name,
     type: 0,
-    ...(config.showElapsedTimer ? { startTimestamp: input.startedAt } : {}),
+    ...(startTimestamp !== undefined ? { startTimestamp } : {}),
     ...(details ? { details } : {}),
     ...(state ? { state } : {}),
     statusDisplayType: 0,
     largeImageKey,
     largeImageText,
+    ...smallIconFields,
     ...(buttons ? { buttons } : {})
   }
 }

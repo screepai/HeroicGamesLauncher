@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { detectFolderEngine } from './engine.mjs'
 import { createShorekeeperServer, ensureToken } from './server.mjs'
 
 async function startTestServer() {
@@ -407,6 +408,447 @@ test('archive upload streaming, server-side extraction, unwrap, and archive clea
     )
   } finally {
     await rm(stageRoot, { recursive: true, force: true })
+    await ctx.close()
+  }
+})
+
+test('config backup upload, list, download, delete, and filename validation', async () => {
+  const ctx = await startTestServer()
+  const headers = {
+    Authorization: `Bearer ${ctx.token}`,
+    'X-Heroic-Device': 'demiurge',
+    'X-Shorekeeper-Platform': 'linux',
+    'X-Shorekeeper-Version': '3.0.0-beta.3',
+    'X-Shorekeeper-Stages': 'globalSettings,uiPreferences,gameLists,readingLog'
+  }
+  try {
+    // Reject traversal and non-zip names
+    const badTraversal = await fetch(
+      `${ctx.baseUrl}/api/backups/${encodeURIComponent('../escape.zip')}`,
+      { method: 'PUT', headers, body: Buffer.from('bad') }
+    )
+    assert.equal(badTraversal.status, 400)
+
+    const badExt = await fetch(
+      `${ctx.baseUrl}/api/backups/${encodeURIComponent('config.json')}`,
+      { method: 'PUT', headers, body: Buffer.from('{}') }
+    )
+    assert.equal(badExt.status, 400)
+
+    const payload = Buffer.from('PK\x03\x04FAKE-HEROIC-BACKUP-ZIP')
+    const fileName = 'heroic-demiurge-2026-12-17.zip'
+    const putRes = await fetch(
+      `${ctx.baseUrl}/api/backups/${encodeURIComponent(fileName)}`,
+      { method: 'PUT', headers, body: payload }
+    )
+    assert.equal(putRes.status, 201)
+    const created = await putRes.json()
+    assert.equal(created.fileName, fileName)
+    assert.equal(created.deviceName, 'demiurge')
+    assert.equal(created.platform, 'linux')
+    assert.deepEqual(created.stages, [
+      'globalSettings',
+      'uiPreferences',
+      'gameLists',
+      'readingLog'
+    ])
+
+    const listRes = await fetch(`${ctx.baseUrl}/api/backups`, { headers })
+    assert.equal(listRes.status, 200)
+    const listBody = await listRes.json()
+    assert.equal(listBody.items.length, 1)
+    assert.equal(listBody.items[0].fileName, fileName)
+
+    const dlRes = await fetch(
+      `${ctx.baseUrl}/api/backups/${encodeURIComponent(fileName)}`,
+      { headers }
+    )
+    assert.equal(dlRes.status, 200)
+    assert.deepEqual(Buffer.from(await dlRes.arrayBuffer()), payload)
+
+    const delRes = await fetch(
+      `${ctx.baseUrl}/api/backups/${encodeURIComponent(fileName)}`,
+      { method: 'DELETE', headers }
+    )
+    assert.equal(delRes.status, 200)
+
+    const afterList = await (
+      await fetch(`${ctx.baseUrl}/api/backups`, { headers })
+    ).json()
+    assert.equal(afterList.items.length, 0)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('metadata lastPlayedDevice merge: newer wins, older/equal keeps, old data stays valid', async () => {
+  const ctx = await startTestServer()
+  try {
+    // Seed legacy metadata.json without lastPlayedDevice
+    await writeFile(
+      path.join(ctx.dataDir, 'metadata.json'),
+      JSON.stringify({
+        version: 1,
+        updatedAt: '2026-02-01T00:00:00.000Z',
+        playtime: {
+          legacyGame: {
+            firstPlayed: '2026-01-01T00:00:00.000Z',
+            lastPlayed: '2026-02-01T00:00:00.000Z',
+            totalPlayed: 30
+          }
+        }
+      }),
+      'utf8'
+    )
+
+    const postMeta = async (device, playtime) => {
+      const res = await fetch(`${ctx.baseUrl}/api/metadata`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${ctx.token}`,
+          'X-Heroic-Device': device,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ playtime })
+      })
+      assert.equal(res.status, 200)
+      return res.json()
+    }
+
+    // Older incoming for legacyGame keeps existing without adding lastPlayedDevice;
+    // brand new clannad with lastPlayed sets lastPlayedDevice = kagari.
+    const m1 = await postMeta('kagari', {
+      legacyGame: {
+        lastPlayed: '2026-01-15T00:00:00.000Z',
+        totalPlayed: 10
+      },
+      clannad: {
+        firstPlayed: '2026-03-01T09:00:00.000Z',
+        lastPlayed: '2026-03-01T10:00:00.000Z',
+        totalPlayed: 60
+      }
+    })
+    assert.equal(m1.playtime.legacyGame.lastPlayed, '2026-02-01T00:00:00.000Z')
+    assert.equal(m1.playtime.legacyGame.lastPlayedDevice, undefined)
+    assert.equal(m1.playtime.clannad.lastPlayed, '2026-03-01T10:00:00.000Z')
+    assert.equal(m1.playtime.clannad.lastPlayedDevice, 'kagari')
+
+    // Newer incoming from demiurge wins for both clannad and legacyGame
+    const m2 = await postMeta('demiurge', {
+      legacyGame: {
+        lastPlayed: '2026-03-02T12:00:00.000Z',
+        totalPlayed: 45
+      },
+      clannad: {
+        lastPlayed: '2026-03-02T12:00:00.000Z',
+        totalPlayed: 90
+      }
+    })
+    assert.equal(m2.playtime.legacyGame.lastPlayedDevice, 'demiurge')
+    assert.equal(m2.playtime.clannad.lastPlayed, '2026-03-02T12:00:00.000Z')
+    assert.equal(m2.playtime.clannad.lastPlayedDevice, 'demiurge')
+
+    // Older incoming from kagari keeps demiurge
+    const m3 = await postMeta('kagari', {
+      clannad: {
+        lastPlayed: '2026-03-01T20:00:00.000Z',
+        totalPlayed: 80
+      }
+    })
+    assert.equal(m3.playtime.clannad.lastPlayed, '2026-03-02T12:00:00.000Z')
+    assert.equal(m3.playtime.clannad.lastPlayedDevice, 'demiurge')
+
+    // Equal timestamp from kagari also keeps demiurge
+    const m4 = await postMeta('kagari', {
+      clannad: {
+        lastPlayed: '2026-03-02T12:00:00.000Z',
+        totalPlayed: 90
+      }
+    })
+    assert.equal(m4.playtime.clannad.lastPlayedDevice, 'demiurge')
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('catalog engine detection: KiriKiri, nested subfolder, Unity isVnEngine false, helper skipped, and unchanged folder not rescanned', async () => {
+  const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'shorekeeper-engine-'))
+  const libraryDir = path.join(tmpRoot, 'vns')
+  const dataDir = path.join(tmpRoot, 'data')
+
+  // 1) KiriKiri folder (data.xp3 + exe)
+  await mkdir(path.join(libraryDir, 'KiriVN'), { recursive: true })
+  await writeFile(path.join(libraryDir, 'KiriVN', 'KiriVN.exe'), 'EXE')
+  await writeFile(path.join(libraryDir, 'KiriVN', 'data.xp3'), 'XP3')
+
+  // 2) One level down subfolder with exe + data.xp3
+  await mkdir(path.join(libraryDir, 'NestedKiri', 'inner'), {
+    recursive: true
+  })
+  await writeFile(
+    path.join(libraryDir, 'NestedKiri', 'inner', 'Game.exe'),
+    'EXE'
+  )
+  await writeFile(
+    path.join(libraryDir, 'NestedKiri', 'inner', 'data.xp3'),
+    'XP3'
+  )
+
+  // 3) Unity folder -> engine: 'Unity', isVnEngine: false
+  await mkdir(path.join(libraryDir, 'UnityTitle', 'UnityTitle_Data'), {
+    recursive: true
+  })
+  await writeFile(path.join(libraryDir, 'UnityTitle', 'UnityTitle.exe'), 'EXE')
+  await writeFile(path.join(libraryDir, 'UnityTitle', 'UnityPlayer.dll'), 'DLL')
+  await writeFile(
+    path.join(
+      libraryDir,
+      'UnityTitle',
+      'UnityTitle_Data',
+      'globalgamemanagers'
+    ),
+    'UNITY'
+  )
+
+  // 4) Helper exe only -> skipped
+  await mkdir(path.join(libraryDir, 'HelperOnly'), { recursive: true })
+  await writeFile(path.join(libraryDir, 'HelperOnly', 'unins000.exe'), 'UNINS')
+  await writeFile(path.join(libraryDir, 'HelperOnly', 'data.xp3'), 'XP3')
+
+  // 5) Archive -> engine: null, isVnEngine: false
+  await writeFile(path.join(libraryDir, 'ArchivedVN.zip'), 'PK-ZIP')
+
+  const scannedFolders = []
+  const token = await ensureToken(dataDir)
+  const server = createShorekeeperServer({
+    libraryDir,
+    dataDir,
+    token,
+    hostName: 'shorekeeper-engine-test',
+    detectEngine: async (folder, exeRelPath) => {
+      scannedFolders.push(path.basename(folder))
+      return detectFolderEngine(folder, exeRelPath)
+    }
+  })
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const baseUrl = `http://127.0.0.1:${server.address().port}`
+  const headers = { Authorization: `Bearer ${token}` }
+
+  try {
+    const res1 = await fetch(`${baseUrl}/api/catalog`, { headers })
+    assert.equal(res1.status, 200)
+    const cat1 = await res1.json()
+    const byTitle = (items, title) => items.find((g) => g.title === title)
+
+    assert.equal(byTitle(cat1.items, 'KiriVN')?.engine, 'KiriKiri')
+    assert.equal(byTitle(cat1.items, 'KiriVN')?.isVnEngine, true)
+
+    assert.equal(byTitle(cat1.items, 'NestedKiri')?.engine, 'KiriKiri')
+    assert.equal(byTitle(cat1.items, 'NestedKiri')?.isVnEngine, true)
+
+    assert.equal(byTitle(cat1.items, 'UnityTitle')?.engine, 'Unity')
+    assert.equal(byTitle(cat1.items, 'UnityTitle')?.isVnEngine, false)
+
+    assert.equal(byTitle(cat1.items, 'HelperOnly')?.engine, null)
+    assert.equal(byTitle(cat1.items, 'HelperOnly')?.isVnEngine, false)
+
+    assert.equal(byTitle(cat1.items, 'ArchivedVN')?.engine, null)
+    assert.equal(byTitle(cat1.items, 'ArchivedVN')?.isVnEngine, false)
+
+    const countAfterFirst = scannedFolders.length
+    assert.equal(countAfterFirst, 4)
+
+    // Second catalog read with no changes -> zero engine rescans
+    const res2 = await fetch(`${baseUrl}/api/catalog`, { headers })
+    assert.equal(res2.status, 200)
+    assert.equal(scannedFolders.length, countAfterFirst)
+
+    // Add a brand new folder -> bumps libraryDir mtime, but unchanged folders are NOT rescanned
+    await mkdir(path.join(libraryDir, 'RenPyVN', 'game'), { recursive: true })
+    await writeFile(path.join(libraryDir, 'RenPyVN', 'RenPyVN.exe'), 'EXE')
+    await writeFile(
+      path.join(libraryDir, 'RenPyVN', 'game', 'script.rpyc'),
+      'RPYC'
+    )
+
+    const res3 = await fetch(`${baseUrl}/api/catalog`, { headers })
+    assert.equal(res3.status, 200)
+    const cat3 = await res3.json()
+    assert.equal(byTitle(cat3.items, 'RenPyVN')?.engine, "Ren'Py")
+    assert.equal(byTitle(cat3.items, 'RenPyVN')?.isVnEngine, true)
+    assert.equal(byTitle(cat3.items, 'KiriVN')?.engine, 'KiriKiri')
+    assert.deepEqual(scannedFolders.slice(countAfterFirst), ['RenPyVN'])
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+    await rm(tmpRoot, { recursive: true, force: true })
+  }
+})
+
+test('metadata customCategories LWW: move A->B beats older membership, tombstones, re-add, old-client compat, order and sync mode', async () => {
+  const ctx = await startTestServer()
+  const postMeta = async (device, body) => {
+    const res = await fetch(`${ctx.baseUrl}/api/metadata`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${ctx.token}`,
+        'X-Heroic-Device': device,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(body)
+    })
+    assert.equal(res.status, 200)
+    return res.json()
+  }
+
+  try {
+    // 1) Initial membership on device1: game1 in Playing at T1
+    const m1 = await postMeta('device1', {
+      categoryMembership: {
+        Playing: {
+          'sk-clannad_sideload': {
+            member: true,
+            updatedAt: '2026-06-01T10:00:00.000Z',
+            device: 'device1'
+          }
+        },
+        Finished: {}
+      },
+      categoryTombstones: {},
+      customCategoriesOrder: ['Playing', 'Finished'],
+      categoriesOrderUpdatedAt: '2026-06-01T10:00:00.000Z',
+      vndbLabelCategorySyncMode: 'ask',
+      vndbLabelCategorySyncModeUpdatedAt: '2026-06-01T10:00:00.000Z'
+    })
+    assert.deepEqual(m1.customCategories, {
+      Playing: ['sk-clannad_sideload'],
+      Finished: []
+    })
+    assert.deepEqual(m1.customCategoriesOrder, ['Playing', 'Finished'])
+    assert.equal(m1.vndbLabelCategorySyncMode, 'ask')
+
+    // 2) Device1 moves game1 from Playing -> Finished at T2
+    const m2 = await postMeta('device1', {
+      categoryMembership: {
+        Playing: {
+          'sk-clannad_sideload': {
+            member: false,
+            updatedAt: '2026-06-01T11:00:00.000Z',
+            device: 'device1'
+          }
+        },
+        Finished: {
+          'sk-clannad_sideload': {
+            member: true,
+            updatedAt: '2026-06-01T11:00:00.000Z',
+            device: 'device1'
+          }
+        }
+      },
+      categoryTombstones: {}
+    })
+    assert.deepEqual(m2.customCategories, {
+      Playing: [],
+      Finished: ['sk-clannad_sideload']
+    })
+
+    // 3) Device2 sends older membership (still in Playing at T1) -> game stays only in Finished
+    const m3 = await postMeta('device2', {
+      categoryMembership: {
+        Playing: {
+          'sk-clannad_sideload': {
+            member: true,
+            updatedAt: '2026-06-01T10:00:00.000Z',
+            device: 'device2'
+          }
+        }
+      },
+      categoryTombstones: {}
+    })
+    assert.deepEqual(m3.customCategories, {
+      Playing: [],
+      Finished: ['sk-clannad_sideload']
+    })
+
+    // 4) Device1 deletes Playing at T3 and updates order + sync mode -> Playing removed
+    const m4 = await postMeta('device1', {
+      categoryMembership: {},
+      categoryTombstones: {
+        Playing: '2026-06-01T12:00:00.000Z'
+      },
+      customCategoriesOrder: ['Finished'],
+      categoriesOrderUpdatedAt: '2026-06-01T12:00:00.000Z',
+      vndbLabelCategorySyncMode: 'automatic',
+      vndbLabelCategorySyncModeUpdatedAt: '2026-06-01T12:00:00.000Z'
+    })
+    assert.deepEqual(m4.customCategories, {
+      Finished: ['sk-clannad_sideload']
+    })
+    assert.deepEqual(m4.customCategoriesOrder, ['Finished'])
+    assert.equal(m4.vndbLabelCategorySyncMode, 'automatic')
+
+    // 5) Device2 sends older membership for deleted Playing (T2 < T3) + older order + older sync mode -> stays deleted
+    const m5 = await postMeta('device2', {
+      categoryMembership: {
+        Playing: {
+          'sk-old_sideload': {
+            member: true,
+            updatedAt: '2026-06-01T11:30:00.000Z',
+            device: 'device2'
+          }
+        }
+      },
+      categoryTombstones: {},
+      customCategoriesOrder: ['Playing', 'Finished'],
+      categoriesOrderUpdatedAt: '2026-06-01T11:30:00.000Z',
+      vndbLabelCategorySyncMode: 'disabled',
+      vndbLabelCategorySyncModeUpdatedAt: '2026-06-01T11:30:00.000Z'
+    })
+    assert.deepEqual(m5.customCategories, {
+      Finished: ['sk-clannad_sideload']
+    })
+    assert.deepEqual(m5.customCategoriesOrder, ['Finished'])
+    assert.equal(m5.vndbLabelCategorySyncMode, 'automatic')
+
+    // 6) Newer re-add after deletion (T4 > T3) wins, without resurrecting older pre-deletion games
+    const m6 = await postMeta('device2', {
+      categoryMembership: {
+        Playing: {
+          'sk-new_sideload': {
+            member: true,
+            updatedAt: '2026-06-01T13:00:00.000Z',
+            device: 'device2'
+          }
+        }
+      },
+      categoryTombstones: {},
+      customCategoriesOrder: ['Playing', 'Finished'],
+      categoriesOrderUpdatedAt: '2026-06-01T13:00:00.000Z'
+    })
+    assert.deepEqual(m6.customCategories, {
+      Playing: ['sk-new_sideload'],
+      Finished: ['sk-clannad_sideload']
+    })
+    assert.deepEqual(m6.customCategoriesOrder, ['Playing', 'Finished'])
+
+    // 7) Old-client plain payload (no categoryMembership/categoryTombstones) adds listed games and NEVER removes existing ones
+    const m7 = await postMeta('legacy-device', {
+      customCategories: {
+        Backlog: ['sk-saya_sideload']
+      },
+      customCategoriesOrder: ['Backlog']
+    })
+    assert.deepEqual(m7.customCategories, {
+      Playing: ['sk-new_sideload'],
+      Finished: ['sk-clannad_sideload'],
+      Backlog: ['sk-saya_sideload']
+    })
+    assert.deepEqual(m7.customCategoriesOrder, [
+      'Playing',
+      'Finished',
+      'Backlog'
+    ])
+  } finally {
     await ctx.close()
   }
 })

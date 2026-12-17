@@ -1,4 +1,4 @@
-import { Children, ReactNode, useContext } from 'react'
+import { Children, ReactNode, useContext, useEffect, useState } from 'react'
 import { MenuItem } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 import { formatSize } from 'common/format'
@@ -73,6 +73,30 @@ const InstalledInfo = ({
   const [jpLocale, setJpLocale] = useSetting('jpLocale', false)
   const units = useDisplayUnits((state) => state.units)
   const cloudSave = useCloudSaveDetail(gameInfo)
+  const [vnEngine, setVnEngine] = useState<string | null>(null)
+  const { app_name: engineAppName, isVisualNovel: engineIsVisualNovel } =
+    gameInfo
+
+  useEffect(() => {
+    if (!engineIsVisualNovel || !gameInfo.is_installed) {
+      setVnEngine(null)
+      return
+    }
+
+    let cancelled = false
+    void window.api.vnEngine
+      .detectForGame(engineAppName, runner)
+      .then(({ engine }) => {
+        if (!cancelled) setVnEngine(engine)
+      })
+      .catch(() => {
+        if (!cancelled) setVnEngine(null)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [engineAppName, runner, engineIsVisualNovel, gameInfo.is_installed])
 
   if (!gameInfo.is_installed || !gameSettings) {
     return null
@@ -81,26 +105,35 @@ const InstalledInfo = ({
   const isSideloaded = runner === 'sideload'
   const isThirdParty = !!gameInfo.thirdPartyManagedApp
   const visualNovelSetting = !isThirdParty ? (
-    <ToggleSwitch
-      htmlId="is-visual-novel"
-      value={gameInfo.isVisualNovel}
-      handleChange={() => {
-        const isVisualNovel = !gameInfo.isVisualNovel
-        window.api.setGameMetadataOverride({
-          appName: gameInfo.app_name,
-          title: gameInfo.overrides?.title,
-          art_cover: gameInfo.overrides?.art_cover,
-          art_square: gameInfo.overrides?.art_square,
-          isVisualNovel
-        })
-        onIsVisualNovelChange(isVisualNovel)
-      }}
-      title={t('sideload.info.is-visual-novel', 'Is Visual Novel')}
-      description={t(
-        'sideload.info.is-visual-novel-description',
-        'Identify this game as a visual novel.'
+    <div className="installationInfoVisualNovel">
+      <ToggleSwitch
+        htmlId="is-visual-novel"
+        value={gameInfo.isVisualNovel}
+        handleChange={() => {
+          const isVisualNovel = !gameInfo.isVisualNovel
+          window.api.setGameMetadataOverride({
+            appName: gameInfo.app_name,
+            title: gameInfo.overrides?.title,
+            art_cover: gameInfo.overrides?.art_cover,
+            art_square: gameInfo.overrides?.art_square,
+            isVisualNovel
+          })
+          onIsVisualNovelChange(isVisualNovel)
+        }}
+        title={t('sideload.info.is-visual-novel', 'Is Visual Novel')}
+        description={t(
+          'sideload.info.is-visual-novel-description',
+          'Identify this game as a visual novel.'
+        )}
+      />
+      {vnEngine && (
+        <p className="installationInfoEngine">
+          {t('sideload.info.engine', 'Engine: {{engine}}', {
+            engine: vnEngine
+          })}
+        </p>
       )}
-    />
+    </div>
   ) : null
   const discordPrivacySetting = !isThirdParty ? (
     <SelectField

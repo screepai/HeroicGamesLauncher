@@ -158,7 +158,11 @@ import {
   installShorekeeperGameLocally,
   switchShorekeeperGameToNasDirect
 } from '../install'
-import { detectVnSaveFolder, syncShorekeeperSaves } from '../saves'
+import {
+  detectVnSaveFolder,
+  discoverModifiedSaveFolder,
+  syncShorekeeperSaves
+} from '../saves'
 import { runFullShorekeeperSync } from '../sync'
 
 async function spawnShorekeeperDaemon(
@@ -691,5 +695,31 @@ describe('Shorekeeper transfer cancellation', () => {
     expect(existsSync(join(localDir, 'game.exe'))).toBe(true)
     expect(existsSync(join(localDir, 'data.bin'))).toBe(true)
     expect(mockGames[0].install.install_path).toBe(localDir)
+  })
+})
+
+describe('Shorekeeper post-session save folder discovery', () => {
+  it('discovers a newly modified <Developer>/<Game> save folder while ignoring cache/system folders', async () => {
+    const tmpRoot = await mkdtemp(join(tmpdir(), 'sk-save-disc-'))
+    try {
+      const profileRoaming = join(tmpRoot, 'AppData', 'Roaming')
+      const noiseDir = join(profileRoaming, 'Microsoft', 'Crypto')
+      const vnSaveDir = join(profileRoaming, 'ゆずソフト', 'サノバウィッチ')
+      await mkdir(noiseDir, { recursive: true })
+      await mkdir(vnSaveDir, { recursive: true })
+
+      const sessionStartedAt = Date.now()
+      await writeFile(join(noiseDir, 'noise.bin'), 'IGNORED')
+      await writeFile(join(vnSaveDir, 'save01.dat'), 'CHAPTER-2')
+
+      const found = await discoverModifiedSaveFolder(
+        'sanoba-app',
+        sessionStartedAt,
+        [profileRoaming]
+      )
+      expect(found).toBe(vnSaveDir)
+    } finally {
+      await rm(tmpRoot, { recursive: true, force: true })
+    }
   })
 })

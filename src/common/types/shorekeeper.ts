@@ -11,6 +11,8 @@ export interface ShorekeeperSourceInfo {
   sizeBytes: number
   mode: ShorekeeperGameMode
   executableRelPath?: string
+  engine?: string | null
+  isVnEngine?: boolean
   lastSyncedAt: string
 }
 
@@ -32,6 +34,8 @@ export interface ShorekeeperCatalogItem {
   sizeBytes: number
   fileCount: number
   executableRelPath?: string
+  engine?: string | null
+  isVnEngine?: boolean
   updatedAt: string
 }
 
@@ -55,6 +59,27 @@ export interface ShorekeeperGameManifest {
   files: ShorekeeperManifestFile[]
 }
 
+export interface ShorekeeperCategoryMembershipEntry {
+  member: boolean
+  updatedAt: string
+  device?: string
+}
+
+export type ShorekeeperCategoryMembershipMap = Record<
+  string,
+  Record<string, ShorekeeperCategoryMembershipEntry>
+>
+
+export type ShorekeeperVndbLabelCategorySyncMode =
+  | 'ask'
+  | 'automatic'
+  | 'disabled'
+
+export interface ShorekeeperCustomCategoriesChangedPayload {
+  customCategories: Record<string, string[]>
+  customCategoriesOrder: string[]
+}
+
 export interface ShorekeeperMetadataPayload {
   version: number
   updatedAt: string | null
@@ -67,11 +92,19 @@ export interface ShorekeeperMetadataPayload {
       firstPlayed?: string
       lastPlayed?: string
       totalPlayed?: number
+      lastPlayedDevice?: string
     }
   >
   readingSessions: ReadingSession[]
   customCategories: Record<string, string[]>
   customCategoriesOrder: string[]
+  categoryMembership?: ShorekeeperCategoryMembershipMap
+  categoryTombstones?: Record<string, string>
+  categoriesOrderUpdatedAt?: string
+  vndbLabelCategorySyncMode?: ShorekeeperVndbLabelCategorySyncMode
+  vndbLabelCategorySyncModeUpdatedAt?: string
+  favourites?: Array<{ appName: string; title: string }>
+  hidden?: Array<{ appName: string; title: string }>
 }
 
 export interface ShorekeeperTransferProgress {
@@ -159,6 +192,7 @@ export type ShorekeeperSaveSyncResult =
       status: 'up-to-date' | 'uploaded' | 'downloaded' | 'no-save-folder'
       message?: string
       backupPath?: string
+      discoveredSavePath?: string
       remoteMeta?: ShorekeeperRemoteSaveMeta
     }
   | {
@@ -168,5 +202,83 @@ export type ShorekeeperSaveSyncResult =
     }
   | {
       status: 'error'
+      error: string
+    }
+
+export interface ShorekeeperBackupItem {
+  fileName: string
+  sizeBytes: number
+  createdAt: string
+  deviceName?: string
+  platform?: string
+  heroicVersion?: string
+  stages?: string[]
+}
+
+export interface ShorekeeperBackupUploadResult {
+  ok: boolean
+  backup?: ShorekeeperBackupItem
+  error?: string
+}
+
+export interface ShorekeeperBackupDownloadResult {
+  ok: boolean
+  localPath?: string
+  error?: string
+}
+
+export interface ShorekeeperGameStatus {
+  lastPlayedAt?: string
+  lastPlayedDevice?: string
+  isThisDevice: boolean
+  savesSyncedAt?: string
+  savesInSync: boolean | null
+}
+
+export type ShorekeeperOffloadReason =
+  | 'finished-on-vndb'
+  | 'not-played-recently'
+
+export type ShorekeeperSaveFolderLocation =
+  | 'inside-install'
+  | 'outside-install'
+  | 'unknown'
+
+export interface ShorekeeperOffloadCandidate {
+  appName: string
+  title: string
+  sizeBytes: number
+  reason: ShorekeeperOffloadReason
+  onNas: boolean
+  saveFolderLocation: ShorekeeperSaveFolderLocation
+  lastPlayedAt?: string
+}
+
+export type ShorekeeperOffloadStep =
+  | 'preflight'
+  | 'uploading'
+  | 'verifying'
+  | 'syncing-saves'
+  | 'backing-up-saves'
+  | 'removing-local'
+  | 'done'
+  | 'error'
+
+export interface ShorekeeperOffloadProgress {
+  appName: string
+  step: ShorekeeperOffloadStep
+  percent?: number
+  message: string
+}
+
+export type ShorekeeperOffloadResult =
+  | {
+      status: 'done'
+      freedBytes: number
+      mode: 'nas-direct' | 'remote'
+    }
+  | {
+      status: 'error'
+      step: ShorekeeperOffloadStep
       error: string
     }

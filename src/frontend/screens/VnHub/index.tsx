@@ -30,6 +30,7 @@ import ScreenshotGallery from 'frontend/components/UI/ScreenshotGallery'
 import ContextProvider from 'frontend/state/ContextProvider'
 import fallbackImage from 'frontend/assets/heroic_card.jpg'
 import VnWrappedCard from './VnWrappedCard'
+import { getRecommendationReasons } from './recommendationReasons'
 
 type HubTab = 'reading' | 'wrapped' | 'lists' | 'for-you' | 'screenshots'
 type LengthFilter = 'any' | 'short' | 'medium' | 'long'
@@ -944,14 +945,14 @@ export default function VnHub() {
                         ) : null}
                       </div>
                       <div className="vnHub__recReasons">
-                        {item.matchedDevelopers.map((dev) => (
-                          <Badge key={`dev-${dev}`} variant="strong">
-                            {dev}
-                          </Badge>
-                        ))}
-                        {item.matchedTags.map((tag) => (
-                          <Badge key={`tag-${tag}`} variant="neutral">
-                            {tag}
+                        {getRecommendationReasons(item, t).map((reason) => (
+                          <Badge
+                            key={reason.key}
+                            variant={reason.variant}
+                            glyph={reason.glyph}
+                            title={reason.title}
+                          >
+                            {reason.label}
                           </Badge>
                         ))}
                       </div>

@@ -1013,18 +1013,45 @@
             "running": "Rolling back...",
             "saved": "Saved"
         },
+        "shorekeeper": {
+            "backupNow": "Back up current configuration to Shorekeeper",
+            "backupNowHint_one": "Uses the {{count}} selected stages above (including theme, lists, categories, reading log, and settings).",
+            "backupNowHint_other": "Uses the {{count}} selected stages above (including theme, lists, categories, reading log, and settings).",
+            "deleteButton": "Delete backup",
+            "deleteButtonNamed": "Delete backup {{fileName}}",
+            "deleteConfirmMessage": "{{fileName}} will be removed from Shorekeeper. This cannot be undone.",
+            "deleteConfirmTitle": "Delete this backup?",
+            "deleteFailed": "Could not delete backup {{fileName}}.",
+            "disabledHint": "Enable Shorekeeper NAS in General Settings to back up and load Heroic configurations over your network.",
+            "downloadFailed": "Failed to download backup from Shorekeeper.",
+            "empty": "No Heroic configuration backups stored on Shorekeeper yet.",
+            "hint": "Back up your Heroic theme, appearance preferences, settings, lists, categories, reading log, and VNDB matches directly to Shorekeeper and restore them on any device.",
+            "listFailed": "Could not load Shorekeeper backups: {{error}}",
+            "loading": "Loading backups from Shorekeeper…",
+            "loadingBackup": "Loading…",
+            "refresh": "Refresh",
+            "restoreButton": "Load & restore",
+            "title": "Shorekeeper NAS backups",
+            "uploadButton": "Back up to Shorekeeper",
+            "uploadFailed": "Failed to upload backup to Shorekeeper.",
+            "uploading": "Backing up…",
+            "uploadSuccess": "Backed up to Shorekeeper as {{fileName}}."
+        },
         "sideloaded": "Sideloaded",
         "stage": {
             "categories": "Custom categories",
             "categoryOrder": "Custom category order",
             "credentials": "Store logins",
+            "gameLists": "Favourites, hidden & recent lists",
             "gameOverrides": "Game metadata overrides",
             "globalSettings": "Global settings",
             "libraryCache": "Installed games and library",
             "perGameSettings": "Per-game settings",
             "playtime": "Playtime and play history",
+            "readingLog": "Reading log & streaks",
             "secrets": "API keys and tokens (stored unencrypted)",
             "sideloadLibrary": "Sideloaded games",
+            "uiPreferences": "Theme & appearance preferences",
             "vndbMatches": "VNDB matches",
             "wineMetadata": "Wine / Proton versions"
         },
@@ -1044,6 +1071,8 @@
             "categoriesHint": "Replaces your current custom categories with the ones from the backup.",
             "categoryOrder": "Import custom category order",
             "categoryOrderHint": "Applies the order of your custom categories from the backup.",
+            "gameLists": "Import favourites, hidden & recent lists",
+            "gameListsHint": "Restores your favourited, hidden, and recent games alongside custom categories.",
             "gameOverrides_one": "Import game metadata overrides ({{count}})",
             "gameOverrides_other": "Import game metadata overrides ({{count}})",
             "gameOverridesHint": "Restores custom titles and artwork. Artwork stored as a path on another operating system is skipped.",
@@ -1053,10 +1082,15 @@
             "playtime_one": "Import playtime and play history ({{count}} games)",
             "playtime_other": "Import playtime and play history ({{count}} games)",
             "playtimeHint": "Updates local play history with the data in the backup; other games are unchanged.",
+            "readingLog_one": "Import reading log & streaks ({{count}})",
+            "readingLog_other": "Import reading log & streaks ({{count}})",
+            "readingLogHint": "Merges VN reading sessions, daily streaks, and VN Wrapped history from the backup.",
             "secrets": "Import SteamGridDB and VNDB API keys",
             "secretsHint": "Off by default. These were saved unencrypted in the backup file. Only turn this on if you trust the file; the keys are encrypted again on this computer.",
             "title": "Global settings",
             "toggle": "Import global settings",
+            "uiPreferences": "Import theme & appearance preferences",
+            "uiPreferencesHint": "Restores your selected theme, fonts, zoom level, tile appearance, and UI language.",
             "vndbMatches_one": "Import VNDB matches ({{count}})",
             "vndbMatches_other": "Import VNDB matches ({{count}})",
             "vndbMatchesHint": "Adds the VNDB matches from the backup to your current ones."
@@ -1404,6 +1438,17 @@
             "queued": "Queued"
         }
     },
+    "readingTimer": {
+        "autoPaused": "Auto-paused · Unfocused",
+        "nowPlaying": "Now playing",
+        "nowReading": "Now reading",
+        "pause": "Pause",
+        "paused": "Paused",
+        "pauseTitle": "Pause counting playtime",
+        "regionLabel": "Current game session",
+        "resume": "Resume",
+        "resumeTitle": "Resume counting playtime"
+    },
     "Recent": "Played recently",
     "screenshots": {
         "editor": {
@@ -1506,6 +1551,8 @@
         "autodxvk-description": "Translate DirectX 9, 10 and 11 calls to Vulkan for better performance",
         "autodxvknvapi": "Auto install/update DXVK-NVAPI on prefix",
         "autodxvknvapi-description": "Expose NVIDIA features such as DLSS to games running through DXVK",
+        "autoPausePlaytimeOnUnfocus": "Pause playtime when the game window is not focused",
+        "autoPausePlaytimeOnUnfocus-description": "After the game window has been in the background for 10 seconds, playtime, reading log time and the Discord timer stop counting until you return.",
         "autosync": "Autosync saves",
         "autoUpdateGames": "Automatically update games",
         "autoUpdateGames-description": "Download game updates as soon as they are released",
@@ -1577,6 +1624,13 @@
         "discordRPC": "Enable Discord rich presence",
         "discordRPC-description": "Show the game you are playing on your Discord profile",
         "discordRpcBuilder": {
+            "addButton": "Add button",
+            "buttonLabelField": "Button {{number}} label",
+            "buttonProblemLabel": "This button won't show: the label is empty.",
+            "buttonProblemUrl": "This button won't show: the URL must start with http:// or https:// once variables are filled in.",
+            "buttonsNote": "Custom buttons replace the View on VNDB button.",
+            "buttonsTitle": "Buttons",
+            "buttonUrlField": "Button {{number}} URL",
             "coverArt": "VN Cover",
             "coverHidden": "Hidden cover",
             "detailsTemplate": "Line 1 (Details)",
@@ -1584,6 +1638,7 @@
             "hideNsfwCoversDescription": "Replace cover art flagged as suggestive/explicit on VNDB with a safe placeholder image.",
             "imageTextTemplate": "Cover hover tooltip",
             "insertTokenInto": "Insert variable into {{field}}:",
+            "nameTemplate": "Activity name",
             "playingHeader": "Playing a game",
             "preset": {
                 "default": "Default",
@@ -1592,12 +1647,28 @@
                 "shiori": "Shiori Detailed"
             },
             "previewLabel": "Discord Rich Presence live preview",
-            "sampleElapsed": "00:42:15 elapsed",
-            "showElapsedTimer": "Show elapsed session timer",
+            "removeButton": "Remove button {{number}}",
             "showVndbButton": "Show \"View on VNDB\" button",
             "simulateNsfw": "Simulate NSFW cover",
             "simulateRoute": "Simulate route",
+            "smallIcon": {
+                "app": "Heroic icon",
+                "custom": "Custom image URL",
+                "none": "None"
+            },
+            "smallIconInvalid": "This icon won't show: the image URL must start with http:// or https://.",
+            "smallIconLabel": "Icon",
+            "smallIconTitle": "Small icon",
+            "smallIconUrl": "Image URL (https)",
+            "smallTextTemplate": "Small icon text",
             "stateTemplate": "Line 2 (State)",
+            "timer": {
+                "off": "Off",
+                "session": "This session",
+                "total": "Total playtime"
+            },
+            "timerElapsed": "{{time}} elapsed",
+            "timerLabel": "Timer",
             "title": "Discord Rich Presence Builder (Visual Novels)",
             "titleSource": {
                 "game": "Heroic library title",
@@ -1605,6 +1676,7 @@
                 "vndb": "VNDB romanized title"
             },
             "titleSourceLabel": "Title source",
+            "tokensLabel": "Template variables",
             "windowTitleParsing": "Detect route / chapter from active game window",
             "windowTitleParsingDescription": "Reads the running visual novel window title to populate {route} and {routeOrDeveloper} automatically."
         },
@@ -2288,6 +2360,12 @@
             "nasDirect": "Direct play (NAS)",
             "remote": "Remote on Shorekeeper"
         },
+        "notify": {
+            "noSaveFolder": "Local save is safe, but no save folder was detected for Shorekeeper sync. Pick it once on the game page.",
+            "saveAutoDetected": "Auto-detected save folder and synced to Shorekeeper: {{path}}",
+            "saveConflict": "Save conflict with Shorekeeper. Open the game page to choose local or server saves.",
+            "saveError": "Shorekeeper save sync failed (local save is safe): {{error}}"
+        },
         "panel": {
             "autoDetectSaves": "Auto-detect save folder",
             "cachedSuccess": "Downloaded and cached locally at {{path}}.",
@@ -2302,6 +2380,8 @@
             "extractOnServer": "Extract on Shorekeeper",
             "failed": "Operation failed.",
             "keepLocal": "Keep local & upload",
+            "localCacheRemovedNas": "Removed local copy to free disk space. Switched to direct NAS play.",
+            "localCacheRemovedRemote": "Removed local copy to free disk space. The VN remains available on Shorekeeper.",
             "nasLinked": "Configured for direct play from NAS ({{path}}).",
             "progressLabel": "Shorekeeper transfer progress",
             "pushedKeptLocal": "Synced to Shorekeeper ({{uploaded}} uploaded, {{skipped}} already up to date). Local copy kept.",
@@ -2309,6 +2389,7 @@
             "pushedRemovedLocal": "Synced to Shorekeeper and removed local copy to free disk space.",
             "removeLocalAfterPush": "Remove local copy after upload completes",
             "removeLocalAfterPushDesc": "Frees local disk space once verified on Shorekeeper. Switches to direct NAS play if your SMB/NFS mount is configured, otherwise keeps the game as Remote.",
+            "removeLocalCache": "Remove local copy",
             "removeLocalWarning": "Local files for {{title}} will be deleted from this PC after Shorekeeper confirms the upload.",
             "reverifyCache": "Update / verify local cache",
             "saveDetected": "Detected save folder: {{path}}",
@@ -2560,6 +2641,8 @@
             "empty": "Match visual novels in your library with VNDB to unlock personalized \"For You\" recommendations.",
             "error": "Could not load your recommendations.",
             "loading": "Building your recommendations from VNDB…",
+            "matchedStaff": "Writer or director you rated highly",
+            "matchedVoiceActor": "Voice actor you rated highly",
             "refresh": "Refresh",
             "refreshing": "Refreshing…",
             "showNsfw": "Unblur NSFW covers",

@@ -30,6 +30,15 @@ export function stageLabels(
       'import-export.stage.categoryOrder',
       'Custom category order'
     ),
+    uiPreferences: t(
+      'import-export.stage.uiPreferences',
+      'Theme & appearance preferences'
+    ),
+    gameLists: t(
+      'import-export.stage.gameLists',
+      'Favourites, hidden & recent lists'
+    ),
+    readingLog: t('import-export.stage.readingLog', 'Reading log & streaks'),
     vndbMatches: t('import-export.stage.vndbMatches', 'VNDB matches'),
     gameOverrides: t(
       'import-export.stage.gameOverrides',
@@ -52,6 +61,9 @@ export const ALL_STAGES: HeroicBackupStageId[] = [
   'wineMetadata',
   'categories',
   'categoryOrder',
+  'uiPreferences',
+  'gameLists',
+  'readingLog',
   'vndbMatches',
   'gameOverrides',
   'secrets'
@@ -59,6 +71,9 @@ export const ALL_STAGES: HeroicBackupStageId[] = [
 
 /** Stages that only exist in this fork; shown as optional extras on import. */
 export const EXTRA_STAGES: HeroicBackupStageId[] = [
+  'uiPreferences',
+  'gameLists',
+  'readingLog',
   'vndbMatches',
   'gameOverrides',
   'categoryOrder',

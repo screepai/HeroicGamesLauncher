@@ -17,6 +17,11 @@ const userListsCache = new CacheStore<VndbUserListsResult>(
   30
 )
 
+/** Drop the cached list so the next read reflects a label change made in Heroic. */
+export function invalidateVndbUserLists(): void {
+  userListsCache.delete('current')
+}
+
 const USER_LIST_FIELDS = [
   'id',
   'vote',

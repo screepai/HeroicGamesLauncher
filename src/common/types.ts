@@ -147,6 +147,7 @@ export interface AppSettings extends GameSettings {
   altButlerBin: string
   altAureliaBin: string
   autoUpdateGames: boolean
+  autoPausePlaytimeOnUnfocus: boolean
   autoVndbSyncNewGames: boolean
   backupSaves: boolean
   maxSaveBackupSize: number

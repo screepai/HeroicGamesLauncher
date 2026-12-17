@@ -4,9 +4,13 @@ import { join } from 'node:path'
 import type { GameInfo, Runner } from 'common/types'
 import type {
   ShorekeeperCatalogItem,
+  ShorekeeperCustomCategoriesChangedPayload,
   ShorekeeperGameMode,
+  ShorekeeperGameStatus,
+  ShorekeeperMetadataPayload,
   ShorekeeperSyncResult
 } from 'common/types/shorekeeper'
+import { GlobalConfig } from 'backend/config'
 import { configStore, tsStore } from 'backend/constants/key_value_stores'
 import { getAllGameOverrides, setGameOverrides } from 'backend/game_overrides'
 import { sendFrontendMessage } from 'backend/ipc'
@@ -20,12 +24,170 @@ import { libraryStore as sideloadLibraryStore } from 'backend/storeManagers/side
 import { getAllStoredMatches } from 'backend/vndb/matches'
 import { vndbMatchesStore } from 'backend/vndb/electronStore'
 import {
+  buildCategoryAliasMaps,
+  computeOutgoingVndbLabelSyncMode,
+  diffCategoriesAgainstSnapshot,
+  getCategorySyncSnapshot,
+  mapCategoriesKeys,
+  resolveIncomingVndbLabelSyncMode,
+  saveCategorySyncSnapshot
+} from './categorySync'
+import {
   fetchShorekeeperCatalog,
+  fetchShorekeeperMetadata,
   getShorekeeperConfig,
+  getShorekeeperDeviceName,
+  normalizeShorekeeperUrl,
   postShorekeeperMetadata,
   shorekeeperFetch,
   type ShorekeeperConnectionOverride
 } from './client'
+import { getRecordedSaveSyncStatus } from './saves'
+
+const sendCustomCategoriesChangedMessage = sendFrontendMessage as unknown as (
+  channel: 'customCategoriesChanged',
+  payload: ShorekeeperCustomCategoriesChangedPayload
+) => boolean
+
+const METADATA_CACHE_TTL_MS = 5 * 60 * 1000
+
+interface CachedMetadataEntry {
+  cacheKey: string
+  fetchedAt: number
+  payload: ShorekeeperMetadataPayload
+}
+
+let cachedMetadata: CachedMetadataEntry | null = null
+let pendingMetadataFetch: {
+  cacheKey: string
+  promise: Promise<ShorekeeperMetadataPayload>
+} | null = null
+
+function getMetadataCacheKey(override?: ShorekeeperConnectionOverride): string {
+  const cfg = getShorekeeperConfig()
+  return normalizeShorekeeperUrl(override?.url ?? cfg.url)
+}
+
+function compareTimestamps(a: string, b: string): number {
+  const timeA = Date.parse(a)
+  const timeB = Date.parse(b)
+  if (!Number.isNaN(timeA) && !Number.isNaN(timeB)) {
+    return timeA - timeB
+  }
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+export function clearShorekeeperMetadataCache(): void {
+  cachedMetadata = null
+  pendingMetadataFetch = null
+}
+
+async function getCachedShorekeeperMetadata(
+  override?: ShorekeeperConnectionOverride
+): Promise<ShorekeeperMetadataPayload | null> {
+  const cfg = getShorekeeperConfig()
+  const cacheKey = getMetadataCacheKey(override)
+  if (!override && !cfg.enabled) {
+    return null
+  }
+  if (!cacheKey) {
+    return null
+  }
+  if (
+    cachedMetadata &&
+    cachedMetadata.cacheKey === cacheKey &&
+    Date.now() - cachedMetadata.fetchedAt < METADATA_CACHE_TTL_MS
+  ) {
+    return cachedMetadata.payload
+  }
+  if (pendingMetadataFetch && pendingMetadataFetch.cacheKey === cacheKey) {
+    return pendingMetadataFetch.promise
+  }
+  const promise = fetchShorekeeperMetadata(override)
+    .then((payload) => {
+      cachedMetadata = {
+        cacheKey,
+        fetchedAt: Date.now(),
+        payload
+      }
+      return payload
+    })
+    .finally(() => {
+      if (pendingMetadataFetch?.promise === promise) {
+        pendingMetadataFetch = null
+      }
+    })
+  pendingMetadataFetch = { cacheKey, promise }
+  try {
+    return await promise
+  } catch {
+    return cachedMetadata?.cacheKey === cacheKey ? cachedMetadata.payload : null
+  }
+}
+
+export async function getShorekeeperGameStatus(
+  appName: string,
+  override?: ShorekeeperConnectionOverride
+): Promise<ShorekeeperGameStatus> {
+  const [metadata, saveStatus] = await Promise.all([
+    getCachedShorekeeperMetadata(override),
+    getRecordedSaveSyncStatus(appName)
+  ])
+
+  const games = sideloadLibraryStore.get('games', [])
+  const game = games.find(
+    (g) => g.app_name === appName || g.shorekeeper?.id === appName
+  )
+  const skId = game?.shorekeeper?.id
+  const playtimeMap = metadata?.playtime ?? {}
+
+  const candidates = [
+    skId ? playtimeMap[skId] : undefined,
+    playtimeMap[appName]
+  ].filter((pt): pt is NonNullable<typeof pt> => Boolean(pt))
+
+  let chosen: (typeof candidates)[number] | undefined
+  for (const pt of candidates) {
+    if (!chosen) {
+      chosen = pt
+      continue
+    }
+    if (
+      (pt.lastPlayed &&
+        (!chosen.lastPlayed ||
+          compareTimestamps(pt.lastPlayed, chosen.lastPlayed) > 0)) ||
+      (pt.lastPlayed === chosen.lastPlayed &&
+        pt.lastPlayedDevice &&
+        !chosen.lastPlayedDevice)
+    ) {
+      chosen = pt
+    }
+  }
+
+  const localLastPlayed =
+    tsStore.get(`${appName}.lastPlayed`, '') ||
+    tsStore.raw_store?.[appName]?.lastPlayed
+  const lastPlayedAt =
+    chosen?.lastPlayed ||
+    (typeof localLastPlayed === 'string' && localLastPlayed
+      ? localLastPlayed
+      : undefined)
+  const lastPlayedDevice = chosen?.lastPlayedDevice || undefined
+  const thisDevice = getShorekeeperDeviceName(override)
+  const isThisDevice = Boolean(
+    lastPlayedDevice && lastPlayedDevice === thisDevice
+  )
+
+  return {
+    ...(lastPlayedAt ? { lastPlayedAt } : {}),
+    ...(lastPlayedDevice ? { lastPlayedDevice } : {}),
+    isThisDevice,
+    ...(saveStatus.savesSyncedAt
+      ? { savesSyncedAt: saveStatus.savesSyncedAt }
+      : {}),
+    savesInSync: saveStatus.savesInSync
+  }
+}
 
 function toLocalPath(baseDir: string, relativePosixPath: string): string {
   const parts = relativePosixPath.split('/').filter(Boolean)
@@ -104,6 +266,7 @@ export async function syncShorekeeperCatalog(
   let added = 0
   let updated = 0
 
+  const storedMatches = getAllStoredMatches()
   const indexById = new Map<string, number>()
   games.forEach((game, index) => {
     if (!indexById.has(game.app_name)) indexById.set(game.app_name, index)
@@ -117,6 +280,8 @@ export async function syncShorekeeperCatalog(
     })
 
     const existingIndex = indexById.get(item.id)
+    const matchedImage =
+      storedMatches[`sideload:${item.id}`]?.imageUrl?.trim() || ''
 
     const shorekeeperMeta = {
       id: item.id,
@@ -125,6 +290,8 @@ export async function syncShorekeeperCatalog(
       sizeBytes: item.sizeBytes,
       mode: resolved.mode,
       executableRelPath: item.executableRelPath,
+      ...(item.engine !== undefined ? { engine: item.engine } : {}),
+      ...(item.isVnEngine !== undefined ? { isVnEngine: item.isVnEngine } : {}),
       lastSyncedAt: now
     }
 
@@ -133,8 +300,8 @@ export async function syncShorekeeperCatalog(
         runner: 'sideload',
         app_name: item.id,
         title: item.title,
-        art_cover: '',
-        art_square: '',
+        art_cover: matchedImage,
+        art_square: matchedImage,
         is_installed: resolved.isInstalled,
         canRunOffline: resolved.mode === 'cached',
         isVisualNovel: true,
@@ -160,6 +327,8 @@ export async function syncShorekeeperCatalog(
 
       games[existingIndex] = {
         ...existing,
+        art_cover: existing.art_cover || matchedImage,
+        art_square: existing.art_square || matchedImage,
         is_installed: keepManualLocal ? true : resolved.isInstalled,
         folder_name: keepManualLocal
           ? existing.folder_name
@@ -184,10 +353,15 @@ export async function syncShorekeeperCatalog(
 
   const remoteIds = new Set(catalog.items.map((item) => item.id))
   const nextGames = games.filter((g) => {
+    if (!g.shorekeeper || remoteIds.has(g.shorekeeper.id)) {
+      return true
+    }
+    if (!g.is_installed && g.shorekeeper.mode === 'remote') {
+      return false
+    }
     if (
-      !g.is_installed &&
-      g.shorekeeper?.mode === 'remote' &&
-      !remoteIds.has(g.shorekeeper.id)
+      g.shorekeeper.mode === 'nas-direct' &&
+      (!g.install.install_path || !existsSync(g.install.install_path))
     ) {
       return false
     }
@@ -197,6 +371,34 @@ export async function syncShorekeeperCatalog(
   sideloadLibraryStore.set('games', nextGames)
   sendFrontendMessage('refreshLibrary', 'sideload')
   return { added, updated }
+}
+
+function backfillCoversFromMatches(
+  matches: Record<string, { imageUrl?: string }>
+): void {
+  const games = sideloadLibraryStore.get('games', [])
+  let changed = false
+  const nextGames = games.map((game) => {
+    if (game.art_cover && game.art_square) {
+      return game
+    }
+    const imageUrl =
+      matches[`${game.runner}:${game.app_name}`]?.imageUrl?.trim() ||
+      matches[`sideload:${game.app_name}`]?.imageUrl?.trim()
+    if (!imageUrl) {
+      return game
+    }
+    changed = true
+    return {
+      ...game,
+      art_cover: game.art_cover || imageUrl,
+      art_square: game.art_square || imageUrl
+    }
+  })
+  if (changed) {
+    sideloadLibraryStore.set('games', nextGames)
+    sendFrontendMessage('refreshLibrary', 'sideload')
+  }
 }
 
 export async function syncShorekeeperMetadata(
@@ -216,21 +418,126 @@ export async function syncShorekeeperMetadata(
     }
   }
 
+  // Alias locally-added games (whose app_name differs from their canonical
+  // shorekeeper.id) onto shorekeeper.id so other devices receive their VNDB
+  // match, cover, overrides, and playtime on first sync.
+  const localGames = sideloadLibraryStore.get('games', [])
+  const aliasedPairs = localGames
+    .filter(
+      (
+        g
+      ): g is GameInfo & {
+        shorekeeper: NonNullable<GameInfo['shorekeeper']>
+      } => Boolean(g.shorekeeper?.id && g.shorekeeper.id !== g.app_name)
+    )
+    .map((g) => ({ localAppName: g.app_name, skId: g.shorekeeper.id }))
+
+  const outgoingMatches = { ...getAllStoredMatches() }
+  const outgoingOverrides = { ...getAllGameOverrides() }
+  const outgoingPlaytime = { ...localPlaytime }
+
+  for (const { localAppName, skId } of aliasedPairs) {
+    const localMatch = outgoingMatches[`sideload:${localAppName}`]
+    if (localMatch && !outgoingMatches[`sideload:${skId}`]) {
+      outgoingMatches[`sideload:${skId}`] = localMatch
+    }
+    const localOverride = outgoingOverrides[localAppName]
+    if (localOverride && !outgoingOverrides[skId]) {
+      outgoingOverrides[skId] = localOverride
+    }
+    const localPt = outgoingPlaytime[localAppName]
+    const skPt = outgoingPlaytime[skId]
+    if (localPt) {
+      outgoingPlaytime[skId] = skPt
+        ? {
+            firstPlayed:
+              skPt.firstPlayed && localPt.firstPlayed
+                ? skPt.firstPlayed < localPt.firstPlayed
+                  ? skPt.firstPlayed
+                  : localPt.firstPlayed
+                : (skPt.firstPlayed ?? localPt.firstPlayed),
+            lastPlayed:
+              skPt.lastPlayed && localPt.lastPlayed
+                ? skPt.lastPlayed > localPt.lastPlayed
+                  ? skPt.lastPlayed
+                  : localPt.lastPlayed
+                : (skPt.lastPlayed ?? localPt.lastPlayed),
+            totalPlayed: Math.max(
+              skPt.totalPlayed ?? 0,
+              localPt.totalPlayed ?? 0
+            )
+          }
+        : localPt
+    }
+  }
+
+  const now = new Date().toISOString()
+  const deviceName = getShorekeeperDeviceName(override)
+  const { localToCanonical, canonicalToLocal } =
+    buildCategoryAliasMaps(aliasedPairs)
+  const localCategories = configStore.get('games.customCategories', {})
+  const localOrder = configStore.get('games.customCategoriesOrder', [])
+  const canonicalLocalCategories = mapCategoriesKeys(
+    localCategories,
+    localToCanonical
+  )
+  const snapshot = getCategorySyncSnapshot()
+  const categoryDiff = diffCategoriesAgainstSnapshot({
+    localCategories: canonicalLocalCategories,
+    localOrder,
+    snapshot,
+    now,
+    device: deviceName
+  })
+  const localSyncMode =
+    GlobalConfig.get().getSettings().vndbLabelCategorySyncMode
+  const outgoingSyncMode = computeOutgoingVndbLabelSyncMode({
+    localMode: localSyncMode,
+    snapshot,
+    now
+  })
+
   const merged = await postShorekeeperMetadata(
     {
-      vndbMatches: getAllStoredMatches(),
-      gameOverrides: getAllGameOverrides(),
-      playtime: localPlaytime,
+      vndbMatches: outgoingMatches,
+      gameOverrides: outgoingOverrides,
+      playtime: outgoingPlaytime,
       readingSessions: getReadingSessions(),
-      customCategories: configStore.get('games.customCategories', {}),
-      customCategoriesOrder: configStore.get('games.customCategoriesOrder', [])
+      customCategories: canonicalLocalCategories,
+      customCategoriesOrder: localOrder,
+      categoryMembership: categoryDiff.categoryMembership,
+      categoryTombstones: categoryDiff.categoryTombstones,
+      ...(categoryDiff.categoriesOrderUpdatedAt
+        ? { categoriesOrderUpdatedAt: categoryDiff.categoriesOrderUpdatedAt }
+        : {}),
+      ...outgoingSyncMode,
+      favourites: configStore.get('games.favourites', []),
+      hidden: configStore.get('games.hidden', [])
     },
     override
   )
 
+  cachedMetadata = {
+    cacheKey: getMetadataCacheKey(override),
+    fetchedAt: Date.now(),
+    payload: merged
+  }
+
   if (merged.vndbMatches) {
-    vndbMatchesStore.set('matches', merged.vndbMatches)
-    sendFrontendMessage('vndbMatchesChanged', merged.vndbMatches)
+    const hydratedMatches = { ...merged.vndbMatches }
+    for (const { localAppName, skId } of aliasedPairs) {
+      const skMatch = hydratedMatches[`sideload:${skId}`]
+      const localMatch = hydratedMatches[`sideload:${localAppName}`]
+      if (
+        skMatch &&
+        (!localMatch || (skMatch.syncedAt ?? '') >= (localMatch.syncedAt ?? ''))
+      ) {
+        hydratedMatches[`sideload:${localAppName}`] = skMatch
+      }
+    }
+    vndbMatchesStore.set('matches', hydratedMatches)
+    sendFrontendMessage('vndbMatchesChanged', hydratedMatches)
+    backfillCoversFromMatches(hydratedMatches)
   }
 
   if (merged.gameOverrides) {
@@ -238,6 +545,12 @@ export async function syncShorekeeperMetadata(
       merged.gameOverrides
     )) {
       setGameOverrides(appName, gameOverride)
+    }
+    for (const { localAppName, skId } of aliasedPairs) {
+      const skOverride = merged.gameOverrides[skId]
+      if (skOverride) {
+        setGameOverrides(localAppName, skOverride)
+      }
     }
     sendFrontendMessage('metadataChanged', getAllGameOverrides())
   }
@@ -254,17 +567,77 @@ export async function syncShorekeeperMetadata(
         tsStore.set(`${appName}.totalPlayed`, pt.totalPlayed)
       }
     }
+    for (const { localAppName, skId } of aliasedPairs) {
+      const skPt = merged.playtime[skId]
+      if (!skPt) continue
+      if (skPt.firstPlayed) {
+        tsStore.set(`${localAppName}.firstPlayed`, skPt.firstPlayed)
+      }
+      if (skPt.lastPlayed) {
+        tsStore.set(`${localAppName}.lastPlayed`, skPt.lastPlayed)
+      }
+      if (typeof skPt.totalPlayed === 'number') {
+        const currentTotal = tsStore.get(`${localAppName}.totalPlayed`, 0)
+        tsStore.set(
+          `${localAppName}.totalPlayed`,
+          Math.max(currentTotal, skPt.totalPlayed)
+        )
+      }
+    }
   }
 
   if (Array.isArray(merged.readingSessions)) {
     importMergedReadingSessions(merged.readingSessions)
   }
 
-  if (merged.customCategories) {
-    configStore.set('games.customCategories', merged.customCategories)
+  let appliedCategories = localCategories
+  let appliedOrder = localOrder
+  if (merged.customCategories || Array.isArray(merged.customCategoriesOrder)) {
+    if (merged.customCategories) {
+      appliedCategories = mapCategoriesKeys(
+        merged.customCategories,
+        canonicalToLocal
+      )
+      configStore.set('games.customCategories', appliedCategories)
+    }
+    if (Array.isArray(merged.customCategoriesOrder)) {
+      appliedOrder = [...merged.customCategoriesOrder]
+      configStore.set('games.customCategoriesOrder', appliedOrder)
+    }
+    sendCustomCategoriesChangedMessage('customCategoriesChanged', {
+      customCategories: appliedCategories,
+      customCategoriesOrder: appliedOrder
+    })
   }
-  if (Array.isArray(merged.customCategoriesOrder)) {
-    configStore.set('games.customCategoriesOrder', merged.customCategoriesOrder)
+
+  const resolvedSyncMode = resolveIncomingVndbLabelSyncMode({
+    localMode: localSyncMode,
+    localUpdatedAt: outgoingSyncMode.vndbLabelCategorySyncModeUpdatedAt,
+    remoteMode: merged.vndbLabelCategorySyncMode,
+    remoteUpdatedAt: merged.vndbLabelCategorySyncModeUpdatedAt
+  })
+  if (resolvedSyncMode.shouldApply && resolvedSyncMode.nextMode) {
+    GlobalConfig.get().setSetting(
+      'vndbLabelCategorySyncMode',
+      resolvedSyncMode.nextMode
+    )
+  }
+
+  saveCategorySyncSnapshot({
+    categories: mapCategoriesKeys(appliedCategories, localToCanonical),
+    order: [...appliedOrder],
+    ...(resolvedSyncMode.nextMode
+      ? { vndbLabelCategorySyncMode: resolvedSyncMode.nextMode }
+      : {}),
+    ...(resolvedSyncMode.nextUpdatedAt
+      ? { vndbLabelCategorySyncModeUpdatedAt: resolvedSyncMode.nextUpdatedAt }
+      : {})
+  })
+  if (Array.isArray(merged.favourites)) {
+    configStore.set('games.favourites', merged.favourites)
+  }
+  if (Array.isArray(merged.hidden)) {
+    configStore.set('games.hidden', merged.hidden)
   }
 
   return true

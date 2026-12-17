@@ -44,6 +44,7 @@ type ManagedPrefixMetadata = {
   kind: 'recipe'
   recipe: VnCompatibilityPrefixRecipe
   installedSpecialCodecs: string[]
+  japaneseFonts?: boolean
 }
 
 export function normalizeWinePrefixPath(path: string): string {
@@ -187,7 +188,8 @@ function writeRecipeMetadata(
     version: 1,
     kind: 'recipe',
     recipe,
-    installedSpecialCodecs: current?.installedSpecialCodecs ?? []
+    installedSpecialCodecs: current?.installedSpecialCodecs ?? [],
+    ...(current?.japaneseFonts ? { japaneseFonts: true } : {})
   })
 }
 
@@ -220,6 +222,21 @@ export function recordInstalledSpecialCodecs(
       ...new Set([...current.installedSpecialCodecs, ...codecs])
     ].sort()
   })
+}
+
+export function recordJapaneseFontsInstalled(winePrefix: string) {
+  const current = getManagedPrefixMetadata(winePrefix)
+  if (!current) return
+
+  writeManagedPrefixMetadata(winePrefix, {
+    ...current,
+    japaneseFonts: true
+  })
+}
+
+export function hasJapaneseFonts(winePrefix: string): boolean {
+  if (!winePrefix) return false
+  return getManagedPrefixMetadata(winePrefix)?.japaneseFonts === true
 }
 
 function getPrefixBootstrapSettings(

@@ -21,6 +21,8 @@
 
   .vnCompatibilityInstallCodecs {
     display: flex;
+    max-width: 100%;
+    white-space: normal;
     margin-top: var(--space-sm);
   }
 }

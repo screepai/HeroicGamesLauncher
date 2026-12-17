@@ -10,6 +10,9 @@ export type HeroicBackupStageId =
   | 'sideloadLibrary'
   | 'categories'
   | 'categoryOrder'
+  | 'uiPreferences'
+  | 'gameLists'
+  | 'readingLog'
   | 'vndbMatches'
   | 'gameOverrides'
   | 'secrets'
@@ -33,6 +36,10 @@ export interface HeroicBackupManifest {
     categories?: number
     playtimeGames?: number
     categoryOrder?: number
+    uiPreferencesIncluded?: boolean
+    favourites?: number
+    hiddenGames?: number
+    readingSessions?: number
     vndbMatches?: number
     gameOverrides?: number
   }

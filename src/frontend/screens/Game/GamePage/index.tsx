@@ -20,6 +20,7 @@ import useVndbMatch from 'frontend/hooks/useVndbMatch'
 import { getTopVndbTags } from 'frontend/helpers/vndb'
 import VndbInfo from './components/VndbInfo'
 import VnCompatibilityInfo from './components/VnCompatibilityInfo'
+import WalkthroughTab from './components/WalkthroughTab'
 import ShorekeeperPanel from './components/ShorekeeperPanel'
 import ScreenshotGallery from 'frontend/components/UI/ScreenshotGallery'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
@@ -100,6 +101,7 @@ type GameTab =
   | 'achievements'
   | 'extra'
   | 'vndb'
+  | 'walkthrough'
   | 'linuxCompatibility'
   | 'screenshots'
   | 'requirements'
@@ -681,6 +683,13 @@ export default React.memo(function GamePage(): JSX.Element | null {
       tabs.push({ value: 'vndb', label: t('game.vndb', 'VNDB') })
     }
 
+    if (gameInfo.isVisualNovel) {
+      tabs.push({
+        value: 'walkthrough',
+        label: t('game.walkthrough', 'Walkthrough')
+      })
+    }
+
     if (showVnCompatibility) {
       tabs.push({
         value: 'linuxCompatibility',
@@ -914,6 +923,16 @@ export default React.memo(function GamePage(): JSX.Element | null {
                         match={vndbMatch}
                         onMatchChange={setVndbMatch}
                       />
+                    </TabPanel>
+                  )}
+
+                  {gameInfo.isVisualNovel && (
+                    <TabPanel
+                      value={activeTab}
+                      index="walkthrough"
+                      className="walkthroughTab"
+                    >
+                      <WalkthroughTab gameInfo={gameInfo} />
                     </TabPanel>
                   )}
 

@@ -5,6 +5,11 @@ import {
   getReadingSummary,
   recordReadingSession
 } from './index'
+import {
+  getActiveSessionState,
+  setSessionPaused,
+  toggleSessionPaused
+} from './sessionTracker'
 
 addHandler('readingLog.getSummary', () => getReadingSummary())
 
@@ -27,4 +32,12 @@ addHandler('readingLog.addManualSession', (_event, args) => {
 
 addHandler('readingLog.deleteSession', (_event, sessionId) =>
   deleteReadingSession(sessionId)
+)
+
+addHandler('readingLog.getActiveSession', () => getActiveSessionState())
+
+addHandler('readingLog.togglePause', () => toggleSessionPaused())
+
+addHandler('readingLog.setPaused', (_event, paused) =>
+  setSessionPaused(Boolean(paused), 'manual')
 )

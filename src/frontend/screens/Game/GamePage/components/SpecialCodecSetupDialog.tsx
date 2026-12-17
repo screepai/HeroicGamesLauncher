@@ -13,9 +13,10 @@ const specialCodecsSourceUrl = 'https://github.com/b-fission/vn_winestuff'
 
 type Props = {
   codecs: string[]
+  /** Install the Japanese fonts (winetricks cjkfonts) instead of codecs. */
+  fonts?: boolean
   currentPrefix: string
   gameInfo: GameInfo
-  prefixTemplate: string
   onClose: () => void
 }
 
@@ -23,9 +24,9 @@ type InstallState = 'confirming' | 'installing' | 'done' | 'error'
 
 export default function SpecialCodecSetupDialog({
   codecs,
+  fonts = false,
   currentPrefix,
   gameInfo,
-  prefixTemplate,
   onClose
 }: Props) {
   const { t } = useTranslation('gamepage')
@@ -53,19 +54,29 @@ export default function SpecialCodecSetupDialog({
     setInstallState('installing')
     setMessages([])
     try {
-      const result = await window.api.vnCompatibility.installCodecs({
-        appName: gameInfo.app_name,
-        runner: gameInfo.runner,
-        codecs
-      })
+      const result = fonts
+        ? await window.api.vnCompatibility.installJapaneseFonts({
+            appName: gameInfo.app_name,
+            runner: gameInfo.runner
+          })
+        : await window.api.vnCompatibility.installCodecs({
+            appName: gameInfo.app_name,
+            runner: gameInfo.runner,
+            codecs
+          })
       if (result.status === 'done') {
         setInstallState('done')
         setMessages((current) => [
           ...current,
-          t(
-            'compatibility.codecs-install-complete',
-            'Special Codecs installation completed.'
-          )
+          fonts
+            ? t(
+                'compatibility.fonts-install-complete',
+                'Japanese fonts installation completed.'
+              )
+            : t(
+                'compatibility.codecs-install-complete',
+                'Special Codecs installation completed.'
+              )
         ])
         return
       }
@@ -87,18 +98,25 @@ export default function SpecialCodecSetupDialog({
       showCloseButton={!isInstalling}
     >
       <ModalHeader>
-        {t(
-          'compatibility.install-codecs-title',
-          'Set up codecs with vn_winestuff'
-        )}
+        {fonts
+          ? t('compatibility.install-fonts', 'Install Japanese fonts')
+          : t(
+              'compatibility.install-codecs-title',
+              'Set up codecs with vn_winestuff'
+            )}
       </ModalHeader>
       <ModalContent className="specialCodecSetupContent">
         <p>
-          {t(
-            'compatibility.install-codecs-description',
-            'Run vn_winestuff to install {{codecs}} into this game’s Wine prefix for the VNWiki {{template}} recipe.',
-            { codecs: codecs.join(', '), template: prefixTemplate }
-          )}
+          {fonts
+            ? t(
+                'compatibility.install-fonts-description',
+                'Run winetricks to install cjkfonts into this game’s Wine prefix.'
+              )
+            : t(
+                'compatibility.install-codecs-description',
+                'Run vn_winestuff to install {{codecs}} into this game’s Wine prefix.',
+                { codecs: codecs.join(', ') }
+              )}
         </p>
         <DetailList
           items={[
@@ -108,8 +126,10 @@ export default function SpecialCodecSetupDialog({
               title: currentPrefix
             },
             {
-              label: t('compatibility.special-codecs', 'Special Codecs'),
-              value: codecs.join(', ')
+              label: fonts
+                ? t('compatibility.winetricks', 'Winetricks components')
+                : t('compatibility.special-codecs', 'Special Codecs'),
+              value: fonts ? 'cjkfonts' : codecs.join(', ')
             }
           ]}
         />
@@ -132,14 +152,16 @@ export default function SpecialCodecSetupDialog({
             />
           </div>
         )}
-        <Button
-          variant="link"
-          size="sm"
-          onClick={() => window.api.openExternalUrl(specialCodecsSourceUrl)}
-          disabled={isInstalling}
-        >
-          {t('compatibility.open-codecs-source', 'Review helper source')}
-        </Button>
+        {!fonts && (
+          <Button
+            variant="link"
+            size="sm"
+            onClick={() => window.api.openExternalUrl(specialCodecsSourceUrl)}
+            disabled={isInstalling}
+          >
+            {t('compatibility.open-codecs-source', 'Review helper source')}
+          </Button>
+        )}
       </ModalContent>
       <ModalFooter>
         <Button variant="secondary" onClick={onClose} disabled={isInstalling}>
@@ -149,7 +171,9 @@ export default function SpecialCodecSetupDialog({
         </Button>
         {installState === 'confirming' && (
           <Button variant="dangerSubtle" onClick={() => void installCodecs()}>
-            {t('compatibility.install-codecs', 'Run vn_winestuff')}
+            {fonts
+              ? t('compatibility.run-winetricks', 'Run winetricks')
+              : t('compatibility.install-codecs', 'Run vn_winestuff')}
           </Button>
         )}
       </ModalFooter>

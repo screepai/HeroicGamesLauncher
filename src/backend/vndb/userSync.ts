@@ -21,6 +21,7 @@ import {
   vndbClient
 } from './client'
 import { getAllStoredMatches } from './matches'
+import { invalidateVndbUserLists } from './userLists'
 import {
   bulkRequestCheckpoint,
   runUserInitiated,
@@ -432,9 +433,11 @@ export function updateVndbUserOptions(
   visualNovelId: string,
   update: VndbUserOptionsUpdate
 ): Promise<VndbUserOptions> {
-  return runUserInitiated(() =>
-    updateVndbUserOptionsInternal(visualNovelId, update)
-  )
+  return runUserInitiated(async () => {
+    const result = await updateVndbUserOptionsInternal(visualNovelId, update)
+    invalidateVndbUserLists()
+    return result
+  })
 }
 
 export function updateVndbUserRelease(

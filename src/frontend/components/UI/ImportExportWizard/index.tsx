@@ -45,10 +45,15 @@ const DEFAULT_CREDENTIALS: Partial<Record<Runner, boolean>> = {
 
 interface Props {
   open: boolean
+  initialFilePath?: string | null
   onClose: () => void
 }
 
-export default function ImportExportWizard({ open, onClose }: Props) {
+export default function ImportExportWizard({
+  open,
+  initialFilePath,
+  onClose
+}: Props) {
   const { t } = useTranslation()
   const { platform } = useContext(ContextProvider)
 
@@ -109,8 +114,13 @@ export default function ImportExportWizard({ open, onClose }: Props) {
       setIncludedExtras(new Set(DEFAULT_IMPORT_EXTRAS))
       setIncludedCredentials(DEFAULT_CREDENTIALS)
       setDownloadMissingGames(true)
+      return
     }
-  }, [open])
+    if (initialFilePath) {
+      void pickBackupFile(initialFilePath)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialFilePath])
 
   useEffect(() => {
     if (!validation) return

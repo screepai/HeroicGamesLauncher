@@ -164,6 +164,11 @@ export default function SideloadDialog({
   const [customUserAgent, setCustomUserAgent] = useState('')
   const [launchFullScreen, setLaunchFullScreen] = useState(false)
   const [isVisualNovel, setIsVisualNovel] = useState(false)
+  // Engine auto-detection only applies while adding a game and never
+  // overrides a manual choice made in this dialog session.
+  const visualNovelTouchedRef = useRef(false)
+  const visualNovelAutoSetRef = useRef(false)
+  const [detectedEngine, setDetectedEngine] = useState<string | null>(null)
   const [jpLocale, setJpLocale] = useState(false)
   const initialJpLocaleRef = useRef(false)
   const [imageUrl, setImageUrl] = useState('')
@@ -318,6 +323,37 @@ export default function SideloadDialog({
     }),
     [winePrefix, wineVersion, crossoverBottle, environmentOptions, umuGameId]
   )
+
+  useEffect(() => {
+    if (appName || !selectedExe || visualNovelTouchedRef.current) {
+      return
+    }
+
+    let cancelled = false
+    void window.api.vnEngine
+      .detectForPath(selectedExe)
+      .then(({ engine, isVnEngine }) => {
+        if (cancelled || visualNovelTouchedRef.current) {
+          return
+        }
+
+        if (isVnEngine && engine) {
+          visualNovelAutoSetRef.current = true
+          setDetectedEngine(engine)
+          setIsVisualNovel(true)
+        } else if (visualNovelAutoSetRef.current) {
+          // The earlier executable looked like a VN engine, this one does not.
+          visualNovelAutoSetRef.current = false
+          setDetectedEngine(null)
+          setIsVisualNovel(false)
+        }
+      })
+      .catch(console.error)
+
+    return () => {
+      cancelled = true
+    }
+  }, [appName, selectedExe])
 
   useEffect(() => {
     void window.api.steamgriddb.hasApiKey().then(setHasSgdbKey)
@@ -882,13 +918,27 @@ export default function SideloadDialog({
             <ToggleSwitch
               htmlId="is-visual-novel"
               value={isVisualNovel}
-              handleChange={() => setIsVisualNovel(!isVisualNovel)}
+              handleChange={() => {
+                visualNovelTouchedRef.current = true
+                visualNovelAutoSetRef.current = false
+                setDetectedEngine(null)
+                setIsVisualNovel(!isVisualNovel)
+              }}
               title={t('sideload.info.is-visual-novel', 'Is visual novel')}
               description={t(
                 'sideload.info.is-visual-novel-description',
                 'Identify this sideloaded game as a visual novel.'
               )}
             />
+            {detectedEngine && isVisualNovel && (
+              <p className="sideloadEngineHint" role="status">
+                {t(
+                  'sideload.info.engine-detected',
+                  'Detected {{engine}} — marked as a visual novel.',
+                  { engine: detectedEngine }
+                )}
+              </p>
+            )}
             {(platform === 'win32' || platform === 'linux') && (
               <ToggleSwitch
                 htmlId="jp-locale"
@@ -1063,6 +1113,7 @@ export default function SideloadDialog({
               fileFilters={fileFilters}
               launcherMode={preset?.kind === 'launcher'}
               presetTitle={preset?.title}
+              detectedEngine={isVisualNovel ? detectedEngine : null}
             />
           </>
         )

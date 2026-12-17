@@ -21,6 +21,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { detectFolderEngine } from './engine.mjs'
 
 const ARCHIVE_EXTENSIONS = ['.zip', '.7z', '.rar', '.tar.gz', '.tar.xz']
 const EXECUTABLE_EXTENSIONS = ['.exe', '.appimage', '.sh']
@@ -39,6 +40,7 @@ const IGNORED_EXECUTABLE_PATTERNS = [
 // The standalone daemon ships without the TypeScript client. Match the two
 // volume conventions in src/common/local_library_archive.ts.
 const archiveParts = Symbol('archiveParts')
+const folderFingerprint = Symbol('folderFingerprint')
 
 function archivePart(name) {
   const numbered = /^(.+\.(?:7z|zip|rar|tar\.gz|tar\.xz))\.(\d{3,})$/i.exec(
@@ -120,6 +122,8 @@ function archiveItem(name, files) {
     isArchive: true,
     sizeBytes: files.reduce((sum, file) => sum + file.size, 0),
     fileCount: files.length,
+    engine: null,
+    isVnEngine: false,
     updatedAt: new Date(
       files.reduce((latest, file) => Math.max(latest, file.mtimeMs), 0)
     ).toISOString(),
@@ -289,11 +293,56 @@ async function verifySafeExtractedTree(rootDir, currentDir = rootDir) {
   }
 }
 
-async function buildFolderCatalogItem(libraryDir, folderName) {
+function sameFolderFingerprint(a, b) {
+  return (
+    Boolean(a && b) &&
+    a.dirMtimeNs === b.dirMtimeNs &&
+    a.latestMtime === b.latestMtime &&
+    a.sizeBytes === b.sizeBytes &&
+    a.fileCount === b.fileCount &&
+    a.executableRelPath === b.executableRelPath
+  )
+}
+
+async function buildFolderCatalogItem(
+  libraryDir,
+  folderName,
+  previousItem,
+  detectEngineFn = detectFolderEngine
+) {
   const fullPath = path.join(libraryDir, folderName)
+  let dirMtimeNs = 0n
+  try {
+    dirMtimeNs = (await stat(fullPath, { bigint: true })).mtimeNs
+  } catch {
+    dirMtimeNs = 0n
+  }
   const files = await walkDirectory(fullPath)
   const sizeBytes = files.reduce((sum, f) => sum + f.size, 0)
   const latestMtime = files.reduce((max, f) => Math.max(max, f.mtimeMs), 0)
+  const executableRelPath = pickCandidateExecutable(files)
+  const fingerprint = {
+    dirMtimeNs,
+    latestMtime,
+    sizeBytes,
+    fileCount: files.length,
+    executableRelPath
+  }
+
+  let engineResult
+  if (
+    previousItem &&
+    !previousItem.isArchive &&
+    sameFolderFingerprint(previousItem[folderFingerprint], fingerprint)
+  ) {
+    engineResult = {
+      engine: previousItem.engine ?? null,
+      isVnEngine: Boolean(previousItem.isVnEngine)
+    }
+  } else {
+    engineResult = await detectEngineFn(fullPath, executableRelPath)
+  }
+
   return {
     id: makeStableGameId(folderName),
     title: folderName,
@@ -301,8 +350,11 @@ async function buildFolderCatalogItem(libraryDir, folderName) {
     isArchive: false,
     sizeBytes,
     fileCount: files.length,
-    executableRelPath: pickCandidateExecutable(files),
-    updatedAt: new Date(latestMtime || Date.now()).toISOString()
+    executableRelPath,
+    engine: engineResult.engine,
+    isVnEngine: engineResult.isVnEngine,
+    updatedAt: new Date(latestMtime || Date.now()).toISOString(),
+    [folderFingerprint]: fingerprint
   }
 }
 
@@ -312,7 +364,8 @@ async function extractArchiveOnServer({
   volumes,
   destinationName,
   password,
-  deleteArchive
+  deleteArchive,
+  detectEngineFn = detectFolderEngine
 }) {
   const archivePath = safeResolveUnder(libraryDir, archiveName)
   if (!archivePath || !existsSync(archivePath)) {
@@ -395,7 +448,12 @@ async function extractArchiveOnServer({
     }
   }
 
-  const game = await buildFolderCatalogItem(libraryDir, destName)
+  const game = await buildFolderCatalogItem(
+    libraryDir,
+    destName,
+    undefined,
+    detectEngineFn
+  )
   return { game, deletedArchive }
 }
 
@@ -493,7 +551,11 @@ function pickCandidateExecutable(files) {
   return candidates[0]?.relativePath
 }
 
-async function scanLibrary(libraryDir) {
+async function scanLibrary(
+  libraryDir,
+  previousById,
+  detectEngineFn = detectFolderEngine
+) {
   if (!existsSync(libraryDir)) {
     return []
   }
@@ -505,21 +567,16 @@ async function scanLibrary(libraryDir) {
     if (entry.name.startsWith('.')) {
       continue
     }
-    const fullPath = path.join(libraryDir, entry.name)
     if (entry.isDirectory()) {
-      const files = await walkDirectory(fullPath)
-      const sizeBytes = files.reduce((sum, f) => sum + f.size, 0)
-      const latestMtime = files.reduce((max, f) => Math.max(max, f.mtimeMs), 0)
-      items.push({
-        id: makeStableGameId(entry.name),
-        title: entry.name,
-        relativePath: entry.name,
-        isArchive: false,
-        sizeBytes,
-        fileCount: files.length,
-        executableRelPath: pickCandidateExecutable(files),
-        updatedAt: new Date(latestMtime || Date.now()).toISOString()
-      })
+      const id = makeStableGameId(entry.name)
+      items.push(
+        await buildFolderCatalogItem(
+          libraryDir,
+          entry.name,
+          previousById?.get(id),
+          detectEngineFn
+        )
+      )
     } else if (entry.isFile() && isArchiveName(entry.name)) {
       const part = archivePart(entry.name)
       const group = part && groups.get(part.signature)
@@ -534,8 +591,9 @@ async function scanLibrary(libraryDir) {
 
 // One snapshot per server. Concurrent readers share the walk, and a write
 // detaches any in-flight scan so it cannot republish an obsolete snapshot.
-function createCatalog(libraryDir) {
+function createCatalog(libraryDir, detectEngineFn = detectFolderEngine) {
   let cached
+  let lastById
   let pending
   function invalidate() {
     cached = undefined
@@ -551,12 +609,14 @@ function createCatalog(libraryDir) {
         if (error.code !== 'ENOENT') throw error
       }
       if (cached && cached.stamp === stamp) return cached
-      const items = await scanLibrary(libraryDir)
+      const items = await scanLibrary(libraryDir, lastById, detectEngineFn)
+      const byId = new Map(items.map((item) => [item.id, item]))
       const snapshot = {
         stamp,
         items,
-        byId: new Map(items.map((item) => [item.id, item]))
+        byId
       }
+      lastById = byId
       if (pending === request) cached = snapshot
       return snapshot
     })().finally(() => {
@@ -626,7 +686,24 @@ function tokensEqual(a, b) {
   return timingSafeEqual(bufA, bufB)
 }
 
+function compareTimestamps(a, b) {
+  const timeA = Date.parse(a)
+  const timeB = Date.parse(b)
+  if (!Number.isNaN(timeA) && !Number.isNaN(timeB)) {
+    return timeA - timeB
+  }
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+const VALID_VNDB_LABEL_SYNC_MODES = new Set(['ask', 'automatic', 'disabled'])
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
 function mergeMetadataPayload(current, incoming, deviceName) {
+  const now = new Date().toISOString()
+  const incomingDevice = deviceName || 'unknown'
   const mergedMatches = { ...(current.vndbMatches ?? {}) }
   for (const [key, match] of Object.entries(incoming.vndbMatches ?? {})) {
     const prev = mergedMatches[key]
@@ -644,22 +721,32 @@ function mergeMetadataPayload(current, incoming, deviceName) {
   for (const [appName, pt] of Object.entries(incoming.playtime ?? {})) {
     const prev = mergedPlaytime[appName]
     if (!prev) {
-      mergedPlaytime[appName] = pt
+      mergedPlaytime[appName] = {
+        ...pt,
+        ...(pt.lastPlayed ? { lastPlayedDevice: incomingDevice } : {})
+      }
     } else {
+      const incomingLastWins = Boolean(
+        pt.lastPlayed &&
+        (!prev.lastPlayed ||
+          compareTimestamps(pt.lastPlayed, prev.lastPlayed) > 0)
+      )
+      const lastPlayed = incomingLastWins
+        ? pt.lastPlayed
+        : (prev.lastPlayed ?? pt.lastPlayed)
+      const lastPlayedDevice = incomingLastWins
+        ? incomingDevice
+        : prev.lastPlayedDevice
       mergedPlaytime[appName] = {
         firstPlayed:
           prev.firstPlayed && pt.firstPlayed
-            ? prev.firstPlayed < pt.firstPlayed
+            ? compareTimestamps(prev.firstPlayed, pt.firstPlayed) < 0
               ? prev.firstPlayed
               : pt.firstPlayed
             : (prev.firstPlayed ?? pt.firstPlayed),
-        lastPlayed:
-          prev.lastPlayed && pt.lastPlayed
-            ? prev.lastPlayed > pt.lastPlayed
-              ? prev.lastPlayed
-              : pt.lastPlayed
-            : (prev.lastPlayed ?? pt.lastPlayed),
-        totalPlayed: Math.max(prev.totalPlayed ?? 0, pt.totalPlayed ?? 0)
+        lastPlayed,
+        totalPlayed: Math.max(prev.totalPlayed ?? 0, pt.totalPlayed ?? 0),
+        ...(lastPlayedDevice ? { lastPlayedDevice } : {})
       }
     }
   }
@@ -674,23 +761,246 @@ function mergeMetadataPayload(current, incoming, deviceName) {
     }
   }
 
-  const mergedCategories = { ...(current.customCategories ?? {}) }
-  for (const [cat, games] of Object.entries(incoming.customCategories ?? {})) {
-    const existing = new Set(mergedCategories[cat] ?? [])
-    for (const game of games) {
-      existing.add(game)
+  const mergedMembership = {}
+  const mergedTombstones = {}
+
+  if (isPlainObject(current.categoryTombstones)) {
+    for (const [cat, deletedAt] of Object.entries(current.categoryTombstones)) {
+      if (typeof deletedAt === 'string' && deletedAt) {
+        mergedTombstones[cat] = deletedAt
+      }
     }
-    mergedCategories[cat] = [...existing]
   }
 
-  const orderSet = new Set([
-    ...(current.customCategoriesOrder ?? []),
-    ...(incoming.customCategoriesOrder ?? [])
-  ])
+  if (isPlainObject(current.categoryMembership)) {
+    for (const [cat, entries] of Object.entries(current.categoryMembership)) {
+      if (!isPlainObject(entries)) continue
+      mergedMembership[cat] = {}
+      for (const [gameKey, entry] of Object.entries(entries)) {
+        if (!isPlainObject(entry) || typeof entry.member !== 'boolean') continue
+        mergedMembership[cat][gameKey] = {
+          member: entry.member,
+          updatedAt:
+            typeof entry.updatedAt === 'string' && entry.updatedAt
+              ? entry.updatedAt
+              : '1970-01-01T00:00:00.000Z',
+          device:
+            typeof entry.device === 'string' && entry.device
+              ? entry.device
+              : current.lastDevice || 'unknown'
+        }
+      }
+    }
+  } else if (isPlainObject(current.customCategories)) {
+    const legacyStamp =
+      typeof current.updatedAt === 'string' && current.updatedAt
+        ? current.updatedAt
+        : '1970-01-01T00:00:00.000Z'
+    for (const [cat, games] of Object.entries(current.customCategories)) {
+      if (!Array.isArray(games)) continue
+      mergedMembership[cat] = {}
+      for (const gameKey of games) {
+        if (typeof gameKey !== 'string' || !gameKey) continue
+        mergedMembership[cat][gameKey] = {
+          member: true,
+          updatedAt: legacyStamp,
+          device: current.lastDevice || 'legacy'
+        }
+      }
+    }
+  }
+
+  const hasStructuredCategories =
+    isPlainObject(incoming.categoryMembership) ||
+    isPlainObject(incoming.categoryTombstones)
+
+  if (hasStructuredCategories) {
+    if (isPlainObject(incoming.categoryMembership)) {
+      for (const [cat, entries] of Object.entries(
+        incoming.categoryMembership
+      )) {
+        if (!isPlainObject(entries)) continue
+        if (!mergedMembership[cat]) {
+          mergedMembership[cat] = {}
+        }
+        for (const [gameKey, entry] of Object.entries(entries)) {
+          if (!isPlainObject(entry) || typeof entry.member !== 'boolean') {
+            continue
+          }
+          const incomingEntry = {
+            member: entry.member,
+            updatedAt:
+              typeof entry.updatedAt === 'string' && entry.updatedAt
+                ? entry.updatedAt
+                : now,
+            device:
+              typeof entry.device === 'string' && entry.device
+                ? entry.device
+                : incomingDevice
+          }
+          const prev = mergedMembership[cat][gameKey]
+          if (
+            !prev ||
+            compareTimestamps(incomingEntry.updatedAt, prev.updatedAt) > 0
+          ) {
+            mergedMembership[cat][gameKey] = incomingEntry
+          }
+        }
+      }
+    }
+    if (isPlainObject(incoming.categoryTombstones)) {
+      for (const [cat, deletedAt] of Object.entries(
+        incoming.categoryTombstones
+      )) {
+        if (typeof deletedAt !== 'string' || !deletedAt) continue
+        const prevDeletedAt = mergedTombstones[cat]
+        if (!prevDeletedAt || compareTimestamps(deletedAt, prevDeletedAt) > 0) {
+          mergedTombstones[cat] = deletedAt
+        }
+      }
+    }
+  } else if (isPlainObject(incoming.customCategories)) {
+    // Old client posting plain customCategories only: treat listed games as
+    // member=true stamped at request time and never infer removals.
+    for (const [cat, games] of Object.entries(incoming.customCategories)) {
+      if (!Array.isArray(games)) continue
+      if (!mergedMembership[cat]) {
+        mergedMembership[cat] = {}
+      }
+      for (const gameKey of games) {
+        if (typeof gameKey !== 'string' || !gameKey) continue
+        const prev = mergedMembership[cat][gameKey]
+        if (!prev || compareTimestamps(now, prev.updatedAt) > 0) {
+          mergedMembership[cat][gameKey] = {
+            member: true,
+            updatedAt: now,
+            device: incomingDevice
+          }
+        }
+      }
+    }
+  }
+
+  const mergedCategories = {}
+  for (const [cat, entries] of Object.entries(mergedMembership)) {
+    const tombstoneAt = mergedTombstones[cat]
+    const activeGames = []
+    for (const [gameKey, entry] of Object.entries(entries)) {
+      if (!entry.member) continue
+      if (tombstoneAt && compareTimestamps(entry.updatedAt, tombstoneAt) <= 0) {
+        continue
+      }
+      activeGames.push(gameKey)
+    }
+    if (tombstoneAt && activeGames.length === 0) {
+      continue
+    }
+    mergedCategories[cat] = activeGames
+  }
+
+  const currentOrder = Array.isArray(current.customCategoriesOrder)
+    ? current.customCategoriesOrder.filter((c) => typeof c === 'string')
+    : []
+  const currentOrderUpdatedAt =
+    typeof current.categoriesOrderUpdatedAt === 'string' &&
+    current.categoriesOrderUpdatedAt
+      ? current.categoriesOrderUpdatedAt
+      : undefined
+  const incomingOrder = Array.isArray(incoming.customCategoriesOrder)
+    ? incoming.customCategoriesOrder.filter((c) => typeof c === 'string')
+    : undefined
+  const incomingOrderUpdatedAt =
+    typeof incoming.categoriesOrderUpdatedAt === 'string' &&
+    incoming.categoriesOrderUpdatedAt
+      ? incoming.categoriesOrderUpdatedAt
+      : undefined
+
+  let mergedOrderRaw
+  let mergedOrderUpdatedAt = currentOrderUpdatedAt
+  if (incomingOrder && incomingOrderUpdatedAt) {
+    if (
+      !currentOrderUpdatedAt ||
+      compareTimestamps(incomingOrderUpdatedAt, currentOrderUpdatedAt) > 0
+    ) {
+      mergedOrderRaw = [...incomingOrder]
+      mergedOrderUpdatedAt = incomingOrderUpdatedAt
+    } else {
+      mergedOrderRaw = [...currentOrder]
+    }
+  } else if (hasStructuredCategories) {
+    mergedOrderRaw = [...currentOrder]
+  } else if (incomingOrder) {
+    mergedOrderRaw = [...currentOrder, ...incomingOrder]
+  } else {
+    mergedOrderRaw = [...currentOrder]
+  }
+
+  const survivingCategories = Object.keys(mergedCategories)
+  const survivingSet = new Set(survivingCategories)
+  const orderSet = new Set()
+  for (const cat of mergedOrderRaw) {
+    if (survivingSet.has(cat)) {
+      orderSet.add(cat)
+    }
+  }
+  for (const cat of survivingCategories) {
+    orderSet.add(cat)
+  }
+
+  const currentSyncMode = VALID_VNDB_LABEL_SYNC_MODES.has(
+    current.vndbLabelCategorySyncMode
+  )
+    ? current.vndbLabelCategorySyncMode
+    : undefined
+  const currentSyncModeUpdatedAt =
+    typeof current.vndbLabelCategorySyncModeUpdatedAt === 'string' &&
+    current.vndbLabelCategorySyncModeUpdatedAt
+      ? current.vndbLabelCategorySyncModeUpdatedAt
+      : undefined
+  const incomingSyncMode = VALID_VNDB_LABEL_SYNC_MODES.has(
+    incoming.vndbLabelCategorySyncMode
+  )
+    ? incoming.vndbLabelCategorySyncMode
+    : undefined
+  const incomingSyncModeUpdatedAt =
+    typeof incoming.vndbLabelCategorySyncModeUpdatedAt === 'string' &&
+    incoming.vndbLabelCategorySyncModeUpdatedAt
+      ? incoming.vndbLabelCategorySyncModeUpdatedAt
+      : undefined
+
+  let mergedSyncMode = currentSyncMode
+  let mergedSyncModeUpdatedAt = currentSyncModeUpdatedAt
+  if (incomingSyncMode) {
+    if (!currentSyncMode) {
+      mergedSyncMode = incomingSyncMode
+      mergedSyncModeUpdatedAt = incomingSyncModeUpdatedAt || now
+    } else if (
+      incomingSyncModeUpdatedAt &&
+      (!currentSyncModeUpdatedAt ||
+        compareTimestamps(incomingSyncModeUpdatedAt, currentSyncModeUpdatedAt) >
+          0)
+    ) {
+      mergedSyncMode = incomingSyncMode
+      mergedSyncModeUpdatedAt = incomingSyncModeUpdatedAt
+    }
+  }
+
+  const mergeNamedList = (existingList, incomingList) => {
+    const byApp = new Map()
+    for (const item of [...(existingList ?? []), ...(incomingList ?? [])]) {
+      if (item && typeof item.appName === 'string' && item.appName) {
+        byApp.set(item.appName, {
+          appName: item.appName,
+          title: typeof item.title === 'string' ? item.title : item.appName
+        })
+      }
+    }
+    return [...byApp.values()]
+  }
 
   return {
     version: 1,
-    updatedAt: new Date().toISOString(),
+    updatedAt: now,
     lastDevice: deviceName || 'unknown',
     vndbMatches: mergedMatches,
     gameOverrides: mergedOverrides,
@@ -699,7 +1009,18 @@ function mergeMetadataPayload(current, incoming, deviceName) {
       String(a.startedAt ?? '').localeCompare(String(b.startedAt ?? ''))
     ),
     customCategories: mergedCategories,
-    customCategoriesOrder: [...orderSet]
+    customCategoriesOrder: [...orderSet],
+    categoryMembership: mergedMembership,
+    categoryTombstones: mergedTombstones,
+    ...(mergedOrderUpdatedAt
+      ? { categoriesOrderUpdatedAt: mergedOrderUpdatedAt }
+      : {}),
+    ...(mergedSyncMode ? { vndbLabelCategorySyncMode: mergedSyncMode } : {}),
+    ...(mergedSyncModeUpdatedAt
+      ? { vndbLabelCategorySyncModeUpdatedAt: mergedSyncModeUpdatedAt }
+      : {}),
+    favourites: mergeNamedList(current.favourites, incoming.favourites),
+    hidden: mergeNamedList(current.hidden, incoming.hidden)
   }
 }
 
@@ -732,11 +1053,37 @@ export function createShorekeeperServer(options) {
   const savesDir = path.join(dataDir, 'saves')
   const screenshotsDir = path.join(dataDir, 'screenshots')
   const screenshotsIndexPath = path.join(screenshotsDir, 'index.json')
+  const backupsDir = path.join(dataDir, 'backups')
 
-  const catalog = createCatalog(libraryDir)
-  async function extract(options) {
+  function parseBackupFileName(rawName) {
+    let decoded = ''
     try {
-      return await extractArchiveOnServer(options)
+      decoded = decodeURIComponent(rawName).trim()
+    } catch {
+      return null
+    }
+    if (
+      !decoded ||
+      decoded.includes('/') ||
+      decoded.includes('\\') ||
+      decoded.includes('..') ||
+      decoded.includes('\0') ||
+      decoded.startsWith('.') ||
+      !decoded.toLowerCase().endsWith('.zip')
+    ) {
+      return null
+    }
+    return decoded
+  }
+
+  const detectEngineFn = options.detectEngine ?? detectFolderEngine
+  const catalog = createCatalog(libraryDir, detectEngineFn)
+  async function extract(extractOptions) {
+    try {
+      return await extractArchiveOnServer({
+        ...extractOptions,
+        detectEngineFn
+      })
     } finally {
       catalog.invalidate()
     }
@@ -936,7 +1283,12 @@ export function createShorekeeperServer(options) {
         if (!gameDir || !existsSync(gameDir)) {
           return sendJson(res, 404, { error: 'Uploaded game folder not found' })
         }
-        const game = await buildFolderCatalogItem(libraryDir, folderName)
+        const game = await buildFolderCatalogItem(
+          libraryDir,
+          folderName,
+          undefined,
+          detectEngineFn
+        )
         catalog.invalidate()
         return sendJson(res, 200, { ok: true, game })
       }
@@ -1040,7 +1392,9 @@ export function createShorekeeperServer(options) {
           playtime: {},
           readingSessions: [],
           customCategories: {},
-          customCategoriesOrder: []
+          customCategoriesOrder: [],
+          categoryMembership: {},
+          categoryTombstones: {}
         })
         return sendJson(res, 200, meta)
       }
@@ -1169,6 +1523,108 @@ export function createShorekeeperServer(options) {
         return sendJson(res, 200, record)
       }
 
+      if (pathname === '/api/backups' && method === 'GET') {
+        if (!existsSync(backupsDir)) {
+          return sendJson(res, 200, { items: [] })
+        }
+        const entries = await readdir(backupsDir, { withFileTypes: true })
+        const items = []
+        for (const entry of entries) {
+          if (
+            !entry.isFile() ||
+            entry.name.startsWith('.') ||
+            !entry.name.toLowerCase().endsWith('.zip')
+          ) {
+            continue
+          }
+          const zipPath = path.join(backupsDir, entry.name)
+          const metaPath = `${zipPath}.meta.json`
+          const info = await stat(zipPath)
+          const meta = await readJsonFile(metaPath, {})
+          items.push({
+            fileName: entry.name,
+            sizeBytes: info.size,
+            createdAt:
+              typeof meta?.createdAt === 'string'
+                ? meta.createdAt
+                : info.mtime.toISOString(),
+            deviceName:
+              typeof meta?.deviceName === 'string'
+                ? meta.deviceName
+                : undefined,
+            platform:
+              typeof meta?.platform === 'string' ? meta.platform : undefined,
+            heroicVersion:
+              typeof meta?.heroicVersion === 'string'
+                ? meta.heroicVersion
+                : undefined,
+            stages: Array.isArray(meta?.stages)
+              ? meta.stages.filter((s) => typeof s === 'string')
+              : undefined
+          })
+        }
+        items.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        return sendJson(res, 200, { items })
+      }
+
+      const backupMatch = pathname.match(/^\/api\/backups\/([^/]+)$/)
+      if (backupMatch) {
+        const fileName = parseBackupFileName(backupMatch[1])
+        if (!fileName) {
+          return sendJson(res, 400, { error: 'Invalid backup filename' })
+        }
+        const zipPath = path.join(backupsDir, fileName)
+        const metaPath = `${zipPath}.meta.json`
+
+        if (method === 'PUT') {
+          await mkdir(backupsDir, { recursive: true })
+          await receiveFile(req, res, zipPath)
+          const info = await stat(zipPath)
+          const stagesHeader = String(req.headers['x-shorekeeper-stages'] || '')
+          const stages = stagesHeader
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+          const record = {
+            fileName,
+            sizeBytes: info.size,
+            createdAt: new Date().toISOString(),
+            deviceName:
+              String(req.headers['x-heroic-device'] || '').trim() || deviceName,
+            platform:
+              String(req.headers['x-shorekeeper-platform'] || '').trim() ||
+              undefined,
+            heroicVersion:
+              String(req.headers['x-shorekeeper-version'] || '').trim() ||
+              undefined,
+            stages: stages.length > 0 ? stages : undefined
+          }
+          await writeFile(metaPath, JSON.stringify(record, null, 2), 'utf8')
+          return sendJson(res, 201, record)
+        }
+
+        if (method === 'GET') {
+          if (!existsSync(zipPath)) {
+            return sendJson(res, 404, { error: 'Backup not found' })
+          }
+          const info = await stat(zipPath)
+          res.writeHead(200, {
+            'Content-Type': 'application/zip',
+            'Content-Length': info.size
+          })
+          return createReadStream(zipPath).pipe(res)
+        }
+
+        if (method === 'DELETE') {
+          if (!existsSync(zipPath)) {
+            return sendJson(res, 404, { error: 'Backup not found' })
+          }
+          await rm(zipPath, { force: true })
+          await rm(metaPath, { force: true })
+          return sendJson(res, 200, { ok: true, fileName })
+        }
+      }
+
       return sendJson(res, 404, { error: 'Not found' })
     } catch (error) {
       if (res.destroyed || res.headersSent) return
@@ -1178,6 +1634,13 @@ export function createShorekeeperServer(options) {
       sendJson(res, statusCode, { error: message })
     }
   })
+
+  // Allow multi-GB streaming uploads/downloads and long 7z extractions without
+  // hitting Node's default 5-minute requestTimeout.
+  server.requestTimeout = 0
+  server.setTimeout(0)
+  server.headersTimeout = 60_000
+  server.keepAliveTimeout = 65_000
 
   return server
 }

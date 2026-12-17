@@ -44,6 +44,40 @@ export default function StepGlobalSettings({
     hint: string
   }> = [
     {
+      stage: 'uiPreferences',
+      title: t(
+        'import-export.step3.uiPreferences',
+        'Import theme & appearance preferences'
+      ),
+      hint: t(
+        'import-export.step3.uiPreferencesHint',
+        'Restores your selected theme, fonts, zoom level, tile appearance, and UI language.'
+      )
+    },
+    {
+      stage: 'gameLists',
+      title: t(
+        'import-export.step3.gameLists',
+        'Import favourites, hidden & recent lists'
+      ),
+      hint: t(
+        'import-export.step3.gameListsHint',
+        'Restores your favourited, hidden, and recent games alongside custom categories.'
+      )
+    },
+    {
+      stage: 'readingLog',
+      title: t(
+        'import-export.step3.readingLog',
+        'Import reading log & streaks ({{count}})',
+        { count: manifest.counts.readingSessions ?? 0 }
+      ),
+      hint: t(
+        'import-export.step3.readingLogHint',
+        'Merges VN reading sessions, daily streaks, and VN Wrapped history from the backup.'
+      )
+    },
+    {
       stage: 'vndbMatches',
       title: t(
         'import-export.step3.vndbMatches',

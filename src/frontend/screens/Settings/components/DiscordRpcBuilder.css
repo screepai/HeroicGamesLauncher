@@ -93,6 +93,40 @@
   padding: var(--space-2xs);
 }
 
+.discordRpcBuilder__previewCoverWrap {
+  position: relative;
+  flex-shrink: 0;
+  width: 72px;
+  height: 72px;
+}
+
+.discordRpcBuilder__previewSmallIcon {
+  position: absolute;
+  inset-block-end: -6px;
+  inset-inline-end: -6px;
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  border: 2px solid var(--panel-background-raised, var(--bg-surface-raised));
+  box-shadow: 0 0 0 1px var(--border-subtle);
+
+  img,
+  svg {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  svg {
+    padding: 3px;
+  }
+}
+
 .discordRpcBuilder__previewMeta {
   display: flex;
   flex-direction: column;
@@ -124,9 +158,24 @@
   font-variant-numeric: tabular-nums;
 }
 
-.discordRpcBuilder__previewButton {
-  align-self: flex-start;
+.discordRpcBuilder__previewTimer--total {
+  font-size: var(--text-sm);
+  font-weight: var(--semibold);
+  color: var(--text-neutral);
+}
+
+.discordRpcBuilder__previewButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2xs);
   margin-top: var(--space-2xs);
+}
+
+.discordRpcBuilder__previewButton {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: 6px 14px;
   border-radius: var(--radius-xs);
   background: color-mix(in oklab, var(--on-panel) 14%, transparent);
@@ -181,4 +230,88 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-xs);
+}
+
+.discordRpcBuilder__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  margin: 0;
+  min-width: 0;
+  padding: var(--space-sm) 0 0;
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.discordRpcBuilder__groupTitle {
+  float: left;
+  width: 100%;
+  margin: 0 0 var(--space-2xs);
+  padding: 0;
+  font-size: var(--text-md);
+  font-weight: var(--semibold);
+  color: var(--text-default);
+}
+
+.discordRpcBuilder__groupTitle + * {
+  clear: both;
+}
+
+.discordRpcBuilder__buttonRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--space-xs);
+  padding: var(--space-sm);
+  background: var(--bg-surface-raised);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.discordRpcBuilder__buttonInputs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.discordRpcBuilder__buttonInputs > * {
+  min-width: 0;
+}
+
+.discordRpcBuilder__buttonRemove {
+  flex-shrink: 0;
+}
+
+.discordRpcBuilder__buttonsFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+}
+
+.discordRpcBuilder__hint {
+  font-size: var(--text-sm);
+  color: var(--text-neutral-muted);
+}
+
+.discordRpcBuilder__problem {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2xs);
+  margin: var(--space-2xs) 0 0;
+  font-size: var(--text-sm);
+  color: color-mix(in oklab, var(--role-warning) 55%, var(--text-default));
+
+  svg {
+    flex-shrink: 0;
+    margin-top: 2px;
+  }
+}
+
+@container main-content (max-width: 700px) {
+  .discordRpcBuilder__buttonInputs {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

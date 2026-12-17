@@ -721,6 +721,13 @@
   border-block-end: 1px solid var(--border-subtle);
 }
 
+.installationInfoEngine {
+  margin: var(--space-2xs) 0 0;
+  font-size: var(--text-sm);
+  color: var(--on-panel-muted);
+  text-align: start;
+}
+
 .installationInfoReleases {
   display: flex;
   text-align: start;
@@ -762,25 +769,246 @@
       display: flex;
       flex-direction: column;
       gap: var(--space-xs);
+      list-style: disc;
       margin: 0;
       padding-inline-start: var(--space-xl);
     }
 
     li {
+      display: list-item;
       overflow-wrap: anywhere;
+
+      &::marker {
+        color: var(--on-panel-muted);
+      }
+    }
+  }
+
+  .vnCompatibilityBasics {
+    background: var(--panel-background-raised, var(--panel-background));
+    border-radius: var(--radius-sm);
+    text-align: start;
+
+    ul {
+      padding-block: 0 var(--space-md);
+      padding-inline-end: var(--space-md);
+    }
+  }
+
+  .vnBasicsToggle,
+  .vnSetupToggle {
+    align-items: center;
+    background: none;
+    border: none;
+    border-radius: var(--radius-interactive);
+    color: var(--on-panel);
+    cursor: pointer;
+    display: flex;
+    font: inherit;
+    gap: var(--space-xs);
+    text-align: start;
+
+    &:hover {
+      background: var(--bg-surface-raised);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
+  }
+
+  .vnBasicsToggle {
+    font-weight: var(--medium);
+    padding: var(--space-sm) var(--space-md);
+    width: 100%;
+  }
+
+  .vnCompatibilityEngineLine {
+    color: var(--on-panel-muted);
+    display: block;
+    margin-block-start: var(--space-3xs);
+  }
+
+  .vnCompatibilitySuggest {
+    align-self: flex-start;
+  }
+
+  .vnCodecRecommended {
+    background: color-mix(in oklab, var(--role-accent) 12%, transparent);
+    border: 1px solid
+      color-mix(in oklab, var(--role-accent) 55%, var(--border-subtle));
+    border-radius: var(--radius-interactive);
+    box-shadow: inset 3px 0 0 var(--role-accent);
+    color: var(--on-panel);
+    font-weight: var(--medium);
+    margin: 0 0 var(--space-sm);
+    overflow-wrap: anywhere;
+    padding: var(--space-xs) var(--space-sm) var(--space-xs) var(--space-md);
+  }
+
+  .vnSetupList {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .vnSetupRow {
+    background: var(--bg-surface-raised);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-interactive);
+    padding: var(--space-xs);
+  }
+
+  .vnSetupRowHead {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-xs) var(--space-sm);
+    justify-content: space-between;
+  }
+
+  .vnSetupToggle {
+    flex: 1 1 14rem;
+    flex-wrap: wrap;
+    min-width: 0;
+    padding: var(--space-xs);
+  }
+
+  .vnSetupName {
+    font-weight: var(--semibold);
+    overflow-wrap: anywhere;
+  }
+
+  .vnSetupCount {
+    color: var(--on-panel-muted);
+    font-size: var(--text-sm);
+    margin-inline-start: auto;
+  }
+
+  .vnSetupComponents {
+    color: var(--on-panel-muted);
+    font-size: var(--text-sm);
+    margin: 0;
+    overflow-wrap: anywhere;
+    padding: 0 var(--space-xs) var(--space-xs);
+  }
+
+  .vnSetupGames {
+    border-top: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+    list-style: none;
+    margin: 0;
+    padding: var(--space-sm) var(--space-xs) var(--space-xs);
+  }
+
+  .vnSetupGameHead {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2xs) var(--space-sm);
+  }
+
+  .vnSetupGameTitle {
+    color: var(--on-panel);
+    font-weight: var(--medium);
+    overflow-wrap: anywhere;
+  }
+
+  .vnSetupGameWine {
+    color: var(--on-panel-muted);
+    font-size: var(--text-sm);
+  }
+
+  .vnSetupShowAll {
+    align-self: flex-start;
+    margin-top: var(--space-sm);
+  }
+
+  .vnCodecInstalled {
+    color: var(--on-panel-muted);
+    margin: 0 0 var(--space-sm);
+  }
+
+  .vnCodecList {
+    display: grid;
+    gap: var(--space-2xs) var(--space-lg);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .vnCodecOption {
+    align-items: center;
+    cursor: pointer;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2xs);
+  }
+
+  .vnCodecText {
+    display: flex;
+    flex: 0 1 auto;
+    flex-direction: column;
+    min-width: 0;
+
+    code {
+      color: var(--on-panel);
+      font-weight: var(--semibold);
+    }
+
+    span {
+      color: var(--on-panel-muted);
+      font-size: var(--text-sm);
+    }
+  }
+
+  .vnCodecActions {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-sm);
+    margin-top: var(--space-md);
+  }
+
+  .vnFontsCard .vnCodecActions {
+    margin-top: 0;
+  }
+
+  .vnNotesShowAll {
+    align-self: flex-start;
+    margin-top: var(--space-sm);
+  }
+
+  .vnCodecReason {
+    color: var(--on-panel-muted);
+    flex: 1 1 16rem;
+    font-size: var(--text-sm);
+    margin: 0;
+  }
+
+  @container main-content (max-width: 700px) {
+    .vnCodecList {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .vnSetupCount {
+      margin-inline-start: 0;
     }
   }
 
   .vnCompatibilityEngineNotes {
-    li {
-      display: flex;
-      flex-direction: column;
-      gap: var(--space-3xs);
-    }
-
     small {
       color: var(--text-neutral-muted);
+      display: block;
       font-size: var(--text-sm);
+      margin-top: var(--space-3xs);
     }
   }
 
@@ -817,11 +1045,17 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-3xs);
+    list-style: disc;
     margin: var(--space-md) 0 0;
     padding: var(--space-md) 0 0 var(--space-xl);
 
     li {
+      display: list-item;
       overflow-wrap: anywhere;
+
+      &::marker {
+        color: var(--on-panel-muted);
+      }
     }
   }
 }

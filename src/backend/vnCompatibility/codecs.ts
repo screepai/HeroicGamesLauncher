@@ -15,6 +15,7 @@ import {
   verifyWinePrefix
 } from 'backend/launcher'
 import { libraryManagerMap } from 'backend/storeManagers'
+import { Winetricks } from 'backend/tools'
 import { sendGameStatusUpdate } from 'backend/utils'
 import {
   DAYS,
@@ -27,9 +28,18 @@ import type {
 } from 'common/types/vnCompatibility'
 import {
   getManagedPrefixMetadata,
+  hasJapaneseFonts,
   isDefaultWinePrefixPath,
-  recordInstalledSpecialCodecs
+  recordInstalledSpecialCodecs,
+  recordJapaneseFontsInstalled
 } from './prefixes'
+
+export { hasJapaneseFonts }
+
+export interface VnCompatibilityJapaneseFontsInstallArgs {
+  appName: string
+  runner: Runner
+}
 
 const codecScriptCommit = '26d04af32f7e97e43f49b778397471cfc1c57b48'
 const codecScriptHash =
@@ -335,6 +345,90 @@ export async function installSpecialCodecs({
   } catch (error) {
     logError(
       ['Special Codecs installation failed:', error],
+      LogPrefix.WineTricks
+    )
+    return { status: 'error', error: String(error) }
+  } finally {
+    codecInstallActive = false
+    sendGameStatusUpdate({ appName, runner, status: 'done' })
+  }
+}
+
+export async function installJapaneseFonts({
+  appName,
+  runner
+}: VnCompatibilityJapaneseFontsInstallArgs): Promise<VnCompatibilityCodecInstallResult> {
+  if (!isLinux) {
+    return {
+      status: 'error',
+      error: 'Japanese fonts installation requires Linux'
+    }
+  }
+
+  if (codecInstallActive) {
+    return {
+      status: 'error',
+      error:
+        'A Special Codecs or Japanese fonts installation is already running'
+    }
+  }
+
+  codecInstallActive = true
+  sendGameStatusUpdate({ appName, runner, status: 'winetricks' })
+  try {
+    const gameSettings = await libraryManagerMap[runner]
+      .getGame(appName)
+      .getSettings()
+    const { sharedWinePrefix, winePrefix: defaultWinePrefix } =
+      GlobalConfig.get().getSettings()
+    const configuredPrefixes = [sharedWinePrefix, defaultWinePrefix].filter(
+      Boolean
+    )
+    if (
+      !gameSettings.winePrefix ||
+      isDefaultWinePrefixPath(gameSettings.winePrefix, configuredPrefixes)
+    ) {
+      throw new Error(
+        'Choose a dedicated Wine prefix for this game before installing Japanese fonts'
+      )
+    }
+
+    if (hasJapaneseFonts(gameSettings.winePrefix)) {
+      sendFrontendMessage('vnCompatibility.codecProgress', {
+        appName,
+        runner,
+        messages: ['This prefix already has Japanese fonts installed.']
+      })
+      return { status: 'done' }
+    }
+
+    const { res: prefixResult } = await verifyWinePrefix(gameSettings)
+    if (prefixResult.abort || prefixResult.error) {
+      throw new Error(
+        prefixResult.error || 'Wine prefix initialization was cancelled'
+      )
+    }
+
+    sendFrontendMessage('vnCompatibility.codecProgress', {
+      appName,
+      runner,
+      messages: ['Installing Japanese fonts (cjkfonts) via Winetricks…']
+    })
+    logInfo(
+      [`Installing Japanese fonts (cjkfonts) for ${appName}`],
+      LogPrefix.WineTricks
+    )
+    await Winetricks.runWithArgs(runner, appName, ['-q', 'cjkfonts'])
+    recordJapaneseFontsInstalled(gameSettings.winePrefix)
+    sendFrontendMessage('vnCompatibility.codecProgress', {
+      appName,
+      runner,
+      messages: ['Japanese fonts installed.']
+    })
+    return { status: 'done' }
+  } catch (error) {
+    logError(
+      ['Japanese fonts installation failed:', error],
       LogPrefix.WineTricks
     )
     return { status: 'error', error: String(error) }

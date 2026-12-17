@@ -1504,6 +1504,13 @@ class GlobalState extends PureComponent<Props> {
       this.updateGameOverrides(overrides)
     })
 
+    window.api.handleCustomCategoriesChanged((e, payload) => {
+      this.setState({
+        customCategories: payload.customCategories,
+        customCategoriesOrder: payload.customCategoriesOrder
+      })
+    })
+
     window.api.handleGamePush((e, args) => {
       if (!args.app_name) return
       // Use the functional setState form so a burst of pushes (e.g. hundreds of

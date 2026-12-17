@@ -30,6 +30,7 @@ type Props = {
   fileFilters: (installPlatform: InstallPlatform) => Electron.FileFilter[]
   launcherMode?: boolean
   presetTitle?: string
+  detectedEngine?: string | null
 }
 
 export default function FinishStep({
@@ -47,7 +48,8 @@ export default function FinishStep({
   setLaunchFullScreen,
   fileFilters,
   launcherMode = false,
-  presetTitle
+  presetTitle,
+  detectedEngine
 }: Props) {
   const { t } = useTranslation('gamepage')
 
@@ -128,6 +130,15 @@ export default function FinishStep({
             }
             noDeleteButton
           />
+          {detectedEngine && (
+            <p className="sideloadEngineHint" role="status">
+              {t(
+                'sideload.info.engine-detected',
+                'Detected {{engine}} — marked as a visual novel.',
+                { engine: detectedEngine }
+              )}
+            </p>
+          )}
         </>
       )}
       {!showSideloadExe && (

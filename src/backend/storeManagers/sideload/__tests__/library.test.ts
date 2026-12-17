@@ -10,6 +10,13 @@ const mockGetDecryptedApiToken = jest.fn()
 const mockSetStoredApiToken = jest.fn()
 const mockGetSettings = jest.fn()
 const mockSetSetting = jest.fn()
+const mockGameConfigSetSetting = jest.fn()
+const mockGameConfigGetSettings = jest.fn().mockResolvedValue({})
+const mockGameConfigGet = jest.fn(() => ({
+  config: {},
+  getSettings: mockGameConfigGetSettings,
+  setSetting: mockGameConfigSetSetting
+}))
 const mockGlobalConfigGet = jest.fn()
 const mockConfigStoreGet = jest.fn()
 const mockConfigStoreSet = jest.fn()
@@ -64,6 +71,11 @@ jest.mock('backend/config', () => ({
     get: mockGlobalConfigGet
   }
 }))
+jest.mock('backend/game_config', () => ({
+  GameConfig: {
+    get: mockGameConfigGet
+  }
+}))
 jest.mock('backend/constants/key_value_stores', () => ({
   configStore: {
     get: mockConfigStoreGet,
@@ -116,7 +128,7 @@ jest.mock('../games', () => ({
 
 import type { GameInfo } from 'common/types'
 import type { VndbGameMatch } from 'common/types/vndb'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import SideloadLibraryManager from '../library'
@@ -207,6 +219,12 @@ describe('SideloadLibraryManager.addNewApp', () => {
       getSettings: mockGetSettings,
       setSetting: mockSetSetting
     })
+    mockGameConfigGet.mockImplementation(() => ({
+      config: {},
+      getSettings: mockGameConfigGetSettings,
+      setSetting: mockGameConfigSetSetting
+    }))
+    mockGamesConfigPath = ''
   })
 
   it('persists visual-novel metadata for a new sideloaded game', () => {
@@ -279,6 +297,273 @@ describe('SideloadLibraryManager.addNewApp', () => {
     })
     expect(mockAddShortcuts).not.toHaveBeenCalled()
   })
+
+  it('auto-marks a newly added game as a visual novel when isVisualNovel is undefined and a VN engine is detected', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'heroic-sideload-vn-'))
+    try {
+      await writeFile(join(tempDir, 'data.xp3'), '')
+      let stored: GameInfo[] = []
+      mockLibraryStoreGet.mockImplementation(() => stored)
+      mockLibraryStoreSet.mockImplementation(
+        (_key: string, value: GameInfo[]) => {
+          stored = value
+        }
+      )
+
+      const manager = new SideloadLibraryManager()
+      manager.addNewApp(
+        makeGame({
+          install: {
+            executable: join(tempDir, 'game.exe'),
+            platform: 'Windows'
+          },
+          isVisualNovel: undefined
+        })
+      )
+
+      await new Promise((resolve) => setTimeout(resolve, 50))
+
+      expect(stored).toHaveLength(1)
+      expect(stored[0].isVisualNovel).toBe(true)
+      expect(mockSendFrontendMessage).toHaveBeenCalledWith(
+        'refreshLibrary',
+        'sideload'
+      )
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps explicit isVisualNovel: false even when a VN engine is detected', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'heroic-sideload-vn-false-'))
+    try {
+      await writeFile(join(tempDir, 'data.xp3'), '')
+      let stored: GameInfo[] = []
+      mockLibraryStoreGet.mockImplementation(() => stored)
+      mockLibraryStoreSet.mockImplementation(
+        (_key: string, value: GameInfo[]) => {
+          stored = value
+        }
+      )
+
+      const manager = new SideloadLibraryManager()
+      manager.addNewApp(
+        makeGame({
+          install: {
+            executable: join(tempDir, 'game.exe'),
+            platform: 'Windows'
+          },
+          isVisualNovel: false
+        })
+      )
+
+      await new Promise((resolve) => setTimeout(resolve, 50))
+
+      expect(stored).toHaveLength(1)
+      expect(stored[0].isVisualNovel).toBe(false)
+      expect(mockLibraryStoreSet).toHaveBeenCalledTimes(1)
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not auto-mark Unity games or existing games', async () => {
+    const unityDir = await mkdtemp(join(tmpdir(), 'heroic-sideload-unity-'))
+    const vnDir = await mkdtemp(join(tmpdir(), 'heroic-sideload-existing-'))
+    try {
+      await mkdir(join(unityDir, 'MyGame_Data'))
+      await writeFile(join(unityDir, 'MyGame_Data', 'globalgamemanagers'), '')
+      await writeFile(join(unityDir, 'UnityPlayer.dll'), '')
+      await writeFile(join(vnDir, 'scene.pck'), '')
+
+      let stored: GameInfo[] = []
+      mockLibraryStoreGet.mockImplementation(() => stored)
+      mockLibraryStoreSet.mockImplementation(
+        (_key: string, value: GameInfo[]) => {
+          stored = value
+        }
+      )
+
+      const manager = new SideloadLibraryManager()
+      manager.addNewApp(
+        makeGame({
+          app_name: 'unity-game',
+          install: {
+            executable: join(unityDir, 'MyGame.exe'),
+            platform: 'Windows'
+          },
+          isVisualNovel: undefined
+        })
+      )
+
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(stored[0].isVisualNovel).toBeUndefined()
+
+      // Existing game edited with isVisualNovel: undefined is not touched
+      stored = [
+        makeGame({
+          app_name: 'existing-vn',
+          install: {
+            executable: join(vnDir, 'game.exe'),
+            installed_at: '2026-01-01T00:00:00.000Z',
+            platform: 'Windows'
+          },
+          isVisualNovel: undefined
+        })
+      ]
+      manager.addNewApp(
+        makeGame({
+          app_name: 'existing-vn',
+          install: {
+            executable: join(vnDir, 'game.exe'),
+            platform: 'Windows'
+          },
+          isVisualNovel: undefined
+        })
+      )
+
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(stored[0].isVisualNovel).toBeUndefined()
+    } finally {
+      await rm(unityDir, { recursive: true, force: true })
+      await rm(vnDir, { recursive: true, force: true })
+    }
+  })
+
+  it('sets jpLocale default for KiriKiri-detected new game when config has no jpLocale', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'heroic-sideload-krkr-'))
+    const configDir = await mkdtemp(join(tmpdir(), 'heroic-games-config-'))
+    mockGamesConfigPath = configDir
+    try {
+      await writeFile(join(tempDir, 'data.xp3'), '')
+      let stored: GameInfo[] = []
+      mockLibraryStoreGet.mockImplementation(() => stored)
+      mockLibraryStoreSet.mockImplementation(
+        (_key: string, value: GameInfo[]) => {
+          stored = value
+        }
+      )
+
+      const manager = new SideloadLibraryManager()
+      manager.addNewApp(
+        makeGame({
+          app_name: 'kirikiri-vn',
+          install: {
+            executable: join(tempDir, 'game.exe'),
+            platform: 'Windows'
+          },
+          isVisualNovel: undefined
+        })
+      )
+
+      await new Promise((resolve) => setTimeout(resolve, 50))
+
+      expect(mockGameConfigGet).toHaveBeenCalledWith('kirikiri-vn')
+      expect(mockGameConfigSetSetting).toHaveBeenCalledWith('jpLocale', true)
+    } finally {
+      mockGamesConfigPath = ''
+      await rm(tempDir, { recursive: true, force: true })
+      await rm(configDir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not override jpLocale when user config already has jpLocale: false', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'heroic-sideload-krkr-false-'))
+    const configDir = await mkdtemp(join(tmpdir(), 'heroic-games-config-'))
+    mockGamesConfigPath = configDir
+    try {
+      await writeFile(join(tempDir, 'data.xp3'), '')
+      await writeFile(
+        join(configDir, 'kirikiri-explicit-false.json'),
+        JSON.stringify({
+          'kirikiri-explicit-false': { jpLocale: false },
+          version: 'v0'
+        }),
+        'utf8'
+      )
+      let stored: GameInfo[] = []
+      mockLibraryStoreGet.mockImplementation(() => stored)
+      mockLibraryStoreSet.mockImplementation(
+        (_key: string, value: GameInfo[]) => {
+          stored = value
+        }
+      )
+
+      const manager = new SideloadLibraryManager()
+      manager.addNewApp(
+        makeGame({
+          app_name: 'kirikiri-explicit-false',
+          install: {
+            executable: join(tempDir, 'game.exe'),
+            platform: 'Windows'
+          },
+          isVisualNovel: undefined
+        })
+      )
+
+      await new Promise((resolve) => setTimeout(resolve, 50))
+
+      expect(mockGameConfigSetSetting).not.toHaveBeenCalled()
+    } finally {
+      mockGamesConfigPath = ''
+      await rm(tempDir, { recursive: true, force: true })
+      await rm(configDir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not set jpLocale default for Unity or TyranoScript games', async () => {
+    const unityDir = await mkdtemp(join(tmpdir(), 'heroic-sideload-unity-jp-'))
+    const tyranoDir = await mkdtemp(
+      join(tmpdir(), 'heroic-sideload-tyrano-jp-')
+    )
+    const configDir = await mkdtemp(join(tmpdir(), 'heroic-games-config-'))
+    mockGamesConfigPath = configDir
+    try {
+      await mkdir(join(unityDir, 'MyGame_Data'))
+      await writeFile(join(unityDir, 'MyGame_Data', 'globalgamemanagers'), '')
+      await writeFile(join(unityDir, 'UnityPlayer.dll'), '')
+      await mkdir(join(tyranoDir, 'data', 'scenario'), { recursive: true })
+
+      let stored: GameInfo[] = []
+      mockLibraryStoreGet.mockImplementation(() => stored)
+      mockLibraryStoreSet.mockImplementation(
+        (_key: string, value: GameInfo[]) => {
+          stored = value
+        }
+      )
+
+      const manager = new SideloadLibraryManager()
+      manager.addNewApp(
+        makeGame({
+          app_name: 'unity-game',
+          install: {
+            executable: join(unityDir, 'MyGame.exe'),
+            platform: 'Windows'
+          },
+          isVisualNovel: undefined
+        })
+      )
+      manager.addNewApp(
+        makeGame({
+          app_name: 'tyrano-game',
+          install: {
+            executable: join(tyranoDir, 'game.exe'),
+            platform: 'Windows'
+          },
+          isVisualNovel: undefined
+        })
+      )
+
+      await new Promise((resolve) => setTimeout(resolve, 50))
+
+      expect(mockGameConfigSetSetting).not.toHaveBeenCalled()
+    } finally {
+      mockGamesConfigPath = ''
+      await rm(unityDir, { recursive: true, force: true })
+      await rm(tyranoDir, { recursive: true, force: true })
+      await rm(configDir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('SideloadLibraryManager.changeGameInstallPath', () => {
@@ -297,6 +582,12 @@ describe('SideloadLibraryManager.changeGameInstallPath', () => {
       getSettings: mockGetSettings,
       setSetting: mockSetSetting
     })
+    mockGameConfigGet.mockImplementation(() => ({
+      config: {},
+      getSettings: mockGameConfigGetSettings,
+      setSetting: mockGameConfigSetSetting
+    }))
+    mockGamesConfigPath = ''
   })
 
   it('updates folder and executable metadata', async () => {

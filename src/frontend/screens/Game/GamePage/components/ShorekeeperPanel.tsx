@@ -7,6 +7,7 @@ import {
   HardDrive,
   RefreshCw,
   Server,
+  Trash2,
   X
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
@@ -134,6 +135,33 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
             'Configured for direct play from NAS ({{path}}).',
             { path: res.installPath }
           )
+        )
+        await refreshSideloadLibrary()
+      } else {
+        showStatus(describeShorekeeperError(res.error, t), true)
+      }
+    } catch (error) {
+      showFailure(error)
+    }
+  }
+
+  const handleRemoveLocalCache = async () => {
+    showStatus('')
+    try {
+      const res = await runShorekeeperAction(appName, () =>
+        window.api.shorekeeper.removeLocalCache(appName)
+      )
+      if (res.status === 'done') {
+        showStatus(
+          res.mode === 'nas-direct'
+            ? t(
+                'shorekeeper.panel.localCacheRemovedNas',
+                'Removed local copy to free disk space. Switched to direct NAS play.'
+              )
+            : t(
+                'shorekeeper.panel.localCacheRemovedRemote',
+                'Removed local copy to free disk space. The VN remains available on Shorekeeper.'
+              )
         )
         await refreshSideloadLibrary()
       } else {
@@ -363,6 +391,17 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
                   onClick={() => void handleUseNas()}
                 >
                   {t('shorekeeper.panel.useNas', 'Play directly from NAS')}
+                </Button>
+              )}
+              {sk.mode === 'cached' && (
+                <Button
+                  size="sm"
+                  variant="dangerSubtle"
+                  icon={<Trash2 size={15} />}
+                  disabled={busy}
+                  onClick={() => void handleRemoveLocalCache()}
+                >
+                  {t('shorekeeper.panel.removeLocalCache', 'Remove local copy')}
                 </Button>
               )}
             </>

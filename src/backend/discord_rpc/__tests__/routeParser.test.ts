@@ -102,4 +102,82 @@ describe('parseRouteFromWindowTitle', () => {
       })
     ).toBe('A 07')
   })
+
+  it('strips "- Steam" suffixes from window titles', () => {
+    expect(
+      parseRouteFromWindowTitle('White Album 2 - Closing Chapter - Steam', [
+        'White Album 2'
+      ])
+    ).toBe('Closing Chapter')
+
+    expect(
+      parseRouteFromWindowTitle('White Album 2 - Steam', ['White Album 2'])
+    ).toBeNull()
+  })
+
+  it('strips R18 / R-18 markers without mangling chapter numbers like Chapter 18', () => {
+    expect(
+      parseRouteFromWindowTitle('Some VN - Route A (R-18)', ['Some VN'])
+    ).toBe('Route A')
+
+    expect(
+      parseRouteFromWindowTitle('Some VN - Route B [R18+]', ['Some VN'])
+    ).toBe('Route B')
+
+    expect(
+      parseRouteFromWindowTitle('Some VN 【R-18版】', ['Some VN'])
+    ).toBeNull()
+
+    expect(
+      parseRouteFromWindowTitle('Some VN - Chapter 18 (R-18)', ['Some VN'])
+    ).toBe('Chapter 18')
+  })
+
+  it('strips bracketed version strings like [ver.1.02] and (v1.2)', () => {
+    expect(
+      parseRouteFromWindowTitle('Some VN - Epilogue [ver.1.02]', ['Some VN'])
+    ).toBe('Epilogue')
+
+    expect(
+      parseRouteFromWindowTitle('Some VN - Prologue (v1.2)', ['Some VN'])
+    ).toBe('Prologue')
+
+    expect(
+      parseRouteFromWindowTitle('Some VN [ver.1.02a] (1.2.3)', ['Some VN'])
+    ).toBeNull()
+  })
+
+  it('strips edition, HD, remaster, language, steam, uncensored, full voice, patch, and translation bracket groups', () => {
+    expect(
+      parseRouteFromWindowTitle(
+        'Some VN (HD Remastered Edition) - True Route [English Patch]',
+        ['Some VN']
+      )
+    ).toBe('True Route')
+
+    expect(
+      parseRouteFromWindowTitle(
+        'Some VN - Common Route (Uncensored) [Full Voice] (Translated)',
+        ['Some VN']
+      )
+    ).toBe('Common Route')
+
+    expect(
+      parseRouteFromWindowTitle('Some VN 【English Translation】', ['Some VN'])
+    ).toBeNull()
+
+    expect(
+      parseRouteFromWindowTitle('Some VN （Steam Edition）', ['Some VN'])
+    ).toBeNull()
+
+    expect(
+      parseRouteFromWindowTitle(
+        '【Hinata Mizugame 07】 [Patched]',
+        ['Some VN'],
+        {
+          fromGameWindow: true
+        }
+      )
+    ).toBe('Hinata Mizugame')
+  })
 })

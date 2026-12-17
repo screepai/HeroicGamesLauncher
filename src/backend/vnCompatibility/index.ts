@@ -4,6 +4,7 @@ import type {
   VnCompatibilityPrefixSetup,
   VnCompatibilityResult
 } from 'common/types/vnCompatibility'
+import { engineKeys } from 'common/vnEngineNames'
 
 const compatibilityListUrl =
   'https://raw.githubusercontent.com/VNWiki/visual-novel-wiki/main/docs/public/vn_list.json'
@@ -45,12 +46,6 @@ function normalize(value: string): string {
     .replace(/\p{M}/gu, '')
     .toLocaleLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim()
-}
-
-function normalizeEngine(value: string): string {
-  return normalize(value)
-    .replace(/engine$/, '')
     .trim()
 }
 
@@ -245,13 +240,13 @@ export async function getVnCompatibility(
     }
   }
 
-  const normalizedEngine = normalizeEngine(engine ?? '')
-  if (!normalizedEngine) {
+  const wantedEngines = engineKeys(engine ?? '')
+  if (!wantedEngines.size) {
     return null
   }
 
-  const matchingEngine = dataset.entries.filter(
-    (entry) => normalizeEngine(entry.engine) === normalizedEngine
+  const matchingEngine = dataset.entries.filter((entry) =>
+    [...engineKeys(entry.engine)].some((key) => wantedEngines.has(key))
   )
   if (!matchingEngine.length) {
     return null

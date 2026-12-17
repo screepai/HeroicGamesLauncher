@@ -36,6 +36,7 @@ import {
   syncShorekeeperMetadata,
   updateTransferredGame
 } from './sync'
+import { syncShorekeeperSaves } from './saves'
 import { startTransfer, uploadFile } from './transfers'
 
 export const SHOREKEEPER_UPLOAD_PROGRESS_KEY = '__shorekeeper_upload__'
@@ -431,8 +432,13 @@ function isPathInsideOrEqual(parentDir: string, targetDir: string): boolean {
 
 export async function pushLocalGameToShorekeeper(
   options: ShorekeeperPushGameOptions,
-  override?: ShorekeeperConnectionOverride
+  override?: ShorekeeperConnectionOverride,
+  onProgress?: (progress: ShorekeeperTransferProgress) => void
 ): Promise<ShorekeeperPushGameResult> {
+  const notifyProgress = (progress: ShorekeeperTransferProgress) => {
+    emitProgress(progress)
+    onProgress?.(progress)
+  }
   const games = sideloadLibraryStore.get('games', [])
   const game = games.find((g) => g.app_name === options.appName)
   if (!game) {
@@ -472,7 +478,7 @@ export async function pushLocalGameToShorekeeper(
     }
 
     const totalBytes = localFiles.reduce((sum, f) => sum + f.size, 0)
-    emitProgress({
+    notifyProgress({
       appName: options.appName,
       gameId: game.shorekeeper?.id ?? '',
       title: game.title,
@@ -509,7 +515,7 @@ export async function pushLocalGameToShorekeeper(
           : 99
       if (percent === lastPercent || signal.aborted) return
       lastPercent = percent
-      emitProgress({
+      notifyProgress({
         appName: options.appName,
         gameId: game.shorekeeper?.id ?? '',
         title: game.title,
@@ -553,6 +559,40 @@ export async function pushLocalGameToShorekeeper(
       },
       override
     )
+
+    // Attach shorekeeper metadata before save sync & optional local removal so
+    // saves upload under the canonical shorekeeper.id even if localDir is deleted.
+    updateTransferredGame(options.appName, (current) => ({
+      ...current,
+      isVisualNovel: true,
+      shorekeeper: {
+        id: finalized.game.id,
+        relativePath: finalized.game.relativePath,
+        isArchive: false,
+        sizeBytes: finalized.game.sizeBytes,
+        mode: current.shorekeeper?.mode ?? 'cached',
+        executableRelPath: finalized.game.executableRelPath,
+        ...(finalized.game.engine !== undefined
+          ? { engine: finalized.game.engine }
+          : {}),
+        ...(finalized.game.isVnEngine !== undefined
+          ? { isVnEngine: finalized.game.isVnEngine }
+          : {}),
+        lastSyncedAt: new Date().toISOString()
+      }
+    }))
+
+    if (cfg.autoSyncSaves) {
+      try {
+        await syncShorekeeperSaves(
+          options.appName,
+          { resolution: 'auto' },
+          override
+        )
+      } catch {
+        // Save sync failure shouldn't fail a completed game upload
+      }
+    }
 
     let removedLocal = false
     let nextMode: ShorekeeperGameMode = 'cached'
@@ -622,6 +662,12 @@ export async function pushLocalGameToShorekeeper(
         sizeBytes: finalized.game.sizeBytes,
         mode: nextMode,
         executableRelPath: finalized.game.executableRelPath,
+        ...(finalized.game.engine !== undefined
+          ? { engine: finalized.game.engine }
+          : {}),
+        ...(finalized.game.isVnEngine !== undefined
+          ? { isVnEngine: finalized.game.isVnEngine }
+          : {}),
         lastSyncedAt: new Date().toISOString()
       }
     }))
@@ -633,7 +679,7 @@ export async function pushLocalGameToShorekeeper(
       // Metadata sync failure shouldn't fail a completed game upload
     }
 
-    emitProgress({
+    notifyProgress({
       appName: options.appName,
       gameId: finalized.game.id,
       title: game.title,
@@ -659,7 +705,7 @@ export async function pushLocalGameToShorekeeper(
     }
   } catch (error) {
     if (transfer.cancelled) {
-      emitProgress({
+      notifyProgress({
         appName: options.appName,
         gameId: game.shorekeeper?.id ?? '',
         title: game.title,
@@ -676,7 +722,7 @@ export async function pushLocalGameToShorekeeper(
       ['Failed to push local game to Shorekeeper:', message],
       LogPrefix.Backend
     )
-    emitProgress({
+    notifyProgress({
       appName: options.appName,
       gameId: game.shorekeeper?.id ?? '',
       title: game.title,

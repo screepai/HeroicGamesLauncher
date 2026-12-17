@@ -86,6 +86,37 @@ export default function StepSummary({ validation, currentPlatform }: Props) {
     })
   }
 
+  if (manifest.stages.includes('uiPreferences')) {
+    rows.push({
+      key: 'uiPreferences',
+      label: t(
+        'import-export.stage.uiPreferences',
+        'Theme & appearance preferences'
+      ),
+      value: t('box.yes', 'Yes')
+    })
+  }
+
+  if (manifest.stages.includes('gameLists')) {
+    rows.push({
+      key: 'gameLists',
+      label: t(
+        'import-export.stage.gameLists',
+        'Favourites, hidden & recent lists'
+      ),
+      value:
+        (manifest.counts.favourites ?? 0) + (manifest.counts.hiddenGames ?? 0)
+    })
+  }
+
+  if (manifest.stages.includes('readingLog')) {
+    rows.push({
+      key: 'readingLog',
+      label: t('import-export.stage.readingLog', 'Reading log & streaks'),
+      value: manifest.counts.readingSessions ?? 0
+    })
+  }
+
   if (manifest.stages.includes('vndbMatches')) {
     rows.push({
       key: 'vndbMatches',

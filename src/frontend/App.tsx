@@ -28,6 +28,7 @@ import ConsoleComboListener from './screens/ConsoleMode/components/ConsoleComboL
 import AppErrorBoundary, {
   PageErrorBoundary
 } from './components/UI/AppErrorBoundary'
+import NowReadingBar from './components/UI/NowReadingBar'
 
 function Root() {
   const {
@@ -112,6 +113,7 @@ function Root() {
             <OfflineMessage />
             <Sidebar />
             <main className="content">
+              <NowReadingBar />
               <DialogHandler />
               <LocalLibraryWatcherHandler />
               <InstallGameWrapper />

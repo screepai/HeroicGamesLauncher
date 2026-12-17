@@ -176,6 +176,11 @@ describe('SideloadDialog Finish', () => {
       configurable: true,
       value: {
         steamgriddb: { hasApiKey: jest.fn(() => Promise.resolve(false)) },
+        vnEngine: {
+          detectForPath: jest.fn(() =>
+            Promise.resolve({ engine: null, isVnEngine: false })
+          )
+        },
         addNewApp,
         writeConfig,
         checkGameUpdates,

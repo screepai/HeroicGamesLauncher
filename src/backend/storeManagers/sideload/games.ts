@@ -33,6 +33,7 @@ import { removeRecentGame } from 'backend/recent_games/recent_games'
 import { isLinux, isMac, isWindows } from 'backend/constants/environment'
 import { removeNonSteamGame } from 'backend/shortcuts/nonesteamgame/nonesteamgame'
 import { getExecutableDir } from './pathStyle'
+import { getShorekeeperConfig } from 'backend/shorekeeper/client'
 import { getUnsafeGameFolderReason } from './safeFolders'
 import { getSteamScreenshotsByTitle } from 'backend/storeManagers/storeManagerCommon/steam_storefront'
 
@@ -147,10 +148,28 @@ export default class SideloadGame implements Game {
     let keptFolder: string | undefined
     if (deleteFiles && executable !== undefined) {
       const gameFolder = dirname(executable)
-      const unsafeReason = getUnsafeGameFolderReason(gameFolder)
+      const smbMount = getShorekeeperConfig().smbMountPath
+      const normalizedMount = smbMount
+        .replace(/\\/g, '/')
+        .replace(/\/+$/, '')
+        .toLowerCase()
+      const normalizedFolder = gameFolder
+        .replace(/\\/g, '/')
+        .replace(/\/+$/, '')
+        .toLowerCase()
+      const isInsideSmbMount =
+        Boolean(normalizedMount) &&
+        (normalizedFolder === normalizedMount ||
+          normalizedFolder.startsWith(`${normalizedMount}/`))
+      const isNasDirect =
+        gameInfo.shorekeeper?.mode === 'nas-direct' || isInsideSmbMount
+      const unsafeReason = isNasDirect
+        ? 'game is linked directly to a Shorekeeper NAS share'
+        : getUnsafeGameFolderReason(gameFolder)
       if (unsafeReason) {
-        // The executable does not sit in a folder of its own, so removing
-        // "its folder" would take unrelated files (or a whole drive) with it.
+        // The executable does not sit in a folder of its own (or lives on a
+        // Shorekeeper NAS share), so removing "its folder" would destroy
+        // shared/unrelated files.
         keptFolder = gameFolder
         logWarning(
           `Not deleting the files of ${title}: ${unsafeReason}`,

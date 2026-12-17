@@ -78,7 +78,8 @@ export function processBelongsToInstallDir(
     return false
   }
 
-  const isWindowsDir = /^[a-zA-Z]:[\\/]/.test(trimmedDir)
+  const isWindowsDir =
+    /^[a-zA-Z]:[\\/]/.test(trimmedDir) || /^(\\\\|\/\/)/.test(trimmedDir)
   const normalizedDir = normalizePathForMatch(trimmedDir)
   if (!normalizedDir) {
     return false
@@ -310,6 +311,194 @@ export async function getActiveWindowTitle(): Promise<string | null> {
   }
   if (isWindows) {
     return getWindowsActiveWindowTitle()
+  }
+  return null
+}
+
+/**
+ * Pure helper checking whether a window title matches any of the known titles
+ * for a game (used as a fallback when PID/install-dir matching is unavailable).
+ */
+export function titleMatchesKnownTitles(
+  windowTitle: string | null | undefined,
+  knownTitles?: Array<string | null | undefined>
+): boolean {
+  const normalizedWindow = windowTitle?.trim().toLowerCase()
+  if (!normalizedWindow || !knownTitles?.length) {
+    return false
+  }
+  for (const candidate of knownTitles) {
+    const cleaned = candidate?.trim().toLowerCase()
+    if (!cleaned || cleaned.length < 3) {
+      continue
+    }
+    if (
+      normalizedWindow === cleaned ||
+      normalizedWindow.includes(cleaned) ||
+      (normalizedWindow.length >= 4 && cleaned.includes(normalizedWindow))
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+export interface GameWindowFocusOptions {
+  installDir?: string | null
+  knownTitles?: Array<string | null | undefined>
+}
+
+async function getLinuxGameWindowFocused(
+  options: GameWindowFocusOptions
+): Promise<boolean | null> {
+  if (cachedLinuxTool === 'none') {
+    return null
+  }
+
+  const installDir = options.installDir?.trim() || ''
+  const toolsToTry: LinuxWindowTool[] = cachedLinuxTool
+    ? [cachedLinuxTool]
+    : ['hyprctl', 'kdotool', 'xdotool']
+
+  for (const tool of toolsToTry) {
+    if (tool === 'hyprctl') {
+      const output = await runQuiet('hyprctl', ['activewindow', '-j'])
+      if (output) {
+        try {
+          const parsed = JSON.parse(output) as {
+            pid?: unknown
+            title?: unknown
+          }
+          cachedLinuxTool = 'hyprctl'
+          const pid =
+            typeof parsed.pid === 'number' &&
+            Number.isInteger(parsed.pid) &&
+            parsed.pid > 0
+              ? parsed.pid
+              : null
+          const title =
+            typeof parsed.title === 'string' ? parsed.title.trim() : ''
+          // Empty JSON object `{}` on Hyprland means no window is focused.
+          if (!pid && !title) {
+            return false
+          }
+          if (
+            pid &&
+            installDir &&
+            (await pidBelongsToInstallDir(pid, installDir))
+          ) {
+            return true
+          }
+          return titleMatchesKnownTitles(title, options.knownTitles)
+        } catch {
+          // try next tool
+        }
+      }
+    } else if (tool === 'kdotool' || tool === 'xdotool') {
+      const pidOutput = await runQuiet(tool, [
+        'getactivewindow',
+        'getwindowpid'
+      ])
+      const titleOutput = await runQuiet(tool, [
+        'getactivewindow',
+        'getwindowname'
+      ])
+      if (pidOutput || titleOutput) {
+        cachedLinuxTool = tool
+        const pid = pidOutput ? Number.parseInt(pidOutput, 10) : NaN
+        if (
+          Number.isInteger(pid) &&
+          pid > 0 &&
+          installDir &&
+          (await pidBelongsToInstallDir(pid, installDir))
+        ) {
+          return true
+        }
+        return titleMatchesKnownTitles(titleOutput, options.knownTitles)
+      }
+    }
+  }
+
+  return null
+}
+
+const WINDOWS_FOREGROUND_INFO_SCRIPT = [
+  '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
+  'Add-Type @"',
+  'using System;',
+  'using System.Runtime.InteropServices;',
+  'using System.Text;',
+  'public static class HeroicFgWin {',
+  '  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
+  '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);',
+  '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);',
+  '}',
+  '"@',
+  '$h = [HeroicFgWin]::GetForegroundWindow()',
+  'if ($h -eq [IntPtr]::Zero) { Write-Output "NONE"; exit 0 }',
+  '[uint32]$p = 0',
+  '[void][HeroicFgWin]::GetWindowThreadProcessId($h, [ref]$p)',
+  '$path = ""',
+  'if ($p -gt 0) { try { $path = (Get-Process -Id $p -ErrorAction Stop).Path } catch {} }',
+  '$sb = New-Object System.Text.StringBuilder 512',
+  '[void][HeroicFgWin]::GetWindowText($h, $sb, $sb.Capacity)',
+  'Write-Output ("OK`t" + $path + "`t" + $sb.ToString())'
+].join('\n')
+
+async function getWindowsGameWindowFocused(
+  options: GameWindowFocusOptions
+): Promise<boolean | null> {
+  const output = await runQuiet(
+    'powershell',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-Command',
+      WINDOWS_FOREGROUND_INFO_SCRIPT
+    ],
+    3500
+  )
+  if (!output) {
+    return null
+  }
+  if (output === 'NONE') {
+    return false
+  }
+  if (!output.startsWith('OK\t')) {
+    return null
+  }
+  const rest = output.slice(3)
+  const sep = rest.indexOf('\t')
+  const exePath = sep >= 0 ? rest.slice(0, sep) : rest
+  const title = sep >= 0 ? rest.slice(sep + 1) : ''
+
+  const installDir = options.installDir?.trim() || ''
+  if (
+    exePath &&
+    installDir &&
+    processBelongsToInstallDir(exePath, installDir)
+  ) {
+    return true
+  }
+  return titleMatchesKnownTitles(title, options.knownTitles)
+}
+
+/**
+ * Best-effort check for whether the currently focused desktop window belongs
+ * to the running game (via install-directory PID/path match or title fallback).
+ * Returns `null` when the platform/compositor cannot report foreground state,
+ * so callers never falsely auto-pause on unsupported environments.
+ */
+export async function isGameWindowFocused(
+  options: GameWindowFocusOptions
+): Promise<boolean | null> {
+  if (isLinux) {
+    return getLinuxGameWindowFocused(options)
+  }
+  if (isWindows) {
+    return getWindowsGameWindowFocused(options)
   }
   return null
 }

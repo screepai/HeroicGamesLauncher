@@ -23,11 +23,16 @@ export function recordReadingSession(input: {
   title: string
   startedAt: Date
   endedAt: Date
+  durationMinutes?: number
   vndbId?: string
 }): ReadingSession | null {
-  const durationMinutes = Math.round(
-    (input.endedAt.getTime() - input.startedAt.getTime()) / 60_000
-  )
+  const durationMinutes =
+    typeof input.durationMinutes === 'number' &&
+    Number.isFinite(input.durationMinutes)
+      ? Math.round(input.durationMinutes)
+      : Math.round(
+          (input.endedAt.getTime() - input.startedAt.getTime()) / 60_000
+        )
   if (durationMinutes < 1) {
     return null
   }

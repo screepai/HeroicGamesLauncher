@@ -400,6 +400,7 @@ class GlobalConfigV0 extends GlobalConfig {
       preferSystemLibs: false,
       checkForUpdatesOnStartup: !isFlatpak,
       autoUpdateGames: false,
+      autoPausePlaytimeOnUnfocus: true,
       autoVndbSyncNewGames: true,
       backupSaves: true,
       maxSaveBackupSize: 1,

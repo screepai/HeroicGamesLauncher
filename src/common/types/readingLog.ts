@@ -1,5 +1,25 @@
 import type { Runner } from '../types'
 
+export type ReadingTimerPauseReason = 'manual' | 'unfocused'
+
+export interface ActiveReadingSessionState {
+  appName: string
+  runner: Runner
+  title: string
+  artSquare?: string
+  startedAt: number
+  /** Active (unpaused) milliseconds accumulated up to `lastResumedAt` (or up to pause time). */
+  accumulatedActiveMs: number
+  /** Epoch ms when the timer most recently resumed running, or null while paused. */
+  lastResumedAt: number | null
+  /** Stored playtime in minutes prior to this session, for live total display. */
+  storedTotalMinutes: number
+  paused: boolean
+  pauseReason: ReadingTimerPauseReason | null
+  pausedAt: number | null
+  autoPauseOnUnfocus: boolean
+}
+
 export interface ReadingSession {
   id: string
   appName: string
@@ -52,6 +72,8 @@ export interface VndbRecommendation {
   description?: string | null
   matchedTags: string[]
   matchedDevelopers: string[]
+  matchedStaff: string[]
+  matchedVoiceActors: string[]
   score: number
 }
 

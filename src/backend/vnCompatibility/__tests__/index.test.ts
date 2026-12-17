@@ -49,6 +49,24 @@ beforeEach(() => {
           Wineprefix: 'wmp11',
           'Wine version': 'Proton GE 8.8+',
           Notes: ''
+        },
+        {
+          'Visual Novel': 'Grey Mansion',
+          Linux: '✅',
+          'Steam Deck': '✅',
+          'Game engine': 'InnocentGrey/Kirikiri',
+          Wineprefix: 'wmp11',
+          'Wine version': 'Proton 8+',
+          Notes: ''
+        },
+        {
+          'Visual Novel': 'Ethornell Story',
+          Linux: '✅',
+          'Steam Deck': '✅',
+          'Game engine': 'BGI/Ethornell',
+          Wineprefix: 'quartz2',
+          'Wine version': 'Proton 8+',
+          Notes: ''
         }
       ])
   })
@@ -99,8 +117,22 @@ describe('getVnCompatibility', () => {
     })
     expect(result?.entries.map((entry) => entry.title)).toEqual([
       'DRACU-RIOT!',
-      'Riddle Joker'
+      'Riddle Joker',
+      'Grey Mansion'
     ])
+  })
+
+  it('matches engine aliases from detection against VNWiki spellings', async () => {
+    const bgi = await getVnCompatibility(
+      ['Unknown title'],
+      'Buriko General Interpreter'
+    )
+    expect(bgi?.entries.map((entry) => entry.title)).toEqual([
+      'Ethornell Story'
+    ])
+
+    const siglus = await getVnCompatibility(['Unknown title'], 'SiglusEngine')
+    expect(siglus).toBeNull()
   })
 
   it('extracts Special Codecs and Winetricks components from the prefix guide', () => {
