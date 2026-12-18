@@ -418,7 +418,9 @@ describe('WalkthroughTab', () => {
       walkthrough.url,
       1
     )
-    const follow = await screen.findByRole('button', { name: 'Follow game' })
+    const follow = await screen.findByRole('button', {
+      name: "Follow the game's route"
+    })
     expect(screen.queryByText('Following the game')).toBeNull()
 
     fireEvent.click(follow)
@@ -446,7 +448,9 @@ describe('WalkthroughTab', () => {
 
     await screen.findByText('0 / 3 done')
     expect(screen.queryByText('Following the game')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Follow game' })).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: "Follow the game's route" })
+    ).toBeNull()
   })
 
   it('asks before resetting progress', async () => {

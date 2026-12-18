@@ -102,8 +102,16 @@ export function RouteMeta({
             </Badge>
           )}
           {pinned && gameRouteKnown && (
-            <Button size="sm" variant="link" onClick={onFollow}>
-              {t('walkthrough.follow-game', 'Follow game')}
+            <Button
+              size="sm"
+              variant="link"
+              onClick={onFollow}
+              title={t(
+                'walkthrough.follow-game-hint',
+                "You picked this route yourself. Go back to showing the route you're on in the game."
+              )}
+            >
+              {t('walkthrough.follow-game-route', "Follow the game's route")}
             </Button>
           )}
           {pinned && !gameRouteKnown && (

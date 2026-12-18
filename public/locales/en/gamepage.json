@@ -1079,7 +1079,8 @@
             "generic": "Something went wrong. Try again.",
             "title": "Could not load the guide"
         },
-        "follow-game": "Follow game",
+        "follow-game-hint": "You picked this route yourself. Go back to showing the route you're on in the game.",
+        "follow-game-route": "Follow the game's route",
         "following": "Following the game",
         "loading": "Looking for a walkthrough…",
         "loading-slow": "This is taking longer than usual. The guide site may be slow.",

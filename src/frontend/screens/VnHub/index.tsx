@@ -38,6 +38,8 @@ import fallbackImage from 'frontend/assets/heroic_card.jpg'
 import VnWrappedCard from './VnWrappedCard'
 import ShorekeeperInstallList from './ShorekeeperInstallList'
 import { getRecommendationReasons } from './recommendationReasons'
+import { buildReadingProgressRows, capRows } from './readingProgress'
+import { timestampStore } from 'frontend/helpers/electronStores'
 
 type HubTab = 'reading' | 'wrapped' | 'lists' | 'for-you' | 'screenshots'
 type LengthFilter = 'any' | 'short' | 'medium' | 'long'
@@ -96,6 +98,7 @@ export default function VnHub() {
   )
   const [blurNsfw, setBlurNsfw] = useState(false)
   const [readingError, setReadingError] = useState(false)
+  const [showAllProgress, setShowAllProgress] = useState(false)
   const [recsError, setRecsError] = useState(false)
   const [listsError, setListsError] = useState(false)
   const [recsAttempt, setRecsAttempt] = useState(0)
@@ -188,6 +191,17 @@ export default function VnHub() {
     }
     return byVndbId
   }, [allGamesByKey, matches])
+
+  const progressRows = useMemo(
+    () =>
+      buildReadingProgressRows(
+        summary?.byGame ?? [],
+        matches,
+        userLists?.entries ?? [],
+        (appName) => timestampStore.get_nodefault(appName)
+      ),
+    [summary, matches, userLists]
+  )
 
   const shorekeeperListCovers = useMemo(
     () =>
@@ -515,38 +529,44 @@ export default function VnHub() {
 
               <div>
                 <h3>{t('vnHub.progress.title', 'Reading progress')}</h3>
-                {summary?.byGame.length ? (
+                {progressRows.length ? (
                   <div className="vnHub__progressList">
-                    {summary.byGame.map((entry) => {
-                      const match = matches[entry.key]
-                      const progress = computeVndbProgress(
-                        entry.totalMinutes,
-                        match?.lengthMinutes
-                      )
-                      const gameInfo = allGamesByKey.get(entry.key)
+                    {capRows(progressRows, showAllProgress).map((row) => {
+                      const progress = row.finished
+                        ? { percent: 100, remainingMinutes: 0 }
+                        : computeVndbProgress(
+                            row.playedMinutes,
+                            row.lengthMinutes
+                          )
+                      const gameInfo = allGamesByKey.get(row.key)
 
                       return (
-                        <div key={entry.key} className="vnHub__progressRow">
+                        <div key={row.key} className="vnHub__progressRow">
                           <div className="vnHub__progressTop">
                             <span className="vnHub__progressTitle">
-                              {match?.vndbTitle || entry.title}
+                              {row.title}
                             </span>
                             <span className="vnHub__progressMeta">
-                              {formatDurationForRpc(entry.totalMinutes)}
-                              {progress &&
-                                ` • ${progress.percent}% (${
-                                  progress.remainingMinutes > 0
-                                    ? t(
-                                        'vnHub.progress.remaining',
-                                        '~{{duration}} left',
-                                        {
-                                          duration: formatDurationForRpc(
-                                            progress.remainingMinutes
-                                          )
-                                        }
-                                      )
-                                    : t('vnHub.progress.complete', 'complete')
-                                })`}
+                              {formatDurationForRpc(row.playedMinutes)}
+                              {row.finished
+                                ? ` • ${t(
+                                    'vnHub.progress.finishedOnVndb',
+                                    'finished on VNDB'
+                                  )}`
+                                : progress &&
+                                  ` • ${progress.percent}% (${
+                                    progress.remainingMinutes > 0
+                                      ? t(
+                                          'vnHub.progress.remaining',
+                                          '~{{duration}} left',
+                                          {
+                                            duration: formatDurationForRpc(
+                                              progress.remainingMinutes
+                                            )
+                                          }
+                                        )
+                                      : t('vnHub.progress.complete', 'complete')
+                                  })`}
                               {gameInfo && (
                                 <>
                                   {' '}
@@ -577,6 +597,23 @@ export default function VnHub() {
                         </div>
                       )
                     })}
+                    {progressRows.length >
+                      capRows(progressRows, false).length && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-expanded={showAllProgress}
+                        onClick={() => setShowAllProgress((value) => !value)}
+                      >
+                        {showAllProgress
+                          ? t('vnHub.progress.showLess', 'Show less')
+                          : t(
+                              'vnHub.progress.showAll',
+                              'Show all ({{count}})',
+                              { count: progressRows.length }
+                            )}
+                      </Button>
+                    )}
                   </div>
                 ) : (
                   <p className="vnHub__empty">

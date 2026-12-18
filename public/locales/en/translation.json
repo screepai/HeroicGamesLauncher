@@ -2814,8 +2814,12 @@
         "progress": {
             "complete": "complete",
             "empty": "No reading sessions logged yet. Launch a visual novel from Heroic to start tracking streaks and progress.",
+            "finishedOnVndb": "finished on VNDB",
             "open": "Open",
             "remaining": "~{{duration}} left",
+            "showAll_one": "Show all ({{count}})",
+            "showAll_other": "Show all ({{count}})",
+            "showLess": "Show less",
             "title": "Reading progress"
         },
         "random": {

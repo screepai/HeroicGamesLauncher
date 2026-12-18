@@ -5,7 +5,7 @@
 .discountsScreen {
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  height: calc(100vh - var(--now-reading-bar-height, 0px));
   min-width: 20vw;
   padding: var(--space-md-fixed) var(--space-xl-fixed);
   overflow: hidden;

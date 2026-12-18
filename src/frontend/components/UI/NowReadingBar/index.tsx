@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import classNames from 'classnames'
@@ -115,6 +115,33 @@ export default function NowReadingBar() {
     return () => window.clearInterval(id)
   }, [session])
 
+  // Pages that pin themselves to the window height (game page, Discounts)
+  // subtract this, so the bar doesn't push them past the window and add a
+  // second scrollbar.
+  const barRef = useRef<HTMLDivElement>(null)
+  const hasSession = Boolean(session)
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    const bar = barRef.current
+    if (!hasSession || !bar) {
+      root.style.removeProperty('--now-reading-bar-height')
+      return
+    }
+    const update = () =>
+      root.style.setProperty(
+        '--now-reading-bar-height',
+        `${bar.getBoundingClientRect().height}px`
+      )
+    update()
+    const observer =
+      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update)
+    observer?.observe(bar)
+    return () => {
+      observer?.disconnect()
+      root.style.removeProperty('--now-reading-bar-height')
+    }
+  }, [hasSession])
+
   if (!session) {
     return null
   }
@@ -157,6 +184,7 @@ export default function NowReadingBar() {
 
   return (
     <div
+      ref={barRef}
       className={classNames('NowReadingBar', {
         'NowReadingBar--paused': session.paused
       })}
@@ -166,9 +194,18 @@ export default function NowReadingBar() {
       <button
         type="button"
         className="NowReadingBar__pill"
-        onClick={() =>
-          navigate(`/gamepage/${session.runner}/${session.appName}`)
-        }
+        onClick={async () => {
+          // The game page reads gameInfo from navigation state, so look it up
+          // first; navigating without it crashed the page.
+          const gameInfo = await window.api.getGameInfo(
+            session.appName,
+            session.runner
+          )
+          if (!gameInfo) return
+          void navigate(`/gamepage/${session.runner}/${session.appName}`, {
+            state: { gameInfo }
+          })
+        }}
         title={session.title}
       >
         {session.artSquare && (
