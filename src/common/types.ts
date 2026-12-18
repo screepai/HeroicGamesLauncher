@@ -192,6 +192,11 @@ export interface AppSettings extends GameSettings {
   hideWindowOnProtocolLaunch: boolean
   libraryTopSection: LibraryTopSectionOptions
   localLibrarySyncExclusions: string[]
+  /**
+   * Passwords tried automatically on encrypted archives, in order. Missing in
+   * older configs → DEFAULT_ARCHIVE_PASSWORDS; an empty list means "never try".
+   */
+  archivePasswords?: string[]
   migrationArchivePath: string
   migrationArchivePromptMode: 'ask' | 'always' | 'never'
   localeEmulatorPath: string
@@ -1162,6 +1167,21 @@ export interface LocalLibraryArchiveInfo {
   isMultipart: boolean
   missingParts: number[]
   partPaths: string[]
+  /**
+   * Set when a zip stores file names in a legacy Japanese code page (made on
+   * Japanese Windows without the Unicode flag). Listed and extracted names are
+   * already converted; the UI only uses this to say so.
+   */
+  nameEncoding?: 'cp932'
+}
+
+export interface LocalLibraryArchiveSpaceCheck {
+  /** Unpacked size of the selected entries (all entries when none selected). */
+  requiredBytes: number
+  /** Free bytes on the destination volume, or null when it can't be read. */
+  freeBytes: number | null
+  /** requiredBytes plus a safety margin fits in freeBytes (true when unknown). */
+  enough: boolean
 }
 
 export interface LocalLibraryArchiveExtractionProgress {

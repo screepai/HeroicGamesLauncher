@@ -14,6 +14,7 @@ import useSetting from 'frontend/hooks/useSetting'
 import ContextProvider from 'frontend/state/ContextProvider'
 import { dispatchVndbApiTokenChanged } from 'frontend/hooks/useHasVndbApiToken'
 import MetadataActions from './LocalLibrarySyncPath/MetadataActions'
+import ArchivePasswords from './ArchivePasswords'
 
 import './LocalLibrarySyncPath/index.css'
 
@@ -511,6 +512,8 @@ const LocalLibrarySyncPath = () => {
           </span>
         }
       />
+
+      <ArchivePasswords />
 
       <MetadataActions
         includeSecrets={includeBackupSecrets}

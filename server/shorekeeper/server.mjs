@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process'
 import {
   createHash,
   randomBytes,
@@ -21,6 +20,14 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import {
+  clearDirectoryContents,
+  extractArchiveWithFallbacks,
+  isArchivePasswordError,
+  MAX_ARCHIVE_PASSWORD_LENGTH,
+  MAX_ARCHIVE_PASSWORDS,
+  parseArchivePasswordsEnv
+} from './archive.mjs'
 import { detectFolderEngine } from './engine.mjs'
 import { createGameFilesRoutes } from './gameFiles.mjs'
 import { createWalkthroughHub, ensurePhoneToken } from './hub.mjs'
@@ -168,110 +175,8 @@ function sanitizeFolderName(rawName) {
   return cleaned.slice(0, 140)
 }
 
-function spawnCapture(cmd, args) {
-  return new Promise((resolve) => {
-    let stdout = ''
-    let stderr = ''
-    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] })
-    child.stdout.on('data', (chunk) => {
-      stdout += chunk.toString('utf8')
-    })
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString('utf8')
-    })
-    child.on('error', (error) => {
-      resolve({
-        code: -1,
-        stdout,
-        stderr: error.message,
-        notFound: error.code === 'ENOENT'
-      })
-    })
-    child.on('close', (code) => {
-      resolve({ code: code ?? 1, stdout, stderr, notFound: false })
-    })
-  })
-}
-
 async function runArchiveExtractor(archivePath, stagingDir, password) {
-  const lower = archivePath.toLowerCase()
-  const candidates = []
-  if (process.env.SHOREKEEPER_7Z_BIN) {
-    candidates.push({
-      cmd: process.env.SHOREKEEPER_7Z_BIN,
-      args: [
-        'x',
-        '-y',
-        '-sccUTF-8',
-        `-p${password ?? ''}`,
-        `-o${stagingDir}`,
-        '--',
-        archivePath
-      ]
-    })
-  }
-  for (const bin of ['7zz', '7z', '7za']) {
-    candidates.push({
-      cmd: bin,
-      args: [
-        'x',
-        '-y',
-        '-sccUTF-8',
-        `-p${password ?? ''}`,
-        `-o${stagingDir}`,
-        '--',
-        archivePath
-      ]
-    })
-  }
-  if (lower.endsWith('.zip')) {
-    candidates.push({
-      cmd: 'unzip',
-      args: [
-        '-o',
-        ...(password ? ['-P', password] : []),
-        archivePath,
-        '-d',
-        stagingDir
-      ]
-    })
-  } else if (lower.endsWith('.tar.gz') || lower.endsWith('.tar.xz')) {
-    candidates.push({
-      cmd: 'tar',
-      args: ['-xf', archivePath, '-C', stagingDir]
-    })
-  }
-
-  for (const candidate of candidates) {
-    const res = await spawnCapture(candidate.cmd, candidate.args)
-    if (res.notFound) {
-      continue
-    }
-    if (res.code === 0) {
-      return
-    }
-    const combined = `${res.stdout}\n${res.stderr}`
-    if (
-      /wrong password|cannot open encrypted|data error in encrypted|incorrect password/i.test(
-        combined
-      )
-    ) {
-      const err = new Error('Archive password is required or incorrect')
-      err.statusCode = 400
-      throw err
-    }
-    const err = new Error(
-      res.stderr.trim() || res.stdout.trim() || 'Archive extraction failed'
-    )
-    err.statusCode = 500
-    throw err
-  }
-
-  const err = new Error(
-    'No supported archive extractor (7zz, 7z, 7za, unzip, tar) found on Shorekeeper'
-  )
-  err.statusCode = 500
-  throw err
+  return extractArchiveWithFallbacks(archivePath, stagingDir, password)
 }
 
 async function verifySafeExtractedTree(rootDir, currentDir = rootDir) {
@@ -363,14 +268,78 @@ async function buildFolderCatalogItem(
   }
 }
 
+function validateExtractPasswords(body) {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    const err = new Error('Invalid request body')
+    err.statusCode = 400
+    throw err
+  }
+
+  let explicitPassword = ''
+  if (body.password !== undefined) {
+    if (
+      typeof body.password !== 'string' ||
+      body.password.length > MAX_ARCHIVE_PASSWORD_LENGTH
+    ) {
+      const err = new Error(
+        `password must be a string of at most ${MAX_ARCHIVE_PASSWORD_LENGTH} characters`
+      )
+      err.statusCode = 400
+      throw err
+    }
+    explicitPassword = body.password
+  }
+
+  if (body.passwords !== undefined) {
+    if (!Array.isArray(body.passwords)) {
+      const err = new Error('passwords must be an array of strings')
+      err.statusCode = 400
+      throw err
+    }
+    if (body.passwords.length > MAX_ARCHIVE_PASSWORDS) {
+      const err = new Error(
+        `passwords must contain at most ${MAX_ARCHIVE_PASSWORDS} entries`
+      )
+      err.statusCode = 400
+      throw err
+    }
+    const seen = new Set()
+    const list = []
+    for (const entry of body.passwords) {
+      if (
+        typeof entry !== 'string' ||
+        entry.length > MAX_ARCHIVE_PASSWORD_LENGTH
+      ) {
+        const err = new Error(
+          `Each password must be a string of at most ${MAX_ARCHIVE_PASSWORD_LENGTH} characters`
+        )
+        err.statusCode = 400
+        throw err
+      }
+      if (entry && !seen.has(entry)) {
+        seen.add(entry)
+        list.push(entry)
+      }
+    }
+    if (explicitPassword && !seen.has(explicitPassword)) {
+      list.unshift(explicitPassword)
+    }
+    return list
+  }
+
+  return explicitPassword ? [explicitPassword] : []
+}
+
 async function extractArchiveOnServer({
   libraryDir,
   archiveName,
   volumes,
   destinationName,
   password,
+  passwords,
   deleteArchive,
-  detectEngineFn = detectFolderEngine
+  detectEngineFn = detectFolderEngine,
+  extractorFn = runArchiveExtractor
 }) {
   const archivePath = safeResolveUnder(libraryDir, archiveName)
   if (!archivePath || !existsSync(archivePath)) {
@@ -408,7 +377,24 @@ async function extractArchiveOnServer({
   await mkdir(stagingDir, { recursive: true })
 
   try {
-    await runArchiveExtractor(archivePath, stagingDir, password)
+    const passwordAttempts =
+      Array.isArray(passwords) && passwords.length > 0
+        ? passwords
+        : password
+          ? [password]
+          : ['']
+
+    for (let i = 0; i < passwordAttempts.length; i++) {
+      try {
+        await extractorFn(archivePath, stagingDir, passwordAttempts[i])
+        break
+      } catch (err) {
+        if (!isArchivePasswordError(err) || i === passwordAttempts.length - 1) {
+          throw err
+        }
+        await clearDirectoryContents(stagingDir)
+      }
+    }
     await verifySafeExtractedTree(stagingDir)
 
     const topEntries = (
@@ -1053,6 +1039,22 @@ export function createShorekeeperServer(options) {
   const hostName = options.hostName || os.hostname()
   const smbShareHint = options.smbShareHint || ''
   const autoExtract = Boolean(options.autoExtract)
+  const defaultArchivePasswords = Array.isArray(options.archivePasswords)
+    ? options.archivePasswords
+        .filter(
+          (p) =>
+            typeof p === 'string' &&
+            p.trim().length > 0 &&
+            p.trim().length <= MAX_ARCHIVE_PASSWORD_LENGTH
+        )
+        .map((p) => p.trim())
+        .filter((p, idx, arr) => arr.indexOf(p) === idx)
+        .slice(0, MAX_ARCHIVE_PASSWORDS)
+    : parseArchivePasswordsEnv(
+        options.archivePasswords !== undefined
+          ? options.archivePasswords
+          : process.env.SHOREKEEPER_ARCHIVE_PASSWORDS
+      )
 
   const metadataPath = path.join(dataDir, 'metadata.json')
   const savesDir = path.join(dataDir, 'saves')
@@ -1082,6 +1084,7 @@ export function createShorekeeperServer(options) {
   }
 
   const detectEngineFn = options.detectEngine ?? detectFolderEngine
+  const extractorFn = options.runArchiveExtractor ?? runArchiveExtractor
   const catalog = createCatalog(libraryDir, detectEngineFn)
   const hub = createWalkthroughHub({
     dataDir,
@@ -1100,7 +1103,8 @@ export function createShorekeeperServer(options) {
     try {
       return await extractArchiveOnServer({
         ...extractOptions,
-        detectEngineFn
+        detectEngineFn,
+        extractorFn
       })
     } finally {
       catalog.invalidate()
@@ -1342,12 +1346,13 @@ export function createShorekeeperServer(options) {
         }
         const rawBody = await readBodyBuffer(req, 1024 * 1024)
         const body = rawBody.length ? JSON.parse(rawBody.toString('utf8')) : {}
+        const passwords = validateExtractPasswords(body)
         const result = await extract({
           libraryDir,
           archiveName: entry.relativePath,
           volumes: entry[archiveParts],
           destinationName: body.destinationName,
-          password: typeof body.password === 'string' ? body.password : '',
+          passwords,
           deleteArchive: Boolean(body.deleteArchive)
         })
         return sendJson(res, 200, {
@@ -1400,13 +1405,16 @@ export function createShorekeeperServer(options) {
         const shouldExtract =
           extractParam === '1' || (extractParam !== '0' && autoExtract)
         if (shouldExtract && (!part || part.number === 1)) {
-          const password = String(req.headers['x-archive-password'] || '')
+          const headerPassword = String(req.headers['x-archive-password'] || '')
+          const passwords = headerPassword
+            ? [headerPassword]
+            : defaultArchivePasswords
           const deleteArchive = url.searchParams.get('deleteArchive') === '1'
           const result = await extract({
             libraryDir,
             archiveName: safeFilename,
             volumes,
-            password,
+            passwords,
             deleteArchive
           })
           return sendJson(res, 200, {

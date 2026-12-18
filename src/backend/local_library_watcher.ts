@@ -44,6 +44,19 @@ const WATCH_POLL_INTERVAL_MS = 5000
 // interval) instead of polling it forever.
 const ENTRY_STABILITY_MAX_ATTEMPTS = 1800
 const SET_PATH_DEBOUNCE_MS = 200
+const DIRECTORY_STABILITY_MAX_ENTRIES = 2000
+const BUILTIN_IGNORED_ENTRY_NAMES = new Set([
+  '$recycle.bin',
+  'system volume information',
+  '@eadir',
+  '#recycle'
+])
+
+function isIgnoredLibraryEntryName(name: string): boolean {
+  return (
+    name.startsWith('.') || BUILTIN_IGNORED_ENTRY_NAMES.has(name.toLowerCase())
+  )
+}
 
 function getLibraryEntryNames(
   entries: Dirent[],
@@ -53,11 +66,12 @@ function getLibraryEntryNames(
     entries
       .filter(
         (entry) =>
-          entry.isDirectory() ||
-          (detectArchives &&
-            entry.isFile() &&
-            getArchiveExtension(entry.name) !== undefined &&
-            (getArchivePart(entry.name)?.partNumber ?? 1) === 1)
+          !isIgnoredLibraryEntryName(entry.name) &&
+          (entry.isDirectory() ||
+            (detectArchives &&
+              entry.isFile() &&
+              getArchiveExtension(entry.name) !== undefined &&
+              (getArchivePart(entry.name)?.partNumber ?? 1) === 1))
       )
       .map((entry) => entry.name)
   )
@@ -74,6 +88,7 @@ function getAddedEntryNames(
 
   return [...currentEntries].filter(
     (entry) =>
+      !isIgnoredLibraryEntryName(entry) &&
       !previousKeys.has(toKey(entry)) &&
       !matchesExclusionRule(entry, exclusionRules)
   )
@@ -109,15 +124,29 @@ function getErrorCode(error: unknown): string | undefined {
 }
 
 async function getDirectoryStabilitySignature(
-  directoryPath: string
+  directoryPath: string,
+  maxEntries = DIRECTORY_STABILITY_MAX_ENTRIES
 ): Promise<string> {
   const signatureParts: string[] = []
+  let visitedEntries = 0
+  let truncated = false
+  let rootMtimeMs = 0
+  let rootEntryCount = 0
 
   async function collectEntrySignature(
     entryPath: string,
     relativePath: string
   ): Promise<void> {
+    if (visitedEntries >= maxEntries) {
+      truncated = true
+      return
+    }
+
     const stats = await fs.lstat(entryPath)
+    visitedEntries++
+    if (relativePath === '') {
+      rootMtimeMs = stats.mtimeMs
+    }
     const type = stats.isDirectory() ? 'directory' : 'file'
     signatureParts.push(
       `${relativePath}\0${type}\0${stats.size}\0${stats.mtimeMs}`
@@ -128,9 +157,16 @@ async function getDirectoryStabilitySignature(
     }
 
     const entries = await fs.readdir(entryPath, { withFileTypes: true })
+    if (relativePath === '') {
+      rootEntryCount = entries.length
+    }
     entries.sort((left, right) => left.name.localeCompare(right.name))
 
     for (const entry of entries) {
+      if (visitedEntries >= maxEntries) {
+        truncated = true
+        return
+      }
       const childRelativePath = relativePath
         ? join(relativePath, entry.name)
         : entry.name
@@ -142,6 +178,12 @@ async function getDirectoryStabilitySignature(
   }
 
   await collectEntrySignature(directoryPath, '')
+
+  if (truncated) {
+    signatureParts.push(
+      `__truncated__\0${rootMtimeMs}\0${rootEntryCount}\0${visitedEntries}`
+    )
+  }
 
   return signatureParts.join('\0')
 }
@@ -560,6 +602,7 @@ class LocalLibraryWatcher {
     return queuedEntries.filter((queuedEntry) => {
       const entryName = basename(queuedEntry.folderPath)
       return (
+        !isIgnoredLibraryEntryName(entryName) &&
         currentEntryKeys.has(this.getEntryKey(entryName)) &&
         !matchesExclusionRule(entryName, this.exclusionRules)
       )
@@ -797,11 +840,14 @@ function initLocalLibraryWatcher(): void {
 }
 
 export {
+  DIRECTORY_STABILITY_MAX_ENTRIES,
   getAddedEntryNames,
   getArchiveExtension,
   getArchiveTitle as getEntryTitle,
+  getDirectoryStabilitySignature,
   getLibraryEntryNames,
   initLocalLibraryWatcher,
+  isIgnoredLibraryEntryName,
   LocalLibraryWatcher,
   matchesExclusionRule,
   drainLocalLibraryWatcherQueue,

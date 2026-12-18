@@ -1,7 +1,9 @@
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Check } from 'lucide-react'
+import { Check, Info, TriangleAlert } from 'lucide-react'
+import { useDisplayUnits } from 'frontend/state/DisplayUnits'
+import { formatSize } from 'common/format'
 import {
   PathSelectionBox,
   TextInputField,
@@ -10,6 +12,8 @@ import {
   Icon
 } from 'frontend/components/UI'
 import { ArchiveTreeItem, type ArchiveTreeNode } from './ArchiveTree'
+import { summarizeSelection } from './logic'
+import type { ArchiveSpaceState } from './useArchiveSpaceCheck'
 
 export type ArchiveContentsSelectionModel = {
   defaultDestinationDirectory?: string
@@ -18,7 +22,14 @@ export type ArchiveContentsSelectionModel = {
   finalRootPath: string | null
   folderName: string
   folderNameValid: boolean
+  nameEncoding?: 'cp932'
+  passwordSource: 'saved' | 'entered' | null
   selectedPaths: Set<string>
+  /** Entries "Select all" would pick (everything, or the final folder). */
+  selectableCount: number
+  /** How many of those are currently selected. */
+  selectedCount: number
+  space: ArchiveSpaceState
   tree: ArchiveTreeNode[]
 }
 
@@ -26,7 +37,8 @@ export type ArchiveContentsSelectionActions = {
   onDestinationDirectoryChange: (path: string) => void
   onFolderNameChange: (name: string) => void
   onSelectFinalRoot: (node: ArchiveTreeNode) => void
-  onToggleAll: () => void
+  onSelectAll: () => void
+  onSelectNone: () => void
   onTogglePaths: (paths: string[], selected: boolean) => void
   onUseAutomaticRoot: () => void
 }
@@ -145,6 +157,65 @@ function ArchiveOutputSettings({
   )
 }
 
+function ArchiveSpaceLine({ space }: { space: ArchiveSpaceState }) {
+  const { t } = useTranslation()
+  const units = useDisplayUnits((state) => state.units)
+
+  // Reserve the row while the first answer is on its way so nothing shifts.
+  if (space.status === 'pending') {
+    return <div className="archiveSpaceLine" aria-hidden />
+  }
+  if (space.status !== 'ready' || !space.result) {
+    return null
+  }
+
+  const { requiredBytes, freeBytes, enough } = space.result
+  const needed = formatSize(requiredBytes, units)
+  const free = formatSize(freeBytes, units)
+
+  return (
+    <div
+      className={
+        enough
+          ? 'archiveSpaceLine'
+          : 'archiveSpaceLine archiveSpaceLine--insufficient'
+      }
+      role="status"
+    >
+      {!enough && <Icon glyph={TriangleAlert} size="md" />}
+      <span>
+        {/* When space is short the footer explains why Extract is disabled;
+            here the same numbers just turn red to avoid saying it twice. */}
+        {t(
+          'box.local-library-archive.space-ok',
+          'Needs {{needed}} · {{free}} free',
+          { needed, free }
+        )}
+      </span>
+    </div>
+  )
+}
+
+function ArchiveSelectionSummaryText({
+  summary
+}: {
+  summary: ReturnType<typeof summarizeSelection>
+}) {
+  const { t } = useTranslation()
+  const units = useDisplayUnits((state) => state.units)
+
+  return (
+    <span className="archiveSelectionSummary" aria-live="polite">
+      {t('box.local-library-archive.selection-summary', {
+        count: summary.selectedFiles,
+        size: formatSize(summary.selectedBytes, units),
+        defaultValue_one: '{{count}} file · {{size}} selected',
+        defaultValue_other: '{{count}} files · {{size}} selected'
+      })}
+    </span>
+  )
+}
+
 export function ArchiveContentsSelection({
   actions,
   cleanupControls,
@@ -154,6 +225,11 @@ export function ArchiveContentsSelection({
   previousArchiveFileName
 }: Props) {
   const { t } = useTranslation()
+  const summary = useMemo(
+    () => summarizeSelection(model.tree, model.selectedPaths),
+    [model.tree, model.selectedPaths]
+  )
+  const allSelected = model.selectableCount === model.selectedCount
 
   return (
     <>
@@ -170,6 +246,30 @@ export function ArchiveContentsSelection({
         </Alert>
       )}
 
+      {model.nameEncoding === 'cp932' && (
+        <p className="archiveNote">
+          <Icon glyph={Info} size="md" />
+          <span>
+            {t(
+              'box.local-library-archive.names-converted',
+              'File names were converted from Japanese (Shift-JIS).'
+            )}
+          </span>
+        </p>
+      )}
+
+      {model.passwordSource === 'saved' && (
+        <p className="archiveNote">
+          <Icon glyph={Info} size="md" />
+          <span>
+            {t(
+              'box.local-library-archive.unlocked-with-saved',
+              'Unlocked with a saved password.'
+            )}
+          </span>
+        </p>
+      )}
+
       {cleanupControls}
 
       <ArchiveOutputSettings
@@ -177,19 +277,6 @@ export function ArchiveContentsSelection({
         isNestedArchive={isNestedArchive}
         model={model}
       />
-
-      <div className="archiveSelectionActions">
-        <Button variant="secondary" size="sm" onClick={actions.onToggleAll}>
-          {model.selectedPaths.size === 0
-            ? t('box.select-all', 'Select All')
-            : t('box.unselect-all', 'Unselect All')}
-        </Button>
-        <span>
-          {t('box.local-library-archive.selected-count', '{{count}} selected', {
-            count: model.selectedPaths.size
-          })}
-        </span>
-      </div>
 
       <div
         className="archiveFinalRoot"
@@ -232,29 +319,56 @@ export function ArchiveContentsSelection({
         </Button>
       </div>
 
-      <div className="archiveTreeHelp">
-        <span>
-          {t(
-            'box.local-library-archive.use-as-final-folder-help',
-            'Use the action beside a directory to make it the final folder.'
-          )}
-        </span>
-      </div>
-
-      <div className="archiveTree" role="tree">
-        <ul>
-          {model.tree.map((node) => (
-            <ArchiveTreeItem
-              key={node.path}
-              node={node}
-              selectedPaths={model.selectedPaths}
-              finalRootPath={model.finalRootPath}
-              onToggle={actions.onTogglePaths}
-              onSelectFinalRoot={actions.onSelectFinalRoot}
-            />
-          ))}
-        </ul>
-      </div>
+      <section
+        className="archiveContents"
+        aria-labelledby="archive-contents-label"
+      >
+        <div className="archiveContentsHeader">
+          <div className="archiveContentsHeading">
+            <strong id="archive-contents-label">
+              {t('box.local-library-archive.contents-label', 'Contents')}
+            </strong>
+            <ArchiveSelectionSummaryText summary={summary} />
+          </div>
+          <div className="archiveContentsActions">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={actions.onSelectAll}
+              disabled={allSelected}
+            >
+              {t('box.select-all', 'Select All')}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={actions.onSelectNone}
+              disabled={model.selectedCount === 0}
+            >
+              {t('box.unselect-all', 'Unselect All')}
+            </Button>
+          </div>
+        </div>
+        <ArchiveSpaceLine space={model.space} />
+        <div
+          className="archiveTree"
+          role="group"
+          aria-label={t('box.local-library-archive.contents-label', 'Contents')}
+        >
+          <ul>
+            {model.tree.map((node) => (
+              <ArchiveTreeItem
+                key={node.path}
+                node={node}
+                selectedPaths={model.selectedPaths}
+                finalRootPath={model.finalRootPath}
+                onToggle={actions.onTogglePaths}
+                onSelectFinalRoot={actions.onSelectFinalRoot}
+              />
+            ))}
+          </ul>
+        </div>
+      </section>
     </>
   )
 }

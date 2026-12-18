@@ -44,10 +44,36 @@ type LocalLibraryArchivePart = {
   signature: string
 }
 
+const COMPRESSED_TAR_EXTENSIONS = new Set<string>([
+  '.tar.bz2',
+  '.tar.gz',
+  '.tar.lz',
+  '.tar.lz4',
+  '.tar.lzma',
+  '.tar.xz',
+  '.tar.zst',
+  '.taz',
+  '.tbz',
+  '.tbz2',
+  '.tgz',
+  '.tlz',
+  '.txz',
+  '.tzst'
+])
+
 function getRegularArchiveExtension(fileName: string): string | undefined {
   const normalizedFileName = fileName.toLowerCase()
   return LOCAL_LIBRARY_ARCHIVE_EXTENSIONS.find((extension) =>
     normalizedFileName.endsWith(extension)
+  )
+}
+
+function isCompressedTarArchive(fileName: string): boolean {
+  const withoutVolume = fileName.replace(/\.\d{3,}$/, '')
+  const regularExtension = getRegularArchiveExtension(withoutVolume)
+  return (
+    regularExtension !== undefined &&
+    COMPRESSED_TAR_EXTENSIONS.has(regularExtension)
   )
 }
 
@@ -112,6 +138,17 @@ export {
   getArchivePart,
   getArchiveExtension,
   getArchiveTitle,
+  isCompressedTarArchive,
   LOCAL_LIBRARY_ARCHIVE_EXTENSIONS
 }
 export type { LocalLibraryArchivePart }
+
+/** Most VN archives the owner downloads use this site password. */
+export const DEFAULT_ARCHIVE_PASSWORDS: readonly string[] = ['ryuugames.com']
+
+export function getArchivePasswordCandidates(
+  configured: string[] | undefined
+): string[] {
+  const list = configured ?? [...DEFAULT_ARCHIVE_PASSWORDS]
+  return [...new Set(list.map((p) => p.trim()).filter(Boolean))]
+}

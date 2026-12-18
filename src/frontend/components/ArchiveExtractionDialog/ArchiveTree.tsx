@@ -117,7 +117,7 @@ export const ArchiveTreeItem = memo(function ArchiveTreeItem({
         {node.isDirectory && (
           <Button
             className="archiveFinalRootButton"
-            variant={finalRootPath === node.path ? 'primary' : 'secondary'}
+            variant={finalRootPath === node.path ? 'primary' : 'ghost'}
             size="sm"
             aria-pressed={finalRootPath === node.path}
             aria-label={t(

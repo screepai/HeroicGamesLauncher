@@ -411,6 +411,7 @@ class GlobalConfigV0 extends GlobalConfig {
       defaultInstallPath: heroicInstallPath,
       libraryTopSection: 'disabled',
       localLibrarySyncExclusions: [],
+      archivePasswords: ['ryuugames.com'],
       migrationArchivePath: '',
       migrationArchivePromptMode: 'ask',
       localeEmulatorPath: '',

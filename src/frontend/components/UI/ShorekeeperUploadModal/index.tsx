@@ -250,7 +250,7 @@ export default function ShorekeeperUploadModal({ onClose }: Props) {
                 )}
                 placeholder={t(
                   'shorekeeper.upload.passwordPlaceholder',
-                  'Leave blank if not password-protected'
+                  'Leave blank: saved passwords are tried automatically'
                 )}
                 type="password"
                 value={password}

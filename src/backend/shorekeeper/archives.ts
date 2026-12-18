@@ -9,7 +9,10 @@ import {
   resolve,
   sep
 } from 'node:path'
-import { getArchivePart } from 'common/local_library_archive'
+import {
+  getArchivePart,
+  getArchivePasswordCandidates
+} from 'common/local_library_archive'
 import type {
   ShorekeeperCatalogItem,
   ShorekeeperExtractOnServerOptions,
@@ -21,6 +24,7 @@ import type {
   ShorekeeperUploadArchiveOptions,
   ShorekeeperUploadArchiveResult
 } from 'common/types/shorekeeper'
+import { GlobalConfig } from 'backend/config'
 import { sendFrontendMessage } from 'backend/ipc'
 import { logError, logInfo, LogPrefix } from 'backend/logger'
 import { libraryStore as sideloadLibraryStore } from 'backend/storeManagers/sideload/electronStores'
@@ -42,6 +46,26 @@ import { startTransfer, uploadFile } from './transfers'
 export const SHOREKEEPER_UPLOAD_PROGRESS_KEY = '__shorekeeper_upload__'
 
 const SUPPORTED_ARCHIVE_SUFFIXES = ['.zip', '.7z', '.rar', '.tar.gz', '.tar.xz']
+const MAX_SHOREKEEPER_PASSWORDS = 10
+
+function buildShorekeeperPasswordList(explicitPassword?: string): {
+  password: string
+  passwords: string[]
+} {
+  const saved = getArchivePasswordCandidates(
+    GlobalConfig.get().getSettings().archivePasswords
+  )
+  const passwords = (
+    explicitPassword
+      ? [explicitPassword, ...saved.filter((p) => p !== explicitPassword)]
+      : saved
+  ).slice(0, MAX_SHOREKEEPER_PASSWORDS)
+
+  return {
+    password: explicitPassword || passwords[0] || '',
+    passwords
+  }
+}
 
 function isSupportedArchiveName(filename: string): boolean {
   const part = getArchivePart(filename)
@@ -216,10 +240,7 @@ export async function uploadArchiveToShorekeeper(
     }
 
     const params = new URLSearchParams()
-    params.set('extract', extractOnServer ? '1' : '0')
-    if (extractOnServer && deleteArchive) {
-      params.set('deleteArchive', '1')
-    }
+    params.set('extract', '0')
     if (volumes.length > 1) {
       params.set('parts', String(volumes.length))
     }
@@ -230,7 +251,6 @@ export async function uploadArchiveToShorekeeper(
       signal,
       path: primaryVolume.filePath,
       size: primaryVolume.size,
-      password: options.password,
       onChunk: (bytes) => reportProgress(primaryVolume.fileName, bytes),
       onSent: () => {
         if (!signal.aborted) {
@@ -251,12 +271,39 @@ export async function uploadArchiveToShorekeeper(
       }
     })
 
+    let extracted = serverResponse.extracted
+    let deletedArchiveResult = serverResponse.deletedArchive
+    if (extractOnServer) {
+      const { password, passwords } = buildShorekeeperPasswordList(
+        options.password
+      )
+      const extractRes = await shorekeeperJson<{
+        ok: boolean
+        game: ShorekeeperCatalogItem
+        deletedArchive: boolean
+      }>(
+        `/api/games/${encodeURIComponent(serverResponse.uploaded.id)}/extract`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            password,
+            passwords,
+            deleteArchive
+          })
+        },
+        override
+      )
+      extracted = extractRes.game
+      deletedArchiveResult = extractRes.deletedArchive
+    }
+
     await syncShorekeeperCatalog(override)
 
     emitProgress({
       appName: SHOREKEEPER_UPLOAD_PROGRESS_KEY,
-      gameId: serverResponse.extracted?.id ?? serverResponse.uploaded.id,
-      title: serverResponse.extracted?.title ?? serverResponse.uploaded.title,
+      gameId: extracted?.id ?? serverResponse.uploaded.id,
+      title: extracted?.title ?? serverResponse.uploaded.title,
       downloadedBytes: totalBytes,
       totalBytes,
       currentFile: primaryVolume.fileName,
@@ -265,15 +312,15 @@ export async function uploadArchiveToShorekeeper(
     })
 
     logInfo(
-      `Uploaded archive ${primaryVolume.fileName} to Shorekeeper${serverResponse.extracted ? ` and extracted as ${serverResponse.extracted.title}` : ''}`,
+      `Uploaded archive ${primaryVolume.fileName} to Shorekeeper${extracted ? ` and extracted as ${extracted.title}` : ''}`,
       LogPrefix.Backend
     )
 
     return {
       status: 'done',
       uploaded: serverResponse.uploaded,
-      extracted: serverResponse.extracted,
-      deletedArchive: serverResponse.deletedArchive
+      extracted,
+      deletedArchive: deletedArchiveResult
     }
   } catch (error) {
     if (transfer.cancelled) {
@@ -337,6 +384,9 @@ export async function extractShorekeeperArchiveOnServer(
   })
 
   try {
+    const { password, passwords } = buildShorekeeperPasswordList(
+      options.password
+    )
     const res = await shorekeeperJson<{
       ok: boolean
       game: ShorekeeperCatalogItem
@@ -347,7 +397,8 @@ export async function extractShorekeeperArchiveOnServer(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          password: options.password || '',
+          password,
+          passwords,
           deleteArchive: Boolean(options.deleteArchive),
           destinationName: options.destinationName
         })

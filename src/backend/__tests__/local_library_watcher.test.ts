@@ -33,9 +33,11 @@ jest.mock('../utils', () => ({
 import {
   getAddedEntryNames,
   getArchiveExtension,
+  getDirectoryStabilitySignature,
   getEntryTitle,
   getLibraryEntryNames,
   initLocalLibraryWatcher,
+  isIgnoredLibraryEntryName,
   LocalLibraryWatcher,
   matchesExclusionRule,
   drainLocalLibraryWatcherQueue
@@ -866,6 +868,114 @@ describe('local library watcher', () => {
       expect(sendFrontendMessage).toHaveBeenCalledTimes(1)
     } finally {
       mockAppSettings.enableLocalLibraryWatcher = false
+      await fs.rm(rootPath, { recursive: true, force: true })
+    }
+  })
+
+  it('ignores dot-prefixed and OS/NAS system entries case-insensitively', async () => {
+    const ignoredNames = [
+      '.stfolder',
+      '.stversions',
+      '.Trash-1000',
+      '.heroic-extract-abc',
+      '$RECYCLE.BIN',
+      '$recycle.bin',
+      'System Volume Information',
+      'system volume information',
+      '@eaDir',
+      '@EADIR',
+      '#recycle',
+      '#RECYCLE'
+    ]
+    for (const name of ignoredNames) {
+      expect(isIgnoredLibraryEntryName(name)).toBe(true)
+    }
+    expect(isIgnoredLibraryEntryName('Real Game')).toBe(false)
+    expect(isIgnoredLibraryEntryName('Game.zip')).toBe(false)
+
+    expect(
+      getAddedEntryNames(
+        new Set(['Existing']),
+        new Set(['Existing', ...ignoredNames, 'Real Game'])
+      )
+    ).toEqual(['Real Game'])
+
+    const rootPath = await fs.mkdtemp(
+      join(process.cwd(), '.tmp-heroic-ignored-entries-')
+    )
+    const onFolderAdded = jest.fn()
+    const watcher = new LocalLibraryWatcher(
+      onFolderAdded,
+      createWatcherState(),
+      testWatcherOptions
+    )
+
+    try {
+      await watcher.setPath(rootPath)
+      for (const name of [
+        '.stfolder',
+        '.stversions',
+        '.Trash-1000',
+        '.heroic-extract-temp',
+        '$RECYCLE.BIN',
+        'System Volume Information',
+        '@eaDir',
+        '#recycle'
+      ]) {
+        await fs.mkdir(join(rootPath, name))
+      }
+      await fs.mkdir(join(rootPath, 'Valid Game'))
+
+      await waitFor(() =>
+        expect(onFolderAdded).toHaveBeenCalledWith({
+          folderPath: join(rootPath, 'Valid Game'),
+          isArchive: false,
+          title: 'Valid Game'
+        })
+      )
+      await delay(150)
+      expect(onFolderAdded).toHaveBeenCalledTimes(1)
+
+      const rawEntries = await fs.readdir(rootPath, { withFileTypes: true })
+      expect(getLibraryEntryNames(rawEntries)).toEqual(new Set(['Valid Game']))
+    } finally {
+      watcher.stop()
+      await fs.rm(rootPath, { recursive: true, force: true })
+    }
+  })
+
+  it('caps directory stability walks for large folders while preserving small-folder accuracy', async () => {
+    const rootPath = await fs.mkdtemp(
+      join(process.cwd(), '.tmp-heroic-capped-signature-')
+    )
+
+    try {
+      for (let index = 0; index < 25; index++) {
+        await fs.writeFile(
+          join(rootPath, `file-${String(index).padStart(2, '0')}.bin`),
+          `data-${index}`
+        )
+      }
+
+      // Small folder (below cap): visits every entry, no truncation marker, detects last-file changes
+      const smallSigBefore = await getDirectoryStabilitySignature(rootPath, 100)
+      expect(smallSigBefore).not.toContain('__truncated__')
+      await fs.appendFile(join(rootPath, 'file-24.bin'), '-more')
+      const smallSigAfter = await getDirectoryStabilitySignature(rootPath, 100)
+      expect(smallSigAfter).not.toBe(smallSigBefore)
+
+      // Large folder (exceeds cap): stops lstat after maxEntries and appends truncation summary
+      const lstatSpy = jest.spyOn(fs, 'lstat')
+      const cappedSigBefore = await getDirectoryStabilitySignature(rootPath, 10)
+      expect(lstatSpy.mock.calls.length).toBeLessThanOrEqual(10)
+      expect(cappedSigBefore).toContain('__truncated__')
+
+      // Adding another top-level file changes root mtime / top-level count even past the cap
+      await fs.writeFile(join(rootPath, 'file-99.bin'), 'new-top-level')
+      const cappedSigAfter = await getDirectoryStabilitySignature(rootPath, 10)
+      expect(cappedSigAfter).not.toBe(cappedSigBefore)
+    } finally {
+      jest.restoreAllMocks()
       await fs.rm(rootPath, { recursive: true, force: true })
     }
   })

@@ -1,3 +1,4 @@
+import { Checkbox, FormControlLabel } from '@mui/material'
 import { CloudUpload, FileArchive, LoaderCircle } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -20,6 +21,7 @@ import {
   ModalFooter,
   ModalHeader
 } from 'frontend/components/UI/Modal'
+import { middleEllipsis } from './logic'
 import {
   ArchiveContentsSelection,
   type ArchiveContentsSelectionActions,
@@ -64,6 +66,15 @@ export function ArchiveExtractionHeader({
       title = t(
         'box.local-library-archive.multipart-title',
         'Multipart archive detected'
+      )
+      break
+    case 'loading':
+      title = t('box.local-library-archive.loading-title', 'Reading archive')
+      break
+    case 'extracting':
+      title = t(
+        'box.local-library-archive.extracting-title',
+        'Extracting archive'
       )
       break
     case 'nested-selection':
@@ -143,13 +154,35 @@ export function ArchivePrompt({
   )
 }
 
+function MissingPartsAlert({ parts }: { parts: number[] }) {
+  const { t } = useTranslation()
+
+  if (parts.length === 0) {
+    return null
+  }
+
+  return (
+    <Alert variant="warning">
+      {t('box.local-library-archive.multipart-missing', {
+        count: parts.length,
+        parts: parts.join(', '),
+        defaultValue_one: 'Part {{parts}} is missing from the folder.',
+        defaultValue_other: 'Parts {{parts}} are missing from the folder.'
+      })}
+    </Alert>
+  )
+}
+
 export function MultipartArchiveStatus({
   archiveInfo,
   displayArchiveName,
+  hideMissingParts,
   waiting
 }: {
   archiveInfo: LocalLibraryArchiveInfo
   displayArchiveName: string
+  /** The same information is already shown as the step's error. */
+  hideMissingParts: boolean
   waiting: boolean
 }) {
   const { t } = useTranslation()
@@ -173,6 +206,9 @@ export function MultipartArchiveStatus({
         })}
       </p>
       <code className="archivePath">{displayArchiveName}</code>
+      {!hideMissingParts && (
+        <MissingPartsAlert parts={archiveInfo.missingParts} />
+      )}
     </>
   )
 }
@@ -245,6 +281,30 @@ export function NestedArchiveCandidates({
   )
 }
 
+/** Folder path in muted text on top, the file name below, both shortened in the middle. */
+function ProgressFile({
+  fullPath,
+  value
+}: {
+  fullPath?: string
+  value: string
+}) {
+  const separator = fullPath ? value.lastIndexOf('/') : -1
+  if (separator === -1) {
+    return <code title={fullPath}>{middleEllipsis(value, 60)}</code>
+  }
+  return (
+    <>
+      <code className="archiveExtractionCurrentFolder" title={fullPath}>
+        {middleEllipsis(value.slice(0, separator + 1), 48)}
+      </code>
+      <code title={fullPath}>
+        {middleEllipsis(value.slice(separator + 1), 60)}
+      </code>
+    </>
+  )
+}
+
 export function ArchiveBusyState({
   progress,
   stage
@@ -287,39 +347,71 @@ export function ArchiveBusyState({
         'box.local-library-archive.extracting',
         'Extracting selected contents...'
       )
+  const currentFile =
+    progress.file ??
+    (isShorekeeper
+      ? t(
+          'box.local-library-archive.shorekeeper-preparing',
+          'Starting upload to Shorekeeper...'
+        )
+      : t('box.local-library-archive.preparing', 'Preparing extraction...'))
 
   return (
     <div className="archiveExtractionProgress">
-      <span>{progressTitle}</span>
+      <strong>{progressTitle}</strong>
       <ProgressBar
         value={progress.percent}
         size="md"
         showValue
         label={progressTitle}
       />
-      <div className="archiveExtractionCurrentFile" aria-live="polite">
-        <b>
+      <div className="archiveExtractionCurrentFile">
+        <span className="archiveExtractionCurrentFileLabel">
           {isShorekeeper
             ? t('box.local-library-archive.shorekeeper-status', 'Status')
             : t(
                 'box.local-library-archive.current-file',
                 'Currently extracting'
               )}
-          :
-        </b>
-        <code title={progress.file}>
-          {progress.file ??
-            (isShorekeeper
-              ? t(
-                  'box.local-library-archive.shorekeeper-preparing',
-                  'Starting upload to Shorekeeper...'
-                )
-              : t(
-                  'box.local-library-archive.preparing',
-                  'Preparing extraction...'
-                ))}
-        </code>
+        </span>
+        <ProgressFile value={currentFile} fullPath={progress.file} />
       </div>
+    </div>
+  )
+}
+
+export type ArchiveQueueInfo = {
+  position: number
+  total: number
+  onSkipAll: () => void
+}
+
+export function ArchiveQueueBar({
+  disabled,
+  queue
+}: {
+  disabled: boolean
+  queue: ArchiveQueueInfo
+}) {
+  const { t } = useTranslation()
+
+  return (
+    <div className="archiveQueueBar">
+      <span role="status">
+        {t(
+          'box.local-library-archive.queue-position',
+          '{{position}} of {{total}} new items',
+          { position: queue.position, total: queue.total }
+        )}
+      </span>
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={queue.onSkipAll}
+        disabled={disabled}
+      >
+        {t('box.local-library-archive.skip-all', 'Skip all')}
+      </Button>
     </div>
   )
 }
@@ -327,16 +419,27 @@ export function ArchiveBusyState({
 export function ArchiveDeletePrompt({
   archiveInfo,
   displayArchiveName,
+  extractedFolder,
   title
 }: {
   archiveInfo: LocalLibraryArchiveInfo | null
   displayArchiveName: string
+  extractedFolder: ExtractedFolder | null
   title: string
 }) {
   const { t } = useTranslation()
 
   return (
     <>
+      {extractedFolder && (
+        <Alert variant="success">
+          {t(
+            'box.local-library-archive.extracted-to',
+            'Extracted to "{{folder}}".',
+            { folder: extractedFolder.folderPath }
+          )}
+        </Alert>
+      )}
       <p>
         {archiveInfo?.isMultipart
           ? t(
@@ -358,15 +461,20 @@ type ContentModel = {
   archiveInfo: LocalLibraryArchiveInfo | null
   displayArchiveName: string
   error: string
+  /** info: a normal next step (e.g. password needed), warning: something failed. */
+  errorVariant: 'info' | 'warning'
   extractedFolder: ExtractedFolder | null
   extractionProgress: LocalLibraryArchiveExtractionProgress
   isNestedArchive: boolean
   nestedArchives: LocalLibraryWatchEntry[]
   password: string
   passwordRequired: boolean
+  passwordSource: 'saved' | 'entered' | null
+  rememberPassword: boolean
   previousArchiveFileName?: string
   previousArchivePath: string | null
   promptCleanupControl: ReactNode
+  queue?: ArchiveQueueInfo
   selection: ArchiveContentsSelectionModel
   selectionCleanupControls: ReactNode
   source: 'manual' | 'watcher'
@@ -380,6 +488,7 @@ type ContentActions = {
     previousArchivePath: string | null
   ) => void
   onPasswordChange: (password: string) => void
+  onRememberPasswordChange: (remember: boolean) => void
   /** Enter in the password field: runs the step's primary action. */
   onPasswordSubmit: () => void
   selection: ArchiveContentsSelectionActions
@@ -410,6 +519,7 @@ function ArchiveStageContent({
         <MultipartArchiveStatus
           archiveInfo={model.archiveInfo}
           displayArchiveName={model.displayArchiveName}
+          hideMissingParts={model.error !== ''}
           waiting={model.stage === 'multipart-waiting'}
         />
       ) : null
@@ -448,6 +558,7 @@ function ArchiveStageContent({
         <ArchiveDeletePrompt
           archiveInfo={model.archiveInfo}
           displayArchiveName={model.displayArchiveName}
+          extractedFolder={model.extractedFolder}
           title={model.title}
         />
       )
@@ -498,24 +609,55 @@ export function ArchiveExtractionContent({
         steps={steps}
         activeStep={getActiveStep(model.stage)}
       />
-      <ArchiveStageContent actions={actions} model={model} />
-      {showPassword && (
-        <TextInputField
-          htmlId="archive-extraction-password"
-          label={t('box.local-library-archive.password', 'Archive password')}
-          value={model.password}
-          onChange={actions.onPasswordChange}
-          type="password"
-          autoComplete="off"
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-              event.preventDefault()
-              actions.onPasswordSubmit()
-            }
-          }}
+      {model.queue && model.queue.total > 1 && (
+        <ArchiveQueueBar
+          queue={model.queue}
+          disabled={
+            model.stage === 'loading' ||
+            model.stage === 'extracting' ||
+            model.stage === 'shorekeeper-uploading' ||
+            model.stage === 'deleting'
+          }
         />
       )}
-      {model.error && <Alert variant="warning">{model.error}</Alert>}
+      <ArchiveStageContent actions={actions} model={model} />
+      {showPassword && (
+        <div className="archivePasswordField">
+          <TextInputField
+            htmlId="archive-extraction-password"
+            label={t('box.local-library-archive.password', 'Archive password')}
+            value={model.password}
+            onChange={actions.onPasswordChange}
+            type="password"
+            autoComplete="off"
+            autoFocus
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                actions.onPasswordSubmit()
+              }
+            }}
+          />
+          <FormControlLabel
+            className="archiveDeletePreviousLabel"
+            control={
+              <Checkbox
+                className="archiveDeletePreviousCheckbox"
+                checked={model.rememberPassword}
+                onChange={(event) =>
+                  actions.onRememberPasswordChange(event.target.checked)
+                }
+                size="small"
+              />
+            }
+            label={t(
+              'box.local-library-archive.remember-password',
+              'Remember this password'
+            )}
+          />
+        </div>
+      )}
+      {model.error && <Alert variant={model.errorVariant}>{model.error}</Alert>}
     </ModalContent>
   )
 }
@@ -523,6 +665,10 @@ export function ArchiveExtractionContent({
 type FooterActions = {
   onCancel: () => void
   onCancelExtraction: () => void
+  /** Dismiss the "stop extraction?" question and keep going. */
+  onKeepExtracting: () => void
+  /** Answer "yes" to the "stop extraction?" question. */
+  onConfirmStop: () => void
   onCheckParts: () => void
   onDeleteArchive: () => void
   onExtractSelection: () => void
@@ -540,9 +686,12 @@ export function ArchiveExtractionFooter({
   canExtractSelection,
   canUploadToShorekeeper,
   cancelLocked,
-  error,
+  confirmingStop,
+  extractBlockedReason,
+  failed,
   isBusy,
   passwordMissing,
+  queued,
   stage
 }: {
   actions: FooterActions
@@ -551,15 +700,46 @@ export function ArchiveExtractionFooter({
   canUploadToShorekeeper?: boolean
   /** The running job can no longer be stopped (e.g. Shorekeeper is extracting). */
   cancelLocked?: boolean
-  error: string
+  /** Stopping a long extraction asks first; this shows that question. */
+  confirmingStop?: boolean
+  /** The last attempt failed (a password prompt is not a failure). */
+  failed: boolean
+  /** Why "Extract Selected" is disabled, when the user can't fix it by typing. */
+  extractBlockedReason?: string
   isBusy: boolean
   passwordMissing: boolean
+  /** Part of a batch of new items: Cancel reads "Skip". */
+  queued?: boolean
   stage: ArchiveExtractionStage
 }) {
   const { t } = useTranslation()
 
+  if (stage === 'extracting' && confirmingStop) {
+    return (
+      <ModalFooter className="archiveFooter">
+        <p className="archiveFooterHint" role="alert">
+          {t(
+            'box.local-library-archive.stop-confirm',
+            'Stop extracting? Everything extracted so far will be discarded.'
+          )}
+        </p>
+        <Button variant="secondary" onClick={actions.onKeepExtracting}>
+          {t('box.local-library-archive.keep-extracting', 'Keep extracting')}
+        </Button>
+        <Button variant="danger" onClick={actions.onConfirmStop}>
+          {t('box.local-library-archive.stop-extraction', 'Stop extraction')}
+        </Button>
+      </ModalFooter>
+    )
+  }
+
   return (
-    <ModalFooter>
+    <ModalFooter className="archiveFooter">
+      {stage === 'selection' && extractBlockedReason && (
+        <p className="archiveFooterHint" id="archive-extract-blocked">
+          {extractBlockedReason}
+        </p>
+      )}
       {stage !== 'delete-prompt' && (
         <Button
           variant="secondary"
@@ -582,7 +762,9 @@ export function ArchiveExtractionFooter({
                   'box.local-library-archive.stop-shorekeeper-upload',
                   'Cancel upload'
                 )
-              : t('button.cancel', 'Cancel')}
+              : queued && stage === 'prompt'
+                ? t('box.local-library-archive.skip', 'Skip')
+                : t('button.cancel', 'Cancel')}
         </Button>
       )}
       {stage === 'prompt' && (
@@ -605,7 +787,7 @@ export function ArchiveExtractionFooter({
             onClick={actions.onPrepareArchive}
             disabled={passwordMissing}
           >
-            {error
+            {failed
               ? t('button.retry', 'Retry')
               : canUploadToShorekeeper
                 ? t('box.local-library-archive.extract-here', 'Extract here')
@@ -647,6 +829,9 @@ export function ArchiveExtractionFooter({
           variant="primary"
           onClick={actions.onExtractSelection}
           disabled={!canExtractSelection}
+          aria-describedby={
+            extractBlockedReason ? 'archive-extract-blocked' : undefined
+          }
         >
           {t('box.extract-selected', 'Extract Selected')}
         </Button>

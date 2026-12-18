@@ -4,9 +4,11 @@ import { addHandler, sendFrontendMessage } from './ipc'
 import {
   cancelAllLocalLibraryArchiveExtractions,
   cancelLocalLibraryArchiveExtraction,
+  checkLocalLibraryArchiveSpace,
   deleteLocalLibraryArchive,
   extractLocalLibraryArchive,
   findLocalLibraryNestedArchives,
+  getLocalLibraryArchivePasswordSource,
   inspectLocalLibraryArchive,
   listLocalLibraryArchive
 } from './local_library_archive'
@@ -20,6 +22,10 @@ addHandler('listLocalLibraryArchive', (_event, args) =>
   listLocalLibraryArchive(args.archivePath, args.password)
 )
 
+addHandler('checkLocalLibraryArchiveSpace', (_event, args) =>
+  checkLocalLibraryArchiveSpace(args)
+)
+
 addHandler('extractLocalLibraryArchive', (_event, args) =>
   extractLocalLibraryArchive({
     ...args,
@@ -31,6 +37,10 @@ addHandler('extractLocalLibraryArchive', (_event, args) =>
         progress
       )
   })
+)
+
+addHandler('getLocalLibraryArchivePasswordSource', (_event, archivePath) =>
+  getLocalLibraryArchivePasswordSource(archivePath)
 )
 
 addHandler('cancelLocalLibraryArchiveExtraction', (_event, archivePath) =>

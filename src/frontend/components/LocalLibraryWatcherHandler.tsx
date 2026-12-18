@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import type { LocalLibraryWatchEntry } from 'common/types'
@@ -10,6 +10,7 @@ import {
 } from 'frontend/state/InstallGameModal'
 
 import ArchiveExtractionDialog from './ArchiveExtractionDialog'
+import type { ArchiveQueueInfo } from './ArchiveExtractionDialog/ArchiveExtractionStages'
 
 export default function LocalLibraryWatcherHandler() {
   const { t } = useTranslation()
@@ -24,6 +25,37 @@ export default function LocalLibraryWatcherHandler() {
   >([])
   const [currentFolder, setCurrentFolder] =
     useState<LocalLibraryWatchEntry | null>(null)
+  // Items of this batch that were already answered, so the prompt can say
+  // "2 of 3 new items". Starts over once the queue is empty.
+  const [handledCount, setHandledCount] = useState(0)
+  const queueTotal =
+    handledCount + (currentFolder ? 1 : 0) + pendingFolders.length
+  const queuePosition = handledCount + 1
+
+  const finishCurrent = useCallback(() => {
+    setHandledCount((count) => count + 1)
+    setCurrentFolder(null)
+  }, [])
+
+  const skipAll = useCallback(() => {
+    setPendingFolders([])
+    setHandledCount(0)
+    setCurrentFolder(null)
+  }, [])
+
+  const queue = useMemo<ArchiveQueueInfo | undefined>(
+    () =>
+      queueTotal > 1
+        ? { position: queuePosition, total: queueTotal, onSkipAll: skipAll }
+        : undefined,
+    [queuePosition, queueTotal, skipAll]
+  )
+
+  useEffect(() => {
+    if (!currentFolder && pendingFolders.length === 0 && handledCount !== 0) {
+      setHandledCount(0)
+    }
+  }, [currentFolder, handledCount, pendingFolders.length])
 
   useEffect(() => {
     if (!enableLocalLibraryWatcher) {
@@ -75,6 +107,7 @@ export default function LocalLibraryWatcherHandler() {
     }
 
     setPendingFolders([])
+    setHandledCount(0)
     if (currentFolder && !currentFolder.isArchive) {
       showDialogModal({ showDialog: false })
     }
@@ -108,16 +141,28 @@ export default function LocalLibraryWatcherHandler() {
 
     const closePrompt = () => {
       showDialogModal({ showDialog: false })
-      setCurrentFolder(null)
+      finishCurrent()
     }
 
+    const message = t(
+      'box.local-library-folder-added.message',
+      'The folder "{{title}}" was added to your watched local library.\n\n{{folderPath}}\n\nDo you want to add it as a game?',
+      currentFolder
+    )
+
     showDialogModal({
-      title: t('box.local-library-folder-added.title', 'New game folder found'),
-      message: t(
-        'box.local-library-folder-added.message',
-        'The folder "{{title}}" was added to your watched local library.\n\n{{folderPath}}\n\nDo you want to add it as a game?',
-        currentFolder
-      ),
+      title:
+        queueTotal > 1
+          ? `${t(
+              'box.local-library-folder-added.title',
+              'New game folder found'
+            )} · ${t(
+              'box.local-library-archive.queue-position',
+              '{{position}} of {{total}} new items',
+              { position: queuePosition, total: queueTotal }
+            )}`
+          : t('box.local-library-folder-added.title', 'New game folder found'),
+      message,
       buttons: [
         {
           text: t('add_game', 'Add Game'),
@@ -132,17 +177,35 @@ export default function LocalLibraryWatcherHandler() {
         },
         {
           text: t('box.no', 'No')
-        }
+        },
+        ...(queueTotal > 1
+          ? [
+              {
+                text: t('box.local-library-archive.skip-all', 'Skip all'),
+                variant: 'ghost' as const,
+                onClick: skipAll
+              }
+            ]
+          : [])
       ],
       onClose: closePrompt
     })
-  }, [currentFolder, showDialogModal, t])
+  }, [
+    currentFolder,
+    finishCurrent,
+    queuePosition,
+    queueTotal,
+    showDialogModal,
+    skipAll,
+    t
+  ])
 
   if (currentFolder?.isArchive) {
     return (
       <ArchiveExtractionDialog
         archive={currentFolder}
-        onClose={() => setCurrentFolder(null)}
+        queue={queue}
+        onClose={finishCurrent}
         onExtracted={(folder) => {
           setPendingFolders((folders) =>
             folders.filter(
@@ -156,7 +219,7 @@ export default function LocalLibraryWatcherHandler() {
             sideloadTitle: folder.title,
             sideloadDefaultPath: folder.folderPath
           })
-          setCurrentFolder(null)
+          finishCurrent()
         }}
       />
     )

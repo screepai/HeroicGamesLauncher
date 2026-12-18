@@ -1,4 +1,11 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { Checkbox, FormControlLabel } from '@mui/material'
 import type { TFunction } from 'i18next'
@@ -8,14 +15,22 @@ import type {
   LocalLibraryArchiveInfo,
   LocalLibraryWatchEntry
 } from 'common/types'
-import { getArchivePart } from 'common/local_library_archive'
-import useAppSetting from 'frontend/hooks/useAppSetting'
+import {
+  DEFAULT_ARCHIVE_PASSWORDS,
+  getArchivePart,
+  getArchivePasswordCandidates
+} from 'common/local_library_archive'
+import useAppSetting, {
+  APP_SETTING_CHANGED_EVENT
+} from 'frontend/hooks/useAppSetting'
 import ContextProvider from 'frontend/state/ContextProvider'
 import {
   runShorekeeperAction,
   useShorekeeperTransfers
 } from 'frontend/state/ShorekeeperTransfers'
 import { describeShorekeeperError } from 'frontend/helpers/shorekeeperErrors'
+import { formatSize } from 'common/format'
+import { useDisplayUnits } from 'frontend/state/DisplayUnits'
 import { Modal } from 'frontend/components/UI/Modal'
 import {
   buildArchiveTree,
@@ -27,14 +42,19 @@ import {
   ArchiveExtractionContent,
   ArchiveExtractionFooter,
   ArchiveExtractionHeader,
-  type ArchiveExtractionStage
+  type ArchiveExtractionStage,
+  type ArchiveQueueInfo
 } from './ArchiveExtractionDialog/ArchiveExtractionStages'
 import {
+  addRememberedPassword,
   isArchivePartsError,
   isIncompleteArchiveError,
   isPasswordError,
-  isValidFolderName
+  isValidFolderName,
+  parseNotEnoughSpaceError,
+  shouldConfirmCancel
 } from './ArchiveExtractionDialog/logic'
+import { useArchiveSpaceCheck } from './ArchiveExtractionDialog/useArchiveSpaceCheck'
 
 import './ArchiveExtractionDialog/index.css'
 
@@ -43,7 +63,11 @@ type Props = {
   onClose: () => void
   onExtracted: (folder: { folderPath: string; title: string }) => void
   source?: 'manual' | 'watcher'
+  /** Set when this archive is one of several new items waiting in the watcher. */
+  queue?: ArchiveQueueInfo
 }
+
+const DEFAULT_PASSWORD_LIST = [...DEFAULT_ARCHIVE_PASSWORDS]
 
 type ExtractedFolder = {
   folderPath: string
@@ -53,18 +77,32 @@ type ExtractedFolder = {
 function getArchiveErrorMessage(
   error: unknown,
   t: TFunction,
-  fallbackMessage: string
+  fallbackMessage: string,
+  hadPassword = false
 ): string {
   if (isPasswordError(error)) {
-    return t(
-      'box.local-library-archive.password-error',
-      'Enter the archive password and try again.'
-    )
+    return hadPassword
+      ? t(
+          'box.local-library-archive.password-wrong',
+          'That password did not work. Check it and try again.'
+        )
+      : t(
+          'box.local-library-archive.password-needed',
+          'This archive is password protected. Enter the password to continue.'
+        )
   }
   if (isIncompleteArchiveError(error)) {
     return t(
       'box.local-library-archive.incomplete',
       'The archive is incomplete. Add the remaining parts and try again.'
+    )
+  }
+  const notEnoughSpace = parseNotEnoughSpaceError(error)
+  if (notEnoughSpace) {
+    return t(
+      'box.local-library-archive.space-insufficient',
+      'Not enough space — needs {{needed}}, {{free}} free on this drive',
+      notEnoughSpace
     )
   }
   return error instanceof Error ? error.message : fallbackMessage
@@ -74,16 +112,23 @@ export default function ArchiveExtractionDialog({
   archive,
   onClose,
   onExtracted,
+  queue,
   source = 'watcher'
 }: Props) {
   const { t } = useTranslation()
   const { refreshLibrary } = useContext(ContextProvider)
   const cancelRequested = useRef(false)
+  const extractionStartedAt = useRef<number | null>(null)
+  const units = useDisplayUnits((state) => state.units)
   const askToDeleteArchiveAfterExtraction = useAppSetting(
     'askToDeleteArchiveAfterExtraction',
     true
   )
   const shorekeeperEnabled = useAppSetting('shorekeeperEnabled', false)
+  const savedPasswords = useAppSetting(
+    'archivePasswords',
+    DEFAULT_PASSWORD_LIST
+  )
   const shorekeeperUploadProgress = useShorekeeperTransfers(
     (state) => state.progress['__shorekeeper_upload__']
   )
@@ -97,6 +142,10 @@ export default function ArchiveExtractionDialog({
   )
   const [password, setPassword] = useState('')
   const [passwordRequired, setPasswordRequired] = useState(false)
+  const [rememberPassword, setRememberPassword] = useState(true)
+  const [passwordSource, setPasswordSource] = useState<
+    'saved' | 'entered' | null
+  >(null)
   const [archiveInfo, setArchiveInfo] =
     useState<LocalLibraryArchiveInfo | null>(null)
   const [finalRootPath, setFinalRootPath] = useState<string | null>(null)
@@ -115,7 +164,11 @@ export default function ArchiveExtractionDialog({
     deleteNestedArchiveAfterExtraction,
     setDeleteNestedArchiveAfterExtraction
   ] = useState(false)
+  const [confirmingStop, setConfirmingStop] = useState(false)
   const [error, setError] = useState('')
+  const [errorVariant, setErrorVariant] = useState<'info' | 'warning'>(
+    'warning'
+  )
 
   const resetArchiveDialog = useCallback(
     (
@@ -130,6 +183,7 @@ export default function ArchiveExtractionDialog({
       setDestinationDirectory(nextArchive.extractionDestinationDirectory ?? '')
       setPassword('')
       setPasswordRequired(false)
+      setPasswordSource(null)
       setArchiveInfo(null)
       setFinalRootPath(null)
       setExtractedFolder(null)
@@ -138,6 +192,7 @@ export default function ArchiveExtractionDialog({
       setPreviousArchivePath(nextPreviousArchivePath)
       setDeletePreviousArchive(false)
       setDeleteNestedArchiveAfterExtraction(false)
+      setConfirmingStop(false)
       setError('')
     },
     []
@@ -172,6 +227,29 @@ export default function ArchiveExtractionDialog({
       ? activeArchive.title
       : activeArchive.folderPath
 
+  // The typed password worked: keep it for next time, starting from the list
+  // that is in effect now so the default is not lost.
+  const rememberEnteredPassword = (value: string) => {
+    const effective = getArchivePasswordCandidates(savedPasswords)
+    const next = addRememberedPassword(effective, value)
+    if (
+      next.length === effective.length &&
+      next.every((entry, index) => entry === effective[index])
+    ) {
+      return
+    }
+    window.api.setSetting({
+      appName: 'default',
+      key: 'archivePasswords',
+      value: next
+    })
+    window.dispatchEvent(
+      new CustomEvent(APP_SETTING_CHANGED_EVENT, {
+        detail: { key: 'archivePasswords', value: next }
+      })
+    )
+  }
+
   const loadArchive = async (archivePath: string) => {
     setStage('loading')
     setError('')
@@ -182,14 +260,29 @@ export default function ArchiveExtractionDialog({
         password: password || undefined
       })
       const archiveTree = buildArchiveTree(entries)
+      const isEncrypted = entries.some((entry) => entry.isEncrypted)
+      // An older backend has no such handler: treat that as "unknown".
+      const source = isEncrypted
+        ? await window.api
+            .getLocalLibraryArchivePasswordSource(archivePath)
+            .catch(() => null)
+        : null
       setTree(archiveTree)
       setSelectedPaths(new Set(getAllSelectablePaths(archiveTree)))
-      setPasswordRequired(entries.some((entry) => entry.isEncrypted))
+      setPasswordSource(source)
+      // A saved password unlocked it, so there is nothing to ask for.
+      setPasswordRequired(isEncrypted && source !== 'saved')
+      if (isEncrypted && password && source !== 'saved' && rememberPassword) {
+        rememberEnteredPassword(password)
+      }
       setStage('selection')
     } catch (loadError) {
       if (isPasswordError(loadError)) {
         setPasswordRequired(true)
       }
+      setErrorVariant(
+        isPasswordError(loadError) && !password ? 'info' : 'warning'
+      )
       setError(
         getArchiveErrorMessage(
           loadError,
@@ -197,7 +290,8 @@ export default function ArchiveExtractionDialog({
           t(
             'box.local-library-archive.read-error',
             'Unable to read the archive.'
-          )
+          ),
+          password.length > 0
         )
       )
       setStage(
@@ -221,6 +315,7 @@ export default function ArchiveExtractionDialog({
       setArchiveInfo(info)
       return info
     } catch (inspectionError) {
+      setErrorVariant('warning')
       setError(
         inspectionError instanceof Error
           ? inspectionError.message
@@ -266,12 +361,14 @@ export default function ArchiveExtractionDialog({
     }
 
     if (info.missingParts.length > 0) {
+      setErrorVariant('warning')
       setError(
-        t(
-          'box.local-library-archive.missing-parts',
-          'Archive parts are missing: {{parts}}',
-          { parts: info.missingParts.join(', ') }
-        )
+        t('box.local-library-archive.multipart-missing', {
+          count: info.missingParts.length,
+          parts: info.missingParts.join(', '),
+          defaultValue_one: 'Part {{parts}} is missing from the folder.',
+          defaultValue_other: 'Parts {{parts}} are missing from the folder.'
+        })
       )
       setStage('multipart-waiting')
       return
@@ -329,6 +426,7 @@ export default function ArchiveExtractionDialog({
       await window.api.deleteLocalLibraryArchive(archivePath)
       return null
     } catch (deletionError) {
+      setErrorVariant('warning')
       setError(
         deletionError instanceof Error
           ? deletionError.message
@@ -395,7 +493,9 @@ export default function ArchiveExtractionDialog({
     setStage('extracting')
     setExtractionProgress({ percent: 0 })
     setError('')
+    setConfirmingStop(false)
     cancelRequested.current = false
+    extractionStartedAt.current = Date.now()
 
     try {
       const retainedPreviousArchivePath =
@@ -436,6 +536,9 @@ export default function ArchiveExtractionDialog({
       if (isPasswordError(extractionError)) {
         setPasswordRequired(true)
       }
+      setErrorVariant(
+        isPasswordError(extractionError) && !password ? 'info' : 'warning'
+      )
       setError(
         getArchiveErrorMessage(
           extractionError,
@@ -443,7 +546,8 @@ export default function ArchiveExtractionDialog({
           t(
             'box.local-library-archive.extract-error',
             'Unable to extract the archive.'
-          )
+          ),
+          password.length > 0
         )
       )
       setStage(
@@ -454,7 +558,20 @@ export default function ArchiveExtractionDialog({
     }
   }
 
+  // Stopping early is free; after a while the user is asked first.
+  const requestStop = () => {
+    if (
+      stage === 'extracting' &&
+      shouldConfirmCancel(extractionStartedAt.current, Date.now())
+    ) {
+      setConfirmingStop(true)
+      return
+    }
+    cancelExtraction()
+  }
+
   const cancelExtraction = () => {
+    setConfirmingStop(false)
     cancelRequested.current = true
     if (stage === 'shorekeeper-uploading') {
       void window.api.shorekeeper.cancelTransfer('__shorekeeper_upload__')
@@ -487,6 +604,7 @@ export default function ArchiveExtractionDialog({
         if (isPasswordError(new Error(res.error ?? ''))) {
           setPasswordRequired(true)
         }
+        setErrorVariant('warning')
         setError(describeShorekeeperError(res.error, t))
         setStage('prompt')
         return
@@ -504,6 +622,7 @@ export default function ArchiveExtractionDialog({
       if (isPasswordError(uploadError)) {
         setPasswordRequired(true)
       }
+      setErrorVariant('warning')
       setError(describeShorekeeperError(uploadError, t))
       setStage('prompt')
     }
@@ -543,6 +662,7 @@ export default function ArchiveExtractionDialog({
       )
       finishExtraction()
     } catch (deletionError) {
+      setErrorVariant('warning')
       setError(
         deletionError instanceof Error
           ? deletionError.message
@@ -578,11 +698,62 @@ export default function ArchiveExtractionDialog({
   const destinationDirectoryValid =
     !isNestedArchive || destinationDirectory.trim().length > 0
   const passwordMissing = passwordRequired && password.length === 0
+  // "Select all" respects a chosen final folder: nothing outside it is picked.
+  const selectablePaths = useMemo(() => {
+    if (finalRootPath) {
+      const findNode = (
+        nodes: ArchiveTreeNode[]
+      ): ArchiveTreeNode | undefined => {
+        for (const node of nodes) {
+          if (node.path === finalRootPath) {
+            return node
+          }
+          const found = findNode(node.children)
+          if (found) {
+            return found
+          }
+        }
+        return undefined
+      }
+      const root = findNode(tree)
+      return root ? getSelectablePaths(root) : []
+    }
+    return getAllSelectablePaths(tree)
+  }, [finalRootPath, tree])
+  const selectedCount = useMemo(
+    () => selectablePaths.filter((path) => selectedPaths.has(path)).length,
+    [selectablePaths, selectedPaths]
+  )
+  const allSelected =
+    selectablePaths.length > 0 && selectedCount === selectablePaths.length
+
+  const space = useArchiveSpaceCheck({
+    archivePath: archiveInfo?.archivePath ?? activeArchive.folderPath,
+    password: password || undefined,
+    destinationDirectory: destinationDirectory.trim() || undefined,
+    selectedPaths:
+      allSelected && !finalRootPath ? undefined : [...selectedPaths],
+    enabled: stage === 'selection' && selectedPaths.size > 0
+  })
+  const notEnoughSpace =
+    space.status === 'ready' && space.result?.enough === false
+  const extractBlockedReason =
+    notEnoughSpace && space.result
+      ? t(
+          'box.local-library-archive.space-insufficient',
+          'Not enough space — needs {{needed}}, {{free}} free on this drive',
+          {
+            needed: formatSize(space.result.requiredBytes, units),
+            free: formatSize(space.result.freeBytes, units)
+          }
+        )
+      : undefined
   const canExtractSelection =
     folderNameValid &&
     destinationDirectoryValid &&
     selectedPaths.size > 0 &&
-    !passwordMissing
+    !passwordMissing &&
+    !notEnoughSpace
   const closeDialog = stage === 'delete-prompt' ? finishExtraction : onClose
 
   // Enter in the password field does what the primary footer button does.
@@ -662,15 +833,19 @@ export default function ArchiveExtractionDialog({
           archiveInfo,
           displayArchiveName,
           error,
+          errorVariant,
           extractedFolder,
           extractionProgress: effectiveProgress,
           isNestedArchive,
           nestedArchives,
           password,
           passwordRequired,
+          passwordSource,
+          rememberPassword,
           previousArchiveFileName,
           previousArchivePath,
           promptCleanupControl: deletePreviousArchiveControl,
+          queue,
           selection: {
             defaultDestinationDirectory:
               activeArchive.extractionDestinationDirectory,
@@ -679,7 +854,12 @@ export default function ArchiveExtractionDialog({
             finalRootPath,
             folderName,
             folderNameValid,
+            nameEncoding: archiveInfo?.nameEncoding,
+            passwordSource,
+            selectableCount: selectablePaths.length,
+            selectedCount,
             selectedPaths,
+            space,
             tree
           },
           selectionCleanupControls: archiveCleanupControls,
@@ -690,17 +870,14 @@ export default function ArchiveExtractionDialog({
         actions={{
           onOpenArchive: openNestedArchive,
           onPasswordChange: setPassword,
+          onRememberPasswordChange: setRememberPassword,
           onPasswordSubmit: submitPassword,
           selection: {
             onDestinationDirectoryChange: setDestinationDirectory,
             onFolderNameChange: setFolderName,
             onSelectFinalRoot: selectFinalRoot,
-            onToggleAll: () =>
-              setSelectedPaths(
-                new Set(
-                  selectedPaths.size === 0 ? getAllSelectablePaths(tree) : []
-                )
-              ),
+            onSelectAll: () => setSelectedPaths(new Set(selectablePaths)),
+            onSelectNone: () => setSelectedPaths(new Set()),
             onTogglePaths: togglePaths,
             onUseAutomaticRoot: useAutomaticRoot
           }
@@ -715,12 +892,18 @@ export default function ArchiveExtractionDialog({
           stage === 'shorekeeper-uploading' &&
           shorekeeperUploadProgress?.status === 'extracting'
         }
-        error={error}
+        confirmingStop={confirmingStop}
+        extractBlockedReason={extractBlockedReason}
+        failed={error !== '' && errorVariant === 'warning'}
         isBusy={isBusy}
         passwordMissing={passwordMissing}
+        queued={(queue?.total ?? 0) > 1}
         actions={{
           onCancel: onClose,
-          onCancelExtraction: cancelExtraction,
+          onCancelExtraction:
+            stage === 'shorekeeper-uploading' ? cancelExtraction : requestStop,
+          onConfirmStop: cancelExtraction,
+          onKeepExtracting: () => setConfirmingStop(false),
           onCheckParts: () => void finishWaiting(),
           onDeleteArchive: () => void deleteArchive(),
           onExtractSelection: () => void extractArchive(),
