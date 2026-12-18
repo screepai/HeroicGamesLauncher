@@ -77,7 +77,7 @@ export default memo(function LibraryHeader({
         >
           {shorekeeperEnabled && (
             <Button
-              size="sm"
+              className="libraryToolbar__shorekeeperAction"
               variant="secondary"
               icon={<Upload size={16} />}
               onClick={() => setShowShorekeeperUpload(true)}
@@ -91,7 +91,7 @@ export default memo(function LibraryHeader({
           )}
           {shorekeeperEnabled && (
             <Button
-              size="sm"
+              className="libraryToolbar__shorekeeperAction"
               variant="secondary"
               icon={<HardDriveUpload size={16} />}
               onClick={() => setShowOffload(true)}
