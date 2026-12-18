@@ -1,14 +1,6 @@
 import { existsSync } from 'graceful-fs'
-import { readdir, rm, stat } from 'node:fs/promises'
-import {
-  basename,
-  dirname,
-  isAbsolute,
-  join,
-  relative,
-  resolve,
-  sep
-} from 'node:path'
+import { readdir, stat } from 'node:fs/promises'
+import { basename, dirname, join, relative, sep } from 'node:path'
 import {
   getArchivePart,
   isShorekeeperArchiveName,
@@ -29,7 +21,6 @@ import { GlobalConfig } from 'backend/config'
 import { sendFrontendMessage } from 'backend/ipc'
 import { logError, logInfo, LogPrefix } from 'backend/logger'
 import { libraryStore as sideloadLibraryStore } from 'backend/storeManagers/sideload/electronStores'
-import { getUnsafeGameFolderReason } from 'backend/storeManagers/sideload/safeFolders'
 import {
   getShorekeeperConfig,
   resolveShorekeeperConnection,
@@ -47,6 +38,8 @@ import { startTransfer, uploadFile } from './transfers'
 export const SHOREKEEPER_UPLOAD_PROGRESS_KEY = '__shorekeeper_upload__'
 
 const MAX_SHOREKEEPER_PASSWORDS = 10
+const MAX_LOCAL_WALK_DEPTH = 8
+const MTIME_TOLERANCE_MS = 2000
 
 function buildShorekeeperPasswordList(explicitPassword?: string): {
   password: string
@@ -438,13 +431,27 @@ async function walkLocalGameFiles(
   rootDir: string,
   currentDir = rootDir,
   depth = 0
-): Promise<Array<{ fullPath: string; relativePath: string; size: number }>> {
-  if (depth > 8) return []
+): Promise<
+  Array<{
+    fullPath: string
+    relativePath: string
+    size: number
+    mtimeMs: number
+  }>
+> {
+  if (depth > MAX_LOCAL_WALK_DEPTH) {
+    const relDir =
+      relative(rootDir, currentDir).split(sep).join('/') || currentDir
+    throw new Error(
+      `Local game folder exceeds maximum supported nesting depth (${MAX_LOCAL_WALK_DEPTH}): ${relDir}`
+    )
+  }
   const entries = await readdir(currentDir, { withFileTypes: true })
   const results: Array<{
     fullPath: string
     relativePath: string
     size: number
+    mtimeMs: number
   }> = []
   for (const entry of entries) {
     if (entry.name.startsWith('.')) continue
@@ -454,21 +461,25 @@ async function walkLocalGameFiles(
     } else if (entry.isFile()) {
       const info = await stat(fullPath)
       const rel = relative(rootDir, fullPath).split(sep).join('/')
-      results.push({ fullPath, relativePath: rel, size: info.size })
+      results.push({
+        fullPath,
+        relativePath: rel,
+        size: info.size,
+        mtimeMs: info.mtimeMs
+      })
     }
   }
   return results
 }
 
-function isPathInsideOrEqual(parentDir: string, targetDir: string): boolean {
-  const rel = relative(resolve(parentDir), resolve(targetDir))
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
-}
-
 export async function pushLocalGameToShorekeeper(
   options: ShorekeeperPushGameOptions,
   override?: ShorekeeperConnectionOverride,
-  onProgress?: (progress: ShorekeeperTransferProgress) => void
+  onProgress?: (progress: ShorekeeperTransferProgress) => void,
+  internalOptions?: {
+    deferDoneProgress?: boolean
+    skipAutoSaveSync?: boolean
+  }
 ): Promise<ShorekeeperPushGameResult> {
   const notifyProgress = (progress: ShorekeeperTransferProgress) => {
     emitProgress(progress)
@@ -524,17 +535,29 @@ export async function pushLocalGameToShorekeeper(
       status: 'uploading'
     })
 
-    // Fetch existing manifest on Shorekeeper so identical files are skipped cleanly
+    // Fetch existing manifest on Shorekeeper so unchanged files are skipped cleanly
     const existingManifest = await shorekeeperJson<{
       folderName: string
-      files: Array<{ relativePath: string; size: number }>
+      files: Array<{ relativePath: string; size: number; mtimeMs?: number }>
     }>(
       `/api/games/upload-manifest?folder=${encodeURIComponent(folderName)}`,
       { signal },
       override
     )
-    const remoteSizeByPath = new Map(
-      existingManifest.files.map((f) => [f.relativePath, f.size])
+    if (!game.shorekeeper?.relativePath) {
+      const localPaths = new Set(localFiles.map((file) => file.relativePath))
+      if (
+        existingManifest.files.some(
+          (file) => !localPaths.has(file.relativePath)
+        )
+      ) {
+        throw new Error(
+          `Shorekeeper folder "${folderName}" contains files absent locally; choose another folder name`
+        )
+      }
+    }
+    const remoteFileByPath = new Map(
+      existingManifest.files.map((f) => [f.relativePath, f])
     )
 
     let uploadedBytes = 0
@@ -564,7 +587,13 @@ export async function pushLocalGameToShorekeeper(
 
     // Stream files concurrently (bounded pool with HTTP keep-alive)
     await transfer.run(localFiles, async (file) => {
-      if (remoteSizeByPath.get(file.relativePath) === file.size) {
+      const remote = remoteFileByPath.get(file.relativePath)
+      if (
+        remote &&
+        remote.size === file.size &&
+        typeof remote.mtimeMs === 'number' &&
+        file.mtimeMs <= remote.mtimeMs + MTIME_TOLERANCE_MS
+      ) {
         skippedFiles += 1
         reportUploadProgress(file.relativePath, file.size)
         return
@@ -617,7 +646,7 @@ export async function pushLocalGameToShorekeeper(
       }
     }))
 
-    if (cfg.autoSyncSaves) {
+    if (cfg.autoSyncSaves && !internalOptions?.skipAutoSaveSync) {
       try {
         await syncShorekeeperSaves(
           options.appName,
@@ -629,55 +658,11 @@ export async function pushLocalGameToShorekeeper(
       }
     }
 
-    let removedLocal = false
-    let nextMode: ShorekeeperGameMode = 'cached'
-    let nextInstalled = true
-    let nextFolder: string | undefined = localDir
-    let nextExecutable = game.install.executable
-
-    if (options.removeLocalAfterUpload) {
-      const unsafeReason = getUnsafeGameFolderReason(localDir)
-      const isInsideSmbMount =
-        Boolean(cfg.smbMountPath) &&
-        isPathInsideOrEqual(cfg.smbMountPath, localDir)
-      if (unsafeReason || isInsideSmbMount) {
-        logError(
-          [
-            'Refusing to remove local folder after Shorekeeper upload:',
-            unsafeReason || 'folder is inside the configured SMB/NFS mount'
-          ],
-          LogPrefix.Backend
-        )
-      } else {
-        await rm(localDir, { recursive: true, force: true })
-        removedLocal = true
-
-        const mountedDir = cfg.smbMountPath
-          ? join(
-              cfg.smbMountPath,
-              ...finalized.game.relativePath.split('/').filter(Boolean)
-            )
-          : undefined
-        if (mountedDir && existsSync(mountedDir)) {
-          const mountedExe = finalized.game.executableRelPath
-            ? join(
-                mountedDir,
-                ...finalized.game.executableRelPath.split('/').filter(Boolean)
-              )
-            : undefined
-          nextMode = 'nas-direct'
-          nextInstalled = true
-          nextFolder = mountedDir
-          nextExecutable =
-            mountedExe && existsSync(mountedExe) ? mountedExe : undefined
-        } else {
-          nextMode = 'remote'
-          nextInstalled = false
-          nextFolder = undefined
-          nextExecutable = undefined
-        }
-      }
-    }
+    const removedLocal = false
+    const nextMode: ShorekeeperGameMode = 'cached'
+    const nextInstalled = true
+    const nextFolder: string | undefined = localDir
+    const nextExecutable = game.install.executable
 
     updateTransferredGame(options.appName, (current) => ({
       ...current,
@@ -714,16 +699,18 @@ export async function pushLocalGameToShorekeeper(
       // Metadata sync failure shouldn't fail a completed game upload
     }
 
-    notifyProgress({
-      appName: options.appName,
-      gameId: finalized.game.id,
-      title: game.title,
-      downloadedBytes: totalBytes,
-      totalBytes,
-      currentFile: '',
-      percent: 100,
-      status: 'done'
-    })
+    if (!internalOptions?.deferDoneProgress) {
+      notifyProgress({
+        appName: options.appName,
+        gameId: finalized.game.id,
+        title: game.title,
+        downloadedBytes: totalBytes,
+        totalBytes,
+        currentFile: '',
+        percent: 100,
+        status: 'done'
+      })
+    }
 
     logInfo(
       `Uploaded local VN "${game.title}" to Shorekeeper (${uploadedFiles} uploaded, ${skippedFiles} skipped, removedLocal=${removedLocal})`,

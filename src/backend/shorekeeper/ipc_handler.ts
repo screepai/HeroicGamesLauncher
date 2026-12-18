@@ -1,11 +1,12 @@
 import { cancelTransfer } from './transfers'
-import { mkdir } from 'node:fs/promises'
+import { lstat, mkdir } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import type {
   ShorekeeperPushGameOptions,
   ShorekeeperPushGameResult
 } from 'common/types/shorekeeper'
 import { GameBusyError, withGameOperation } from 'backend/gameRuntime'
-import { addHandler } from 'backend/ipc'
+import { addHandler, sendFrontendMessage } from 'backend/ipc'
 import { libraryStore as sideloadLibraryStore } from 'backend/storeManagers/sideload/electronStores'
 import { openUrlOrFile } from 'backend/utils'
 import {
@@ -20,6 +21,8 @@ import {
   uploadBackupToShorekeeper
 } from './backups'
 import {
+  fetchShorekeeperManifest,
+  getShorekeeperConfig,
   hasStoredShorekeeperToken,
   setStoredShorekeeperToken,
   testShorekeeperConnection
@@ -29,7 +32,11 @@ import {
   removeShorekeeperLocalCache,
   switchShorekeeperGameToNasDirect
 } from './install'
-import { getOffloadCandidates, offloadGame } from './offload'
+import {
+  backupInInstallSaves,
+  getOffloadCandidates,
+  offloadGame
+} from './offload'
 import {
   detectVnSaveFolder,
   getSafetyBackupDir,
@@ -58,7 +65,7 @@ addHandler('shorekeeper.useNasDirect', (_event, appName) =>
 )
 
 addHandler('shorekeeper.removeLocalCache', async (_event, appName) =>
-  removeShorekeeperLocalCache(appName)
+  guardedRemoveLocalCache(appName)
 )
 
 addHandler('shorekeeper.detectSaveFolder', async (_event, appName) =>
@@ -80,18 +87,119 @@ addHandler('shorekeeper.extractOnServer', async (_event, args) =>
   extractShorekeeperArchiveOnServer(args)
 )
 
+export async function guardedRemoveLocalCache(
+  appName: string
+): ReturnType<typeof removeShorekeeperLocalCache> {
+  const game = sideloadLibraryStore
+    .get('games', [])
+    .find((g) => g.app_name === appName)
+  if (!game?.shorekeeper) return removeShorekeeperLocalCache(appName)
+  const localDir =
+    game.install.install_path?.trim() ||
+    game.folder_name?.trim() ||
+    (game.install.executable ? dirname(game.install.executable) : '')
+  try {
+    try {
+      await lstat(localDir)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+        return removeShorekeeperLocalCache(appName)
+      throw error
+    }
+    if (!game.shorekeeper.isArchive) {
+      const result = await offloadGame(appName)
+      return result.status === 'done'
+        ? { status: 'done', mode: result.mode }
+        : { status: 'error', error: result.error }
+    }
+    return await withGameOperation(
+      appName,
+      'Removing local cache',
+      async ({ token }) => {
+        const manifest = await fetchShorekeeperManifest(game.shorekeeper!.id)
+        if (!manifest.isArchive || !manifest.files.length)
+          throw new Error(
+            'Archive is no longer available in the Shorekeeper manifest'
+          )
+        let saveFolder = await detectVnSaveFolder(appName)
+        if (getShorekeeperConfig().autoSyncSaves) {
+          const result = await syncShorekeeperSaves(appName, {
+            resolution: 'auto'
+          })
+          if (result.status === 'error')
+            throw new Error(result.error || 'Failed to sync saves')
+          if (result.status === 'conflict')
+            throw new Error('Resolve save conflict before removing local copy')
+          if (result.status === 'uploaded')
+            saveFolder = result.discoveredSavePath ?? saveFolder
+        }
+        // Unlike offload, nothing here proves the installed files are on the
+        // server, so saves in an unknown place would be lost without a trace.
+        if (!saveFolder)
+          throw new Error(
+            'No save folder is known for this game. Pick it on the game page first, so its saves are not lost.'
+          )
+        await backupInInstallSaves(appName, localDir, saveFolder)
+        return removeShorekeeperLocalCache(appName, { lockToken: token })
+      },
+      { title: game.title, aliasIds: game.shorekeeper.id }
+    )
+  } catch (error) {
+    return {
+      status: 'error',
+      error: error instanceof Error ? error.message : String(error)
+    }
+  }
+}
+
 export async function guardedPushLocalGame(
   args: ShorekeeperPushGameOptions
 ): Promise<ShorekeeperPushGameResult> {
   const game = sideloadLibraryStore
     .get('games', [])
     .find((g) => g.app_name === args.appName)
+
+  if (args.removeLocalAfterUpload) {
+    let lastPushResult: ShorekeeperPushGameResult | undefined
+    const offloadResult = await offloadGame(args.appName, undefined, {
+      folderNameOverride: args.folderNameOverride,
+      onPushResult: (res) => {
+        lastPushResult = res
+      }
+    })
+    if (offloadResult.status === 'done') {
+      return {
+        status: 'done',
+        game: lastPushResult?.game,
+        uploadedFiles: lastPushResult?.uploadedFiles ?? 0,
+        skippedFiles: lastPushResult?.skippedFiles ?? 0,
+        removedLocal: true,
+        mode: offloadResult.mode
+      }
+    }
+    if (lastPushResult?.status === 'cancelled') {
+      return { status: 'cancelled' }
+    }
+    if (!lastPushResult) {
+      sendFrontendMessage('shorekeeperTransferProgress', {
+        appName: args.appName,
+        gameId: game?.shorekeeper?.id ?? '',
+        title: game?.title ?? '',
+        downloadedBytes: 0,
+        totalBytes: 0,
+        currentFile: '',
+        percent: 0,
+        status: 'error',
+        error: offloadResult.error
+      })
+    }
+    return { status: 'error', error: offloadResult.error }
+  }
+
   try {
     return await withGameOperation(
       args.appName,
-      args.removeLocalAfterUpload
-        ? 'Uploading and removing local files'
-        : 'Uploading to Shorekeeper',
+      'Uploading to Shorekeeper',
       () => pushLocalGameToShorekeeper(args),
       {
         title: game?.title,

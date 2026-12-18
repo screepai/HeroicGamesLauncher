@@ -9,9 +9,9 @@ import type {
   ShorekeeperOffloadReason,
   ShorekeeperOffloadResult,
   ShorekeeperOffloadStep,
+  ShorekeeperPushGameResult,
   ShorekeeperSaveFolderLocation
 } from 'common/types/shorekeeper'
-import { isWindows } from 'backend/constants/environment'
 import { tsStore } from 'backend/constants/key_value_stores'
 import {
   GameBusyError,
@@ -30,6 +30,7 @@ import {
   type ShorekeeperConnectionOverride
 } from './client'
 import { removeShorekeeperLocalCache } from './install'
+import { getLocalDeleteBlocker, isPathInsideOrEqual } from './localCopyGuard'
 import {
   detectVnSaveFolder,
   getSafetyBackupDir,
@@ -43,6 +44,7 @@ const VNDB_FINISHED_LABEL_ID = 2
 const RECENT_PLAY_EXCLUSION_MS = 7 * 24 * 60 * 60 * 1000
 const STALE_PLAY_THRESHOLD_MS = 60 * 24 * 60 * 60 * 1000
 const YIELD_EVERY_ENTRIES = 64
+const MTIME_TOLERANCE_MS = 2000
 
 const IGNORED_OS_JUNK_NAMES = new Set([
   'thumbs.db',
@@ -77,24 +79,6 @@ function emitOffloadProgress(progress: ShorekeeperOffloadProgress): void {
 
 function yieldToEventLoop(): Promise<void> {
   return new Promise((done) => setImmediate(done))
-}
-
-function normalizeForContainment(pathValue: string): string {
-  const resolved = resolve(pathValue)
-  return isWindows ? resolved.toLowerCase() : resolved
-}
-
-function isPathInsideOrEqual(parentDir: string, targetDir: string): boolean {
-  const trimmedParent = parentDir.trim()
-  const trimmedTarget = targetDir.trim()
-  if (!trimmedParent || !trimmedTarget) {
-    return false
-  }
-  const rel = relative(
-    normalizeForContainment(trimmedParent),
-    normalizeForContainment(trimmedTarget)
-  )
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
 }
 
 function resolveLocalInstallDir(game: GameInfo): string {
@@ -210,11 +194,26 @@ function normalizePosixRelPath(rawPath: string): string {
     .replace(/^\/+/, '')
 }
 
+function isAllowedIgnoredDotSegment(segment: string): boolean {
+  const lower = segment.toLowerCase()
+  return (
+    lower === '.ds_store' ||
+    segment.startsWith('.Trash') ||
+    lower === '.directory' ||
+    segment.startsWith('._') ||
+    lower.startsWith('.shorekeeper-') ||
+    lower.startsWith('.heroic-')
+  )
+}
+
 function isIgnoredJunkPath(relativePath: string): boolean {
   const segments = relativePath.split('/').filter(Boolean)
   for (const seg of segments) {
     if (seg.startsWith('.')) {
-      return true
+      if (isAllowedIgnoredDotSegment(seg)) {
+        return true
+      }
+      continue
     }
     if (IGNORED_OS_JUNK_NAMES.has(seg.toLowerCase())) {
       return true
@@ -239,9 +238,13 @@ function isInsideIgnoredPrefix(
 async function collectLocalManifestMap(
   rootDir: string,
   ignoredSaveRelPrefixLower: string | null
-): Promise<Map<string, number>> {
+): Promise<{
+  files: Map<string, { size: number; mtimeMs: number }>
+  hiddenEntries: string[]
+}> {
   const resolvedRoot = resolve(rootDir)
-  const files = new Map<string, number>()
+  const files = new Map<string, { size: number; mtimeMs: number }>()
+  const hiddenEntries: string[] = []
   const stack: string[] = [resolvedRoot]
   let visited = 0
 
@@ -261,23 +264,26 @@ async function collectLocalManifestMap(
       const rel = normalizePosixRelPath(
         relative(resolvedRoot, fullPath).split(sep).join('/')
       )
-      if (
-        !rel ||
-        isIgnoredJunkPath(rel) ||
-        isInsideIgnoredPrefix(rel, ignoredSaveRelPrefixLower)
-      ) {
+      if (!rel || isInsideIgnoredPrefix(rel, ignoredSaveRelPrefixLower)) {
+        continue
+      }
+      if (isIgnoredJunkPath(rel)) {
+        continue
+      }
+      if (entry.name.startsWith('.')) {
+        hiddenEntries.push(rel)
         continue
       }
       if (entry.isDirectory()) {
         stack.push(fullPath)
       } else if (entry.isFile()) {
         const info = await stat(fullPath)
-        files.set(rel, info.size)
+        files.set(rel, { size: info.size, mtimeMs: info.mtimeMs })
       }
     }
   }
 
-  return files
+  return { files, hiddenEntries }
 }
 
 async function verifyLocalAgainstManifest(
@@ -303,11 +309,11 @@ async function verifyLocalAgainstManifest(
     }
   }
 
-  const localFiles = await collectLocalManifestMap(
+  const { files: localFiles, hiddenEntries } = await collectLocalManifestMap(
     localDir,
     ignoredSaveRelPrefixLower
   )
-  const remoteFiles = new Map<string, number>()
+  const remoteFiles = new Map<string, { size: number; mtimeMs?: number }>()
   for (const file of manifest.files) {
     const rel = normalizePosixRelPath(file.relativePath)
     if (
@@ -317,10 +323,21 @@ async function verifyLocalAgainstManifest(
     ) {
       continue
     }
-    remoteFiles.set(rel, file.size)
+    remoteFiles.set(rel, { size: file.size, mtimeMs: file.mtimeMs })
+  }
+
+  const issues: string[] = []
+  if (hiddenEntries.length > 0) {
+    const sample = hiddenEntries.slice(0, 3).join(', ')
+    issues.push(
+      `${hiddenEntries.length} hidden file(s)/folder(s) cannot be uploaded or verified (${sample})`
+    )
   }
 
   if (localFiles.size === 0) {
+    if (issues.length > 0) {
+      return `Manifest verification failed: ${issues.join('; ')}`
+    }
     return 'No verifiable game files found in local folder'
   }
   if (remoteFiles.size === 0) {
@@ -329,16 +346,22 @@ async function verifyLocalAgainstManifest(
 
   const missingOnRemote: string[] = []
   const sizeMismatches: string[] = []
+  const newerLocalFiles: string[] = []
   const extraOnRemote: string[] = []
 
-  for (const [relPath, localSize] of localFiles) {
-    const remoteSize = remoteFiles.get(relPath)
-    if (remoteSize === undefined) {
+  for (const [relPath, localFile] of localFiles) {
+    const remoteFile = remoteFiles.get(relPath)
+    if (remoteFile === undefined) {
       missingOnRemote.push(relPath)
-    } else if (remoteSize !== localSize) {
+    } else if (remoteFile.size !== localFile.size) {
       sizeMismatches.push(
-        `${relPath} (local ${localSize} B vs remote ${remoteSize} B)`
+        `${relPath} (local ${localFile.size} B vs remote ${remoteFile.size} B)`
       )
+    } else if (
+      typeof remoteFile.mtimeMs !== 'number' ||
+      localFile.mtimeMs > remoteFile.mtimeMs + MTIME_TOLERANCE_MS
+    ) {
+      newerLocalFiles.push(relPath)
     }
   }
 
@@ -348,7 +371,6 @@ async function verifyLocalAgainstManifest(
     }
   }
 
-  const issues: string[] = []
   if (missingOnRemote.length > 0) {
     const sample = missingOnRemote.slice(0, 3).join(', ')
     issues.push(
@@ -364,6 +386,12 @@ async function verifyLocalAgainstManifest(
   if (sizeMismatches.length > 0) {
     const sample = sizeMismatches.slice(0, 3).join(', ')
     issues.push(`${sizeMismatches.length} size mismatch(es) (${sample})`)
+  }
+  if (newerLocalFiles.length > 0) {
+    const sample = newerLocalFiles.slice(0, 3).join(', ')
+    issues.push(
+      `${newerLocalFiles.length} local file(s) newer than Shorekeeper (${sample})`
+    )
   }
 
   if (issues.length > 0) {
@@ -421,6 +449,30 @@ export function cancelOffload(appName?: string): boolean {
   return true
 }
 
+export async function backupInInstallSaves(
+  appName: string,
+  localDir: string,
+  saveFolder: string | null
+): Promise<void> {
+  if (
+    !saveFolder ||
+    classifySaveFolderLocation(localDir, saveFolder) === 'outside-install'
+  )
+    return
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const backupDest = join(getSafetyBackupDir(appName), `offload-${stamp}`)
+  await copyDirectoryRecursive(saveFolder, backupDest)
+  const [sourceHash, backupHash] = await Promise.all([
+    hashSaveFolder(saveFolder),
+    hashSaveFolder(backupDest)
+  ])
+  if (!sourceHash || sourceHash !== backupHash) {
+    throw new Error(
+      'Save folder safety backup verification failed (hash mismatch)'
+    )
+  }
+}
+
 export async function getOffloadCandidates(): Promise<
   ShorekeeperOffloadCandidate[]
 > {
@@ -449,9 +501,6 @@ export async function getOffloadCandidates(): Promise<
     if (!localDir) {
       continue
     }
-    if (cfg.smbMountPath && isPathInsideOrEqual(cfg.smbMountPath, localDir)) {
-      continue
-    }
 
     let dirStat
     try {
@@ -460,6 +509,14 @@ export async function getOffloadCandidates(): Promise<
       continue
     }
     if (!dirStat.isDirectory()) {
+      continue
+    }
+
+    const deleteBlocker = await getLocalDeleteBlocker(localDir, {
+      appName: game.app_name,
+      smbMountPath: cfg.smbMountPath
+    })
+    if (deleteBlocker) {
       continue
     }
 
@@ -594,9 +651,15 @@ function failOffload(
   return { status: 'error', step, error }
 }
 
+export interface OffloadGameOptions {
+  folderNameOverride?: string
+  onPushResult?: (result: ShorekeeperPushGameResult) => void
+}
+
 export async function offloadGame(
   appName: string,
-  override?: ShorekeeperConnectionOverride
+  override?: ShorekeeperConnectionOverride,
+  options?: OffloadGameOptions
 ): Promise<ShorekeeperOffloadResult> {
   if (activeOffload !== null) {
     const error =
@@ -617,19 +680,46 @@ export async function offloadGame(
         const controller = new AbortController()
         activeOffload = { appName, controller, sealed: false }
         const { signal } = controller
+        let pushedTransferActive = false
+        let pushedGameId = initialGame?.shorekeeper?.id ?? ''
+        const pushedTitle = initialGame?.title ?? ''
+
+        const emitTransferTerminal = (
+          status: 'done' | 'error',
+          detail?: { error?: string; totalBytes?: number }
+        ) => {
+          if (!pushedTransferActive) {
+            return
+          }
+          pushedTransferActive = false
+          sendFrontendMessage('shorekeeperTransferProgress', {
+            appName,
+            gameId: pushedGameId,
+            title: pushedTitle,
+            downloadedBytes: status === 'done' ? (detail?.totalBytes ?? 0) : 0,
+            totalBytes: status === 'done' ? (detail?.totalBytes ?? 0) : 0,
+            currentFile: '',
+            percent: status === 'done' ? 100 : 0,
+            status,
+            ...(detail?.error ? { error: detail.error } : {})
+          })
+        }
+
+        const fail = (
+          step: ShorekeeperOffloadStep,
+          error: string
+        ): ShorekeeperOffloadResult => {
+          emitTransferTerminal('error', { error })
+          return failOffload(appName, step, error)
+        }
 
         try {
           if (!initialGame) {
-            return failOffload(
-              appName,
-              'preflight',
-              'Game not found in local library'
-            )
+            return fail('preflight', 'Game not found in local library')
           }
 
           if (isGameCurrentlyRunning(appName, initialGame)) {
-            return failOffload(
-              appName,
+            return fail(
               'preflight',
               'Cannot offload a game while it is currently running'
             )
@@ -639,32 +729,21 @@ export async function offloadGame(
             initialGame.shorekeeper?.mode === 'nas-direct' ||
             initialGame.shorekeeper?.mode === 'remote'
           ) {
-            return failOffload(
-              appName,
-              'preflight',
-              'Game is already offloaded to Shorekeeper'
-            )
+            return fail('preflight', 'Game is already offloaded to Shorekeeper')
           }
 
           const localDir = resolveLocalInstallDir(initialGame)
           if (!localDir) {
-            return failOffload(
-              appName,
-              'preflight',
-              'Local game folder path is unknown'
-            )
+            return fail('preflight', 'Local game folder path is unknown')
           }
 
           const cfg = getShorekeeperConfig()
-          if (
-            cfg.smbMountPath &&
-            isPathInsideOrEqual(cfg.smbMountPath, localDir)
-          ) {
-            return failOffload(
-              appName,
-              'preflight',
-              'Refusing to offload files inside the Shorekeeper NAS share mount'
-            )
+          const preflightBlocker = await getLocalDeleteBlocker(localDir, {
+            appName,
+            smbMountPath: cfg.smbMountPath
+          })
+          if (preflightBlocker) {
+            return fail('preflight', preflightBlocker)
           }
 
           let localDirStat
@@ -674,102 +753,118 @@ export async function offloadGame(
             localDirStat = null
           }
           if (!localDirStat?.isDirectory()) {
-            return failOffload(
-              appName,
-              'preflight',
-              'Local game folder does not exist'
+            return fail('preflight', 'Local game folder does not exist')
+          }
+
+          // Step (a): Upload/sync local changes to Shorekeeper (including cached games, except archives)
+          let currentGame = initialGame
+          if (currentGame.shorekeeper?.isArchive) {
+            return fail(
+              'verifying',
+              'Shorekeeper entry is an archive; extract it on the server before offloading'
             )
           }
 
-          // Step (a): Upload to Shorekeeper if not already cached on NAS
-          let currentGame = initialGame
-          if (currentGame.shorekeeper?.mode !== 'cached') {
-            setLabel('Uploading to Shorekeeper')
-            emitOffloadProgress({
+          setLabel('Uploading to Shorekeeper')
+          emitOffloadProgress({
+            appName,
+            step: 'uploading',
+            percent: 0,
+            message: 'Uploading game to Shorekeeper...'
+          })
+
+          const pushResult = await pushLocalGameToShorekeeper(
+            {
               appName,
-              step: 'uploading',
-              percent: 0,
-              message: 'Uploading game to Shorekeeper...'
-            })
-
-            const pushResult = await pushLocalGameToShorekeeper(
-              { appName, removeLocalAfterUpload: false },
-              override,
-              (progress) => {
-                if (progress.status === 'uploading') {
-                  emitOffloadProgress({
-                    appName,
-                    step: 'uploading',
-                    percent: progress.percent,
-                    message: progress.currentFile
-                      ? `Uploading ${progress.currentFile}...`
-                      : 'Uploading game to Shorekeeper...'
-                  })
-                }
+              removeLocalAfterUpload: false,
+              ...(options?.folderNameOverride
+                ? { folderNameOverride: options.folderNameOverride }
+                : {})
+            },
+            override,
+            (progress) => {
+              if (progress.status === 'uploading') {
+                emitOffloadProgress({
+                  appName,
+                  step: 'uploading',
+                  percent: progress.percent,
+                  message: progress.currentFile
+                    ? `Uploading ${progress.currentFile}...`
+                    : 'Uploading game to Shorekeeper...'
+                })
               }
+            },
+            { deferDoneProgress: true, skipAutoSaveSync: true }
+          )
+          options?.onPushResult?.(pushResult)
+
+          if (signal.aborted || pushResult.status === 'cancelled') {
+            return fail('uploading', 'Offload cancelled')
+          }
+
+          if (pushResult.status !== 'done') {
+            return fail(
+              'uploading',
+              pushResult.error || 'Failed to upload game to Shorekeeper'
             )
+          }
 
-            if (signal.aborted || pushResult.status === 'cancelled') {
-              return failOffload(appName, 'uploading', 'Offload cancelled')
-            }
+          pushedTransferActive = true
+          if (pushResult.game?.id) {
+            pushedGameId = pushResult.game.id
+          }
 
-            if (pushResult.status !== 'done') {
-              return failOffload(
-                appName,
-                'uploading',
-                pushResult.error || 'Failed to upload game to Shorekeeper'
-              )
-            }
-
-            // Ensure sideload entry reflects shorekeeper mode 'cached' just like push flow
-            const refreshed = sideloadLibraryStore
-              .get('games', [])
-              .find((g) => g.app_name === appName)
-            if (!refreshed) {
-              return failOffload(
-                appName,
-                'uploading',
-                'Game was removed from library during upload'
-              )
-            }
-            currentGame = refreshed
-            if (currentGame.shorekeeper?.mode !== 'cached' && pushResult.game) {
-              const uploaded = pushResult.game
-              updateTransferredGame(appName, (existing) => ({
-                ...existing,
-                is_installed: true,
-                canRunOffline: true,
-                isVisualNovel: true,
-                folder_name: localDir,
-                install: {
-                  ...existing.install,
-                  install_path: localDir
-                },
-                shorekeeper: {
-                  id: uploaded.id,
-                  relativePath: uploaded.relativePath,
-                  isArchive: false,
-                  sizeBytes: uploaded.sizeBytes,
-                  mode: 'cached',
-                  executableRelPath: uploaded.executableRelPath,
-                  ...(uploaded.engine !== undefined
-                    ? { engine: uploaded.engine }
-                    : {}),
-                  ...(uploaded.isVnEngine !== undefined
-                    ? { isVnEngine: uploaded.isVnEngine }
-                    : {}),
-                  lastSyncedAt: new Date().toISOString()
-                }
-              }))
-              currentGame =
-                sideloadLibraryStore
-                  .get('games', [])
-                  .find((g) => g.app_name === appName) ?? currentGame
-            }
+          // Ensure sideload entry reflects shorekeeper mode 'cached' just like push flow
+          const refreshed = sideloadLibraryStore
+            .get('games', [])
+            .find((g) => g.app_name === appName)
+          if (!refreshed) {
+            return fail(
+              'uploading',
+              'Game was removed from library during upload'
+            )
+          }
+          currentGame = refreshed
+          if (
+            pushResult.game &&
+            (currentGame.shorekeeper?.mode !== 'cached' ||
+              currentGame.shorekeeper?.id !== pushResult.game.id)
+          ) {
+            const uploaded = pushResult.game
+            updateTransferredGame(appName, (existing) => ({
+              ...existing,
+              is_installed: true,
+              canRunOffline: true,
+              isVisualNovel: true,
+              folder_name: localDir,
+              install: {
+                ...existing.install,
+                install_path: localDir
+              },
+              shorekeeper: {
+                id: uploaded.id,
+                relativePath: uploaded.relativePath,
+                isArchive: false,
+                sizeBytes: uploaded.sizeBytes,
+                mode: 'cached',
+                executableRelPath: uploaded.executableRelPath,
+                ...(uploaded.engine !== undefined
+                  ? { engine: uploaded.engine }
+                  : {}),
+                ...(uploaded.isVnEngine !== undefined
+                  ? { isVnEngine: uploaded.isVnEngine }
+                  : {}),
+                lastSyncedAt: new Date().toISOString()
+              }
+            }))
+            currentGame =
+              sideloadLibraryStore
+                .get('games', [])
+                .find((g) => g.app_name === appName) ?? currentGame
           }
 
           if (signal.aborted) {
-            return failOffload(appName, 'verifying', 'Offload cancelled')
+            return fail('verifying', 'Offload cancelled')
           }
 
           // Step (b): Verify local folder against Shorekeeper server manifest
@@ -782,8 +877,7 @@ export async function offloadGame(
 
           const skId = currentGame.shorekeeper?.id
           if (!skId) {
-            return failOffload(
-              appName,
+            return fail(
               'verifying',
               'Game has no Shorekeeper ID to verify against'
             )
@@ -801,12 +895,11 @@ export async function offloadGame(
             manifest = await fetchShorekeeperManifest(skId, override, signal)
           } catch (error) {
             if (signal.aborted) {
-              return failOffload(appName, 'verifying', 'Offload cancelled')
+              return fail('verifying', 'Offload cancelled')
             }
             const message =
               error instanceof Error ? error.message : String(error)
-            return failOffload(
-              appName,
+            return fail(
               'verifying',
               `Failed to fetch Shorekeeper manifest: ${message}`
             )
@@ -822,19 +915,18 @@ export async function offloadGame(
           } catch (error) {
             const message =
               error instanceof Error ? error.message : String(error)
-            return failOffload(
-              appName,
+            return fail(
               'verifying',
               `Failed to inspect local files for verification: ${message}`
             )
           }
 
           if (verifyError) {
-            return failOffload(appName, 'verifying', verifyError)
+            return fail('verifying', verifyError)
           }
 
           if (signal.aborted) {
-            return failOffload(appName, 'syncing-saves', 'Offload cancelled')
+            return fail('syncing-saves', 'Offload cancelled')
           }
 
           // Step (c): Sync saves and create verified local safety backup when needed
@@ -852,16 +944,14 @@ export async function offloadGame(
           )
 
           if (saveSyncResult.status === 'error') {
-            return failOffload(
-              appName,
+            return fail(
               'syncing-saves',
               saveSyncResult.error || 'Failed to sync saves with Shorekeeper'
             )
           }
 
           if (saveSyncResult.status === 'conflict') {
-            return failOffload(
-              appName,
+            return fail(
               'syncing-saves',
               'Save conflict with Shorekeeper — resolve the conflict before offloading'
             )
@@ -878,11 +968,7 @@ export async function offloadGame(
 
           if (effectiveSaveFolder && saveLocation !== 'outside-install') {
             if (signal.aborted) {
-              return failOffload(
-                appName,
-                'backing-up-saves',
-                'Offload cancelled'
-              )
+              return fail('backing-up-saves', 'Offload cancelled')
             }
 
             setLabel('Backing up local saves')
@@ -893,28 +979,11 @@ export async function offloadGame(
             })
 
             try {
-              const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-              const backupDest = join(
-                getSafetyBackupDir(appName),
-                `offload-${stamp}`
-              )
-              await copyDirectoryRecursive(effectiveSaveFolder, backupDest)
-              const [sourceHash, backupHash] = await Promise.all([
-                hashSaveFolder(effectiveSaveFolder),
-                hashSaveFolder(backupDest)
-              ])
-              if (!sourceHash || sourceHash !== backupHash) {
-                return failOffload(
-                  appName,
-                  'backing-up-saves',
-                  'Save folder safety backup verification failed (hash mismatch)'
-                )
-              }
+              await backupInInstallSaves(appName, localDir, effectiveSaveFolder)
             } catch (error) {
               const message =
                 error instanceof Error ? error.message : String(error)
-              return failOffload(
-                appName,
+              return fail(
                 'backing-up-saves',
                 `Failed to back up save folder: ${message}`
               )
@@ -922,16 +991,23 @@ export async function offloadGame(
           }
 
           if (signal.aborted) {
-            return failOffload(appName, 'removing-local', 'Offload cancelled')
+            return fail('removing-local', 'Offload cancelled')
           }
 
-          // Re-check running state right before the destructive step
+          // Re-check running state and local delete safety right before the destructive step
           if (isGameCurrentlyRunning(appName, currentGame)) {
-            return failOffload(
-              appName,
+            return fail(
               'removing-local',
               'Cannot remove local files while the game is currently running'
             )
+          }
+
+          const preDeleteBlocker = await getLocalDeleteBlocker(localDir, {
+            appName,
+            smbMountPath: cfg.smbMountPath
+          })
+          if (preDeleteBlocker) {
+            return fail('removing-local', preDeleteBlocker)
           }
 
           // Step (d): Measure size and remove local copy via removeShorekeeperLocalCache
@@ -952,8 +1028,7 @@ export async function offloadGame(
             lockToken: token
           })
           if (removeResult.status !== 'done' || !removeResult.mode) {
-            return failOffload(
-              appName,
+            return fail(
               'removing-local',
               removeResult.error || 'Failed to remove local cache folder'
             )
@@ -961,6 +1036,7 @@ export async function offloadGame(
 
           dirSizeCache.delete(resolve(localDir))
 
+          emitTransferTerminal('done', { totalBytes: freedBytes })
           emitOffloadProgress({
             appName,
             step: 'done',
@@ -980,7 +1056,7 @@ export async function offloadGame(
           }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
-          return failOffload(appName, 'error', message)
+          return fail('error', message)
         } finally {
           activeOffload = null
         }

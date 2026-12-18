@@ -1,6 +1,7 @@
 import { existsSync } from 'graceful-fs'
 import { access, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
+import sanitizeFilename from 'sanitize-filename'
 import type { GameInfo, Runner } from 'common/types'
 import type {
   ShorekeeperCatalogItem,
@@ -213,6 +214,25 @@ async function probePaths<T>(items: T[], visit: (item: T) => Promise<void>) {
   await Promise.all(Array.from({ length: Math.min(4, items.length) }, worker))
 }
 
+export function sanitizeArchiveDestinationName(
+  title: string,
+  fallbackId: string
+): string {
+  for (const candidate of [title, fallbackId, 'shorekeeper-game']) {
+    const sanitized = sanitizeFilename(candidate.trim()).trim()
+    if (
+      sanitized &&
+      sanitized !== '.' &&
+      sanitized !== '..' &&
+      basename(sanitized) === sanitized &&
+      sanitizeFilename(sanitized) === sanitized
+    ) {
+      return sanitized
+    }
+  }
+  throw new Error('Cannot determine a safe destination folder name for archive')
+}
+
 export async function resolveShorekeeperGamePaths(
   item: ShorekeeperCatalogItem,
   options: { localCacheDir: string; smbMountPath: string }
@@ -225,7 +245,9 @@ export async function resolveShorekeeperGamePaths(
   if (options.localCacheDir) {
     const cachedDir = toLocalPath(
       options.localCacheDir,
-      item.isArchive ? item.title : item.relativePath
+      item.isArchive
+        ? sanitizeArchiveDestinationName(item.title, item.id)
+        : item.relativePath
     )
     if (await pathExists(cachedDir)) {
       const exePath = item.executableRelPath

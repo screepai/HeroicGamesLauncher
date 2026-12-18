@@ -1,8 +1,18 @@
 import { existsSync } from 'graceful-fs'
-import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import {
+  lstat,
+  mkdir,
+  readdir,
+  rename,
+  rm,
+  rmdir,
+  stat
+} from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 import { downloadFile, startTransfer } from './transfers'
-import { updateTransferredGame } from './sync'
+import { getLocalDeleteBlocker, isPathInsideOrEqual } from './localCopyGuard'
+import { sanitizeArchiveDestinationName, updateTransferredGame } from './sync'
+import { forgetSaveSyncState } from './saves'
 import type { ShorekeeperTransferProgress } from 'common/types/shorekeeper'
 import { heroicInstallPath } from 'backend/constants/paths'
 import {
@@ -180,7 +190,12 @@ export async function installShorekeeperGameLocally(
                 return undefined
               }
             )
-            if (existing?.isFile() && existing.size === file.size) {
+            if (
+              existing?.isFile() &&
+              (existing.size === file.size ||
+                (typeof file.mtimeMs === 'number' &&
+                  existing.mtimeMs > file.mtimeMs + 2000))
+            ) {
               advance(file.relativePath, file.size)
               return
             }
@@ -189,6 +204,7 @@ export async function installShorekeeperGameLocally(
               signal,
               endpoint: `/api/games/${encodeURIComponent(sk.id)}/file?path=${encodeURIComponent(file.relativePath)}`,
               size: file.size,
+              mtimeMs: file.mtimeMs,
               path: localFile,
               onChunk: (bytes) => advance(file.relativePath, bytes)
             })
@@ -216,15 +232,44 @@ export async function installShorekeeperGameLocally(
               ...manifest.files[0].relativePath.split('/').filter(Boolean)
             )
             const entries = await listLocalLibraryArchive(archivePath)
-            const destPath = join(cacheRoot, game.title)
-            if (existsSync(destPath)) {
-              await rm(destPath, { recursive: true, force: true })
+            const destinationName = sanitizeArchiveDestinationName(
+              game.title,
+              sk.id
+            )
+            const destPath = join(cacheRoot, destinationName)
+            if (
+              !isPathInsideOrEqual(cacheRoot, destPath) ||
+              resolve(destPath) === resolve(cacheRoot)
+            ) {
+              throw new Error(`Unsafe archive destination path: ${destPath}`)
+            }
+            let destStat: Awaited<ReturnType<typeof lstat>> | undefined
+            try {
+              destStat = await lstat(destPath)
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+                throw error
+              }
+            }
+            if (destStat) {
+              if (!destStat.isDirectory()) {
+                throw new Error(
+                  `Destination path "${destPath}" already exists and is not an empty folder`
+                )
+              }
+              const existingEntries = await readdir(destPath)
+              if (existingEntries.length > 0) {
+                throw new Error(
+                  `Destination folder "${destPath}" already exists and is not empty`
+                )
+              }
+              await rmdir(destPath)
             }
             const extracted = await extractLocalLibraryArchive({
               archivePath,
               cleanupPath: targetDir,
               destinationDirectory: cacheRoot,
-              destinationName: game.title,
+              destinationName,
               selectedPaths: entries.map((entry) => entry.path)
             })
             finalFolder = extracted.folderPath
@@ -263,6 +308,7 @@ export async function installShorekeeperGameLocally(
             }
           }))
 
+          await forgetSaveSyncState([appName, sk.id])
           emitProgress({
             appName,
             gameId: sk.id,
@@ -445,28 +491,23 @@ export async function removeShorekeeperLocalCache(
           }
         }
 
-        const normalizedLocal = localDir.replace(/\\/g, '/').replace(/\/+$/, '')
-        const normalizedSmb = cfg.smbMountPath
-          .replace(/\\/g, '/')
-          .replace(/\/+$/, '')
-        if (
-          normalizedSmb &&
-          (normalizedLocal.toLowerCase() === normalizedSmb.toLowerCase() ||
-            normalizedLocal
-              .toLowerCase()
-              .startsWith(`${normalizedSmb.toLowerCase()}/`))
-        ) {
-          return {
-            status: 'error',
-            error:
-              'Refusing to delete files inside the Shorekeeper NAS share mount'
-          }
-        }
-
         try {
-          if (existsSync(localDir)) {
+          let localExists = true
+          try {
+            await lstat(localDir)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+            localExists = false
+          }
+          if (localExists) {
+            const blocker = await getLocalDeleteBlocker(localDir, {
+              appName,
+              smbMountPath: cfg.smbMountPath
+            })
+            if (blocker) return { status: 'error', error: blocker }
             await rm(localDir, { recursive: true, force: true })
           }
+          await forgetSaveSyncState([appName, sk.id])
         } catch (error) {
           return {
             status: 'error',

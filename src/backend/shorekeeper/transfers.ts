@@ -1,5 +1,5 @@
 import { createReadStream, createWriteStream } from 'node:fs'
-import { rename, rm } from 'node:fs/promises'
+import { rename, rm, utimes } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import http from 'node:http'
@@ -79,6 +79,7 @@ type FileRequest = {
   signal: AbortSignal
   path: string
   size: number
+  mtimeMs?: number
   onChunk: (bytes: number) => void
 }
 
@@ -171,6 +172,13 @@ export async function downloadFile(options: FileRequest) {
     if (output.bytesWritten !== size)
       throw new Error(`Incomplete download: ${path}`)
     await rename(temp, path)
+    if (
+      typeof options.mtimeMs === 'number' &&
+      Number.isFinite(options.mtimeMs)
+    ) {
+      const mtime = new Date(options.mtimeMs)
+      await utimes(path, mtime, mtime)
+    }
   } catch (error) {
     await rm(temp, { force: true })
     throw error

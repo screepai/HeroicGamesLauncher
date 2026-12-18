@@ -1,11 +1,21 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'graceful-fs'
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { join, relative, sep } from 'node:path'
+import {
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile
+} from 'node:fs/promises'
+import { dirname, join, relative, resolve, sep } from 'node:path'
+import type { Runner } from 'common/types'
 import type {
   ShorekeeperRemoteSaveMeta,
   ShorekeeperSaveSyncResult
 } from 'common/types/shorekeeper'
+import { isWindows } from 'backend/constants/environment'
 import { appFolder } from 'backend/constants/paths'
 import { GameConfig } from 'backend/game_config'
 import { logError, logInfo, LogPrefix } from 'backend/logger'
@@ -94,6 +104,12 @@ const IGNORED_PROFILE_DIRS = new Set([
 
 const MAX_DISCOVERED_SAVE_BYTES = 100 * 1024 * 1024
 const MAX_DISCOVERED_SAVE_FILES = 500
+const MIN_PROFILE_SCAN_SCORE = 95
+
+interface ProfileMatchTokens {
+  titleTokens: string[]
+  devTokens: string[]
+}
 
 function normalizeMatchToken(value: string): string {
   return value
@@ -101,51 +117,90 @@ function normalizeMatchToken(value: string): string {
     .replace(/[\s_\-.:!?'’"()[\]【】「」『』・~～]+/g, '')
 }
 
+function getProfileMatchTokens(
+  appName: string,
+  game?: {
+    title?: string
+    runner?: Runner
+    overrides?: { title?: string }
+  }
+): ProfileMatchTokens {
+  const vndbMatch = getVndbGameMatch(appName, game?.runner ?? 'sideload')
+  const titleTokens = Array.from(
+    new Set(
+      [
+        game?.title,
+        game?.overrides?.title,
+        vndbMatch?.vndbTitle,
+        vndbMatch?.originalTitle,
+        ...(vndbMatch?.aliases ?? [])
+      ]
+        .filter((t): t is string => Boolean(t?.trim()))
+        .map(normalizeMatchToken)
+        .filter((t) => t.length >= 3)
+    )
+  )
+  const devTokens = Array.from(
+    new Set(
+      (vndbMatch?.developers ?? [])
+        .filter((d): d is string => Boolean(d?.trim()))
+        .map(normalizeMatchToken)
+        .filter((d) => d.length >= 3)
+    )
+  )
+  return { titleTokens, devTokens }
+}
+
+function isDevMatch(name: string, devTokens: string[]): boolean {
+  const norm = normalizeMatchToken(name)
+  if (!norm || norm.length < 3) return false
+  return devTokens.some(
+    (dev) =>
+      norm === dev ||
+      (dev.length >= 4 && (norm.includes(dev) || dev.includes(norm)))
+  )
+}
+
+function scoreProfileFolderName(
+  name: string,
+  parentMatchedDev: boolean,
+  titleTokens: string[]
+): number {
+  const norm = normalizeMatchToken(name)
+  if (
+    !norm ||
+    norm.length < 3 ||
+    IGNORED_PROFILE_DIRS.has(name.toLowerCase())
+  ) {
+    return 0
+  }
+  let bestScore = 0
+  for (const token of titleTokens) {
+    if (norm === token) {
+      bestScore = Math.max(bestScore, 100)
+    } else if (
+      token.length >= 4 &&
+      (norm.includes(token) || (norm.length >= 4 && token.includes(norm)))
+    ) {
+      bestScore = Math.max(bestScore, 70)
+    }
+  }
+  if (bestScore > 0 && parentMatchedDev) {
+    bestScore += 25
+  }
+  return bestScore
+}
+
 async function searchProfileSaveFolder(
   roots: string[],
-  titleTokens: string[],
-  devTokens: string[]
+  tokens: ProfileMatchTokens
 ): Promise<string | null> {
+  const { titleTokens, devTokens } = tokens
   if (!titleTokens.length || !roots.length) {
     return null
   }
 
   let best: { path: string; score: number } | null = null
-  const scoreName = (name: string, parentMatchedDev: boolean): number => {
-    const norm = normalizeMatchToken(name)
-    if (
-      !norm ||
-      norm.length < 3 ||
-      IGNORED_PROFILE_DIRS.has(name.toLowerCase())
-    ) {
-      return 0
-    }
-    let bestScore = 0
-    for (const token of titleTokens) {
-      if (norm === token) {
-        bestScore = Math.max(bestScore, 100)
-      } else if (
-        token.length >= 4 &&
-        (norm.includes(token) || (norm.length >= 4 && token.includes(norm)))
-      ) {
-        bestScore = Math.max(bestScore, 70)
-      }
-    }
-    if (bestScore > 0 && parentMatchedDev) {
-      bestScore += 25
-    }
-    return bestScore
-  }
-
-  const isDevMatch = (name: string): boolean => {
-    const norm = normalizeMatchToken(name)
-    if (!norm || norm.length < 3) return false
-    return devTokens.some(
-      (dev) =>
-        norm === dev ||
-        (dev.length >= 4 && (norm.includes(dev) || dev.includes(norm)))
-    )
-  }
 
   for (const root of roots) {
     let entries
@@ -159,13 +214,16 @@ async function searchProfileSaveFolder(
       if (IGNORED_PROFILE_DIRS.has(entry.name.toLowerCase())) continue
 
       const level1Path = join(root, entry.name)
-      const directScore = scoreName(entry.name, false)
-      if (directScore > 0 && (!best || directScore > best.score)) {
+      const directScore = scoreProfileFolderName(entry.name, false, titleTokens)
+      if (
+        directScore >= MIN_PROFILE_SCAN_SCORE &&
+        (!best || directScore > best.score)
+      ) {
         best = { path: level1Path, score: directScore }
       }
 
       // Check 1 level deeper for `<Developer>/<Game>` or `RenPy/<Game>` layouts
-      const parentDev = isDevMatch(entry.name)
+      const parentDev = isDevMatch(entry.name, devTokens)
       let subEntries
       try {
         subEntries = await readdir(level1Path, { withFileTypes: true })
@@ -174,8 +232,15 @@ async function searchProfileSaveFolder(
       }
       for (const sub of subEntries) {
         if (!sub.isDirectory() || sub.name.startsWith('.')) continue
-        const subScore = scoreName(sub.name, parentDev)
-        if (subScore > 0 && (!best || subScore > best.score)) {
+        const subScore = scoreProfileFolderName(
+          sub.name,
+          parentDev,
+          titleTokens
+        )
+        if (
+          subScore >= MIN_PROFILE_SCAN_SCORE &&
+          (!best || subScore > best.score)
+        ) {
           best = { path: join(level1Path, sub.name), score: subScore }
         }
       }
@@ -206,6 +271,19 @@ export interface SaveSyncStateEntry {
   localHash: string
   syncedAt?: string
   inSync?: boolean
+  savePath?: string
+  folderId?: string
+}
+
+let saveStateQueue: Promise<void> = Promise.resolve()
+
+function enqueueSaveStateMutation<T>(fn: () => Promise<T>): Promise<T> {
+  const run = saveStateQueue.then(fn, fn)
+  saveStateQueue = run.then(
+    () => undefined,
+    () => undefined
+  )
+  return run
 }
 
 async function readSyncedState(): Promise<Record<string, SaveSyncStateEntry>> {
@@ -223,14 +301,55 @@ async function readSyncedState(): Promise<Record<string, SaveSyncStateEntry>> {
   }
 }
 
+async function writeSyncedStateFileAtomic(
+  state: Record<string, SaveSyncStateEntry>
+): Promise<void> {
+  const stateFile = getSaveStateFile()
+  const dir = dirname(stateFile)
+  await mkdir(dir, { recursive: true })
+  const tmpFile = join(dir, `.shorekeeper_save_state.${randomUUID()}.tmp`)
+  try {
+    await writeFile(tmpFile, JSON.stringify(state, null, 2), 'utf8')
+    await rename(tmpFile, stateFile)
+  } catch (error) {
+    await rm(tmpFile, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
+
 async function writeSyncedState(
   appName: string,
   entry: SaveSyncStateEntry
 ): Promise<void> {
-  const current = await readSyncedState()
-  current[appName] = entry
-  await mkdir(appFolder, { recursive: true })
-  await writeFile(getSaveStateFile(), JSON.stringify(current, null, 2), 'utf8')
+  await enqueueSaveStateMutation(async () => {
+    const current = await readSyncedState()
+    current[appName] = entry
+    await writeSyncedStateFileAtomic(current)
+  })
+}
+
+export async function forgetSaveSyncState(ids: string[]): Promise<void> {
+  const toRemove = Array.from(new Set(ids.filter(Boolean)))
+  if (toRemove.length === 0) {
+    return
+  }
+  await enqueueSaveStateMutation(async () => {
+    const stateFile = getSaveStateFile()
+    if (!existsSync(stateFile)) {
+      return
+    }
+    const current = await readSyncedState()
+    let changed = false
+    for (const id of toRemove) {
+      if (Object.prototype.hasOwnProperty.call(current, id)) {
+        delete current[id]
+        changed = true
+      }
+    }
+    if (changed) {
+      await writeSyncedStateFileAtomic(current)
+    }
+  })
 }
 
 export async function getRecordedSaveSyncStatus(
@@ -328,34 +447,8 @@ export async function getSaveFolderInfo(
 
   // Fallback: scan Windows AppData/Documents or the game's Wine/Proton prefix
   // for `<Game>` or `<Developer>/<Game>` save directories.
-  const vndbMatch = getVndbGameMatch(appName, game?.runner ?? 'sideload')
-  const titleTokens = Array.from(
-    new Set(
-      [
-        game?.title,
-        game?.overrides?.title,
-        vndbMatch?.vndbTitle,
-        vndbMatch?.originalTitle,
-        ...(vndbMatch?.aliases ?? [])
-      ]
-        .filter((t): t is string => Boolean(t?.trim()))
-        .map(normalizeMatchToken)
-        .filter((t) => t.length >= 3)
-    )
-  )
-  const devTokens = Array.from(
-    new Set(
-      (vndbMatch?.developers ?? [])
-        .filter((d): d is string => Boolean(d?.trim()))
-        .map(normalizeMatchToken)
-        .filter((d) => d.length >= 3)
-    )
-  )
-  const profileMatch = await searchProfileSaveFolder(
-    profileRoots,
-    titleTokens,
-    devTokens
-  )
+  const tokens = getProfileMatchTokens(appName, game)
+  const profileMatch = await searchProfileSaveFolder(profileRoots, tokens)
   if (profileMatch) {
     return buildResult(profileMatch, 'profile-scan')
   }
@@ -450,6 +543,7 @@ export async function discoverModifiedSaveFolder(
         ...getProfileSearchRoots(settings?.winePrefix)
       ]
 
+  const tokens = isWindows ? getProfileMatchTokens(appName, game) : null
   let best: { path: string; newestMtimeMs: number } | null = null
 
   for (const root of roots) {
@@ -464,6 +558,9 @@ export async function discoverModifiedSaveFolder(
       if (IGNORED_PROFILE_DIRS.has(entry.name.toLowerCase())) continue
 
       const level1 = join(root, entry.name)
+      const parentDev = tokens
+        ? isDevMatch(entry.name, tokens.devTokens)
+        : false
       let subEntries
       try {
         subEntries = await readdir(level1, { withFileTypes: true })
@@ -477,6 +574,13 @@ export async function discoverModifiedSaveFolder(
         if (!sub.isDirectory() || sub.name.startsWith('.')) continue
         if (IGNORED_PROFILE_DIRS.has(sub.name.toLowerCase())) continue
         const childPath = join(level1, sub.name)
+        if (
+          tokens &&
+          !isPathInsideInstall(childPath, gameRoot) &&
+          scoreProfileFolderName(sub.name, parentDev, tokens.titleTokens) <= 0
+        ) {
+          continue
+        }
         const childHit = await inspectSaveCandidateDir(childPath, sinceMs)
         if (childHit) {
           foundChild = true
@@ -487,6 +591,13 @@ export async function discoverModifiedSaveFolder(
       }
 
       if (!foundChild) {
+        if (
+          tokens &&
+          !isPathInsideInstall(level1, gameRoot) &&
+          scoreProfileFolderName(entry.name, false, tokens.titleTokens) <= 0
+        ) {
+          continue
+        }
         const directHit = await inspectSaveCandidateDir(level1, sinceMs)
         if (
           directHit &&
@@ -526,7 +637,11 @@ async function collectFilesSorted(
 }
 
 export async function hashSaveFolder(folderPath: string): Promise<string> {
-  const files = await collectFilesSorted(folderPath)
+  const files = (await collectFilesSorted(folderPath)).sort((a, b) => {
+    const left = relative(folderPath, a).split(sep).join('/')
+    const right = relative(folderPath, b).split(sep).join('/')
+    return left < right ? -1 : left > right ? 1 : 0
+  })
   const hash = createHash('sha256')
   for (const file of files) {
     const rel = relative(folderPath, file).split(sep).join('/')
@@ -547,6 +662,90 @@ async function zipFolderToBuffer(folderPath: string): Promise<Buffer> {
     zip.addFile(rel, await readFile(file))
   }
   return zip.toBuffer()
+}
+
+function sha256Buffer(buffer: Buffer): string {
+  return createHash('sha256').update(buffer).digest('hex')
+}
+
+function normalizeSavePathForCompare(targetPath: string): string {
+  const resolved = resolve(targetPath)
+  return isWindows ? resolved.toLowerCase() : resolved
+}
+
+async function getFolderId(dirPath: string): Promise<string | undefined> {
+  try {
+    const info = await stat(dirPath, { bigint: true })
+    return String(info.ino)
+  } catch {
+    return undefined
+  }
+}
+
+async function openAndValidateSaveZip(zipBuffer: Buffer): Promise<{
+  zip: import('adm-zip')
+  entries: Array<{ rel: string; data: Buffer }>
+}> {
+  const { default: AdmZip } = await import('adm-zip')
+  const zip = new AdmZip(zipBuffer)
+  const rawEntries = zip.getEntries()
+  const files: Array<{ rel: string; data: Buffer }> = []
+  for (const entry of rawEntries) {
+    if (entry.isDirectory) {
+      continue
+    }
+    const rel = entry.entryName.replace(/\\/g, '/').replace(/^\/+/, '')
+    if (!rel || rel.endsWith('/')) {
+      continue
+    }
+    const data = entry.getData()
+    files.push({ rel, data })
+  }
+  return { zip, entries: files }
+}
+
+function hashSaveZipEntries(
+  entries: Array<{ rel: string; data: Buffer }>
+): string {
+  const sorted = [...entries].sort((a, b) =>
+    a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0
+  )
+  const hash = createHash('sha256')
+  for (const entry of sorted) {
+    hash.update(entry.rel)
+    hash.update('\0')
+    hash.update(entry.data)
+    hash.update('\0')
+  }
+  return hash.digest('hex')
+}
+
+async function downloadVerifiedSaveZip(
+  remoteSaveId: string,
+  initialMeta: ShorekeeperRemoteSaveMeta,
+  override?: ShorekeeperConnectionOverride
+): Promise<{
+  zip: import('adm-zip')
+  entries: Array<{ rel: string; data: Buffer }>
+  remoteMeta: ShorekeeperRemoteSaveMeta
+}> {
+  let activeMeta = initialMeta
+  let zipBuffer = await downloadShorekeeperSaveZip(remoteSaveId, override)
+  if (sha256Buffer(zipBuffer) !== activeMeta.hash) {
+    const refreshedMeta = await fetchShorekeeperSaveMeta(remoteSaveId, override)
+    if (!refreshedMeta) {
+      throw new Error('Remote save disappeared while verifying download')
+    }
+    zipBuffer = await downloadShorekeeperSaveZip(remoteSaveId, override)
+    if (sha256Buffer(zipBuffer) !== refreshedMeta.hash) {
+      throw new Error(
+        'Downloaded save archive checksum does not match server metadata'
+      )
+    }
+    activeMeta = refreshedMeta
+  }
+  const { zip, entries } = await openAndValidateSaveZip(zipBuffer)
+  return { zip, entries, remoteMeta: activeMeta }
 }
 
 async function createSafetyBackup(
@@ -611,14 +810,23 @@ export async function syncShorekeeperSaves(
     // another PC that synced it from Shorekeeper (app_name === shorekeeper.id).
     const remoteSaveId = game?.shorekeeper?.id || appName
 
-    await mkdir(saveDir, { recursive: true })
-    const localFiles = await collectFilesSorted(saveDir)
+    const resolvedSaveDir = resolve(saveDir)
+    await mkdir(resolvedSaveDir, { recursive: true })
+    const folderId = await getFolderId(resolvedSaveDir)
+    const localFiles = await collectFilesSorted(resolvedSaveDir)
     const localEmpty = localFiles.length === 0
-    const localHash = await hashSaveFolder(saveDir)
+    const localHash = await hashSaveFolder(resolvedSaveDir)
     const syncedState = await readSyncedState()
     const prev = syncedState[remoteSaveId] ?? syncedState[appName]
-    const lastRemoteHash = prev?.remoteHash ?? ''
-    const lastLocalHash = prev?.localHash ?? ''
+    const folderIdentityChanged = Boolean(
+      prev?.savePath &&
+      (normalizeSavePathForCompare(prev.savePath) !==
+        normalizeSavePathForCompare(resolvedSaveDir) ||
+        (prev.folderId !== undefined && prev.folderId !== folderId))
+    )
+    const effectivePrev = folderIdentityChanged ? undefined : prev
+    const lastRemoteHash = effectivePrev?.remoteHash ?? ''
+    const lastLocalHash = effectivePrev?.localHash ?? ''
     const remoteMeta = await fetchShorekeeperSaveMeta(remoteSaveId, override)
     const resolution = options?.resolution ?? 'auto'
 
@@ -633,48 +841,99 @@ export async function syncShorekeeperSaves(
       return { status: 'up-to-date' }
     }
 
-    if (resolution === 'auto' && remoteMeta && localChanged && remoteChanged) {
+    const resolveConflictOrIdentical = async (
+      conflictRemoteMeta: ShorekeeperRemoteSaveMeta
+    ): Promise<ShorekeeperSaveSyncResult> => {
+      const verified = await downloadVerifiedSaveZip(
+        remoteSaveId,
+        conflictRemoteMeta,
+        override
+      )
+      const remoteContentHash = hashSaveZipEntries(verified.entries)
+      if (remoteContentHash === localHash) {
+        await writeSyncedState(remoteSaveId, {
+          remoteHash: verified.remoteMeta.hash,
+          localHash,
+          syncedAt: verified.remoteMeta.updatedAt || new Date().toISOString(),
+          inSync: true,
+          savePath: resolvedSaveDir,
+          ...(folderId ? { folderId } : {})
+        })
+        return {
+          status: 'up-to-date',
+          remoteMeta: verified.remoteMeta
+        }
+      }
       await writeSyncedState(remoteSaveId, {
         remoteHash: lastRemoteHash,
         localHash: lastLocalHash,
-        ...(prev?.syncedAt ? { syncedAt: prev.syncedAt } : {}),
+        ...(effectivePrev?.syncedAt
+          ? { syncedAt: effectivePrev.syncedAt }
+          : {}),
+        ...(effectivePrev?.savePath
+          ? { savePath: effectivePrev.savePath }
+          : {}),
+        ...(effectivePrev?.folderId
+          ? { folderId: effectivePrev.folderId }
+          : {}),
         inSync: false
       })
       return {
         status: 'conflict',
         localHash,
-        remoteMeta
+        remoteMeta: verified.remoteMeta
       }
     }
 
     if (
+      resolution === 'auto' &&
+      !localEmpty &&
+      remoteMeta &&
+      localChanged &&
+      remoteChanged
+    ) {
+      return await resolveConflictOrIdentical(remoteMeta)
+    }
+
+    if (
       resolution === 'download' ||
-      (resolution === 'auto' && remoteMeta && remoteChanged && !localChanged)
+      (resolution === 'auto' &&
+        remoteMeta &&
+        (localEmpty || (remoteChanged && !localChanged)))
     ) {
       if (!remoteMeta) {
         return { status: 'up-to-date' }
       }
-      const backupPath = await createSafetyBackup(appName, saveDir)
-      const zipBuffer = await downloadShorekeeperSaveZip(remoteSaveId, override)
-      const { default: AdmZip } = await import('adm-zip')
-      const zip = new AdmZip(zipBuffer)
-      zip.extractAllTo(saveDir, true)
-      const newLocalHash = await hashSaveFolder(saveDir)
+      const verified = await downloadVerifiedSaveZip(
+        remoteSaveId,
+        remoteMeta,
+        override
+      )
+      const backupPath = await createSafetyBackup(appName, resolvedSaveDir)
+      verified.zip.extractAllTo(resolvedSaveDir, true)
+      const newLocalHash = await hashSaveFolder(resolvedSaveDir)
+      const newFolderId = (await getFolderId(resolvedSaveDir)) ?? folderId
       await writeSyncedState(remoteSaveId, {
-        remoteHash: remoteMeta.hash,
+        remoteHash: verified.remoteMeta.hash,
         localHash: newLocalHash,
         syncedAt: new Date().toISOString(),
-        inSync: true
+        inSync: true,
+        savePath: resolvedSaveDir,
+        ...(newFolderId ? { folderId: newFolderId } : {})
       })
       logInfo(`Downloaded Shorekeeper saves for ${appName}`, LogPrefix.Backend)
-      return { status: 'downloaded', backupPath, remoteMeta }
+      return {
+        status: 'downloaded',
+        backupPath,
+        remoteMeta: verified.remoteMeta
+      }
     }
 
     if (
       resolution === 'upload' ||
       (resolution === 'auto' && (!remoteMeta || localChanged))
     ) {
-      const zipBuffer = await zipFolderToBuffer(saveDir)
+      const zipBuffer = await zipFolderToBuffer(resolvedSaveDir)
       try {
         const uploadedMeta = await uploadShorekeeperSaveZip(
           remoteSaveId,
@@ -689,7 +948,9 @@ export async function syncShorekeeperSaves(
           remoteHash: uploadedMeta.hash,
           localHash,
           syncedAt: uploadedMeta.updatedAt || new Date().toISOString(),
-          inSync: true
+          inSync: true,
+          savePath: resolvedSaveDir,
+          ...(folderId ? { folderId } : {})
         })
         if (
           localChanged &&
@@ -713,29 +974,30 @@ export async function syncShorekeeperSaves(
             error.body as { remote?: ShorekeeperRemoteSaveMeta } | undefined
           )?.remote
           if (remote) {
-            await writeSyncedState(remoteSaveId, {
-              remoteHash: lastRemoteHash,
-              localHash: lastLocalHash,
-              ...(prev?.syncedAt ? { syncedAt: prev.syncedAt } : {}),
-              inSync: false
-            })
-            return {
-              status: 'conflict',
-              localHash,
-              remoteMeta: remote
-            }
+            return await resolveConflictOrIdentical(remote)
           }
         }
         throw error
       }
     }
 
-    if (remoteMeta && prev && (prev.inSync !== true || !prev.syncedAt)) {
+    if (
+      remoteMeta &&
+      effectivePrev &&
+      (effectivePrev.inSync !== true ||
+        !effectivePrev.syncedAt ||
+        !effectivePrev.savePath ||
+        !effectivePrev.folderId)
+    ) {
       await writeSyncedState(remoteSaveId, {
-        ...prev,
+        ...effectivePrev,
         syncedAt:
-          prev.syncedAt || remoteMeta.updatedAt || new Date().toISOString(),
-        inSync: true
+          effectivePrev.syncedAt ||
+          remoteMeta.updatedAt ||
+          new Date().toISOString(),
+        inSync: true,
+        savePath: resolvedSaveDir,
+        ...(folderId ? { folderId } : {})
       })
     }
 

@@ -7,6 +7,8 @@ import {
   readdir,
   readFile,
   rm,
+  stat,
+  utimes,
   writeFile
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -123,9 +125,16 @@ jest.mock('backend/screenshots', () => ({
 }))
 
 jest.mock('backend/ipc', () => ({
+  addHandler: jest.fn(),
   sendFrontendMessage: jest.fn()
 }))
 
+jest.mock('../backups', () => ({}))
+jest.mock('backend/utils', () => ({ openUrlOrFile: jest.fn() }))
+jest.mock('backend/vndb', () => ({ getVndbGameMatch: () => null }))
+jest.mock('backend/vndb/userLists', () => ({
+  getVndbUserLists: async () => ({ entries: [] })
+}))
 jest.mock('backend/logger', () => ({
   logError: jest.fn(),
   logInfo: jest.fn(),
@@ -152,6 +161,7 @@ import {
   pushLocalGameToShorekeeper,
   uploadArchiveToShorekeeper
 } from '../archives'
+import { guardedPushLocalGame } from '../ipc_handler'
 import { testShorekeeperConnection } from '../client'
 import { cancelTransfer } from '../transfers'
 import {
@@ -491,8 +501,8 @@ describe('Shorekeeper hybrid client + daemon integration', () => {
       true
     )
 
-    // Second push with removeLocalAfterUpload=true -> skips identical files, deletes local copy, switches to nas-direct!
-    const pushRemove = await pushLocalGameToShorekeeper({
+    // Guarded push verifies and protects saves before deleting and switching to NAS direct.
+    const pushRemove = await guardedPushLocalGame({
       appName: 'local-umineko',
       removeLocalAfterUpload: true
     })
@@ -570,16 +580,241 @@ describe('Shorekeeper hybrid client + daemon integration', () => {
     expect(cancelledPush.status).toBe('cancelled')
     cancelSpy.mockRestore()
   })
+
+  it('preserves manifest mtimeMs on downloaded files', async () => {
+    const oldTime = new Date('2020-05-01T12:00:00.000Z')
+    await utimes(
+      join(serverLibraryDir, 'White Album 2', 'WA2.exe'),
+      oldTime,
+      oldTime
+    )
+    await syncShorekeeperCatalog()
+    const wa2 = mockGames.find((g) => g.title === 'White Album 2')!
+    const dlRes = await installShorekeeperGameLocally(wa2.app_name)
+    expect(dlRes.status).toBe('done')
+    const dlStat = await stat(join(mockInstallPath, 'White Album 2', 'WA2.exe'))
+    expect(Math.abs(dlStat.mtimeMs - oldTime.getTime())).toBeLessThanOrEqual(
+      2000
+    )
+  })
+
+  it('never deletes local copy inside pushLocalGameToShorekeeper even when removeLocalAfterUpload is true', async () => {
+    const localDir = join(tmpRoot, 'local-no-delete', 'KeepMeVN')
+    await mkdir(localDir, { recursive: true })
+    await writeFile(join(localDir, 'game.exe'), 'GAME-EXE')
+    mockGames.push({
+      runner: 'sideload',
+      app_name: 'local-keepme',
+      title: 'KeepMeVN',
+      art_cover: '',
+      art_square: '',
+      is_installed: true,
+      canRunOffline: true,
+      isVisualNovel: true,
+      folder_name: localDir,
+      install: {
+        platform: 'Windows',
+        executable: join(localDir, 'game.exe'),
+        install_path: localDir,
+        is_dlc: false
+      }
+    })
+    const res = await pushLocalGameToShorekeeper({
+      appName: 'local-keepme',
+      removeLocalAfterUpload: true
+    })
+    expect(res.status).toBe('done')
+    expect(res.removedLocal).toBe(false)
+    expect(existsSync(join(localDir, 'game.exe'))).toBe(true)
+  })
+
+  it('re-uploads same-size files when local mtimeMs is newer than remote by more than 2 s', async () => {
+    const localDir = join(tmpRoot, 'local-same-size', 'SaveTestVN')
+    await mkdir(localDir, { recursive: true })
+    await writeFile(join(localDir, 'game.exe'), 'GAME-EXE')
+    await writeFile(join(localDir, 'user.dat'), 'SAVE-AAAA')
+    mockGames.push({
+      runner: 'sideload',
+      app_name: 'local-savetest',
+      title: 'SaveTestVN',
+      art_cover: '',
+      art_square: '',
+      is_installed: true,
+      canRunOffline: true,
+      isVisualNovel: true,
+      folder_name: localDir,
+      install: {
+        platform: 'Windows',
+        executable: join(localDir, 'game.exe'),
+        install_path: localDir,
+        is_dlc: false
+      }
+    })
+    const firstPush = await pushLocalGameToShorekeeper({
+      appName: 'local-savetest',
+      removeLocalAfterUpload: false
+    })
+    expect(firstPush.status).toBe('done')
+
+    await writeFile(join(localDir, 'user.dat'), 'SAVE-BBBB')
+    const futureTime = new Date(Date.now() + 5000)
+    await utimes(join(localDir, 'user.dat'), futureTime, futureTime)
+    const secondPush = await pushLocalGameToShorekeeper({
+      appName: 'local-savetest',
+      removeLocalAfterUpload: false
+    })
+    expect(secondPush.status).toBe('done')
+    expect(secondPush.uploadedFiles).toBe(1)
+    expect(
+      await readFile(join(serverLibraryDir, 'SaveTestVN', 'user.dat'), 'utf8')
+    ).toBe('SAVE-BBBB')
+  })
+
+  it('returns an error naming the folder when push walk depth exceeds 8', async () => {
+    const deepRoot = join(tmpRoot, 'local-deep', 'DeepVN')
+    const deepLeaf = join(
+      deepRoot,
+      'd1',
+      'd2',
+      'd3',
+      'd4',
+      'd5',
+      'd6',
+      'd7',
+      'd8',
+      'd9'
+    )
+    await mkdir(deepLeaf, { recursive: true })
+    await writeFile(join(deepRoot, 'game.exe'), 'EXE')
+    await writeFile(join(deepLeaf, 'too-deep.bin'), 'DEEP')
+    mockGames.push({
+      runner: 'sideload',
+      app_name: 'local-deep',
+      title: 'DeepVN',
+      art_cover: '',
+      art_square: '',
+      is_installed: true,
+      canRunOffline: true,
+      isVisualNovel: true,
+      folder_name: deepRoot,
+      install: {
+        platform: 'Windows',
+        executable: join(deepRoot, 'game.exe'),
+        install_path: deepRoot,
+        is_dlc: false
+      }
+    })
+    const deepPush = await pushLocalGameToShorekeeper({
+      appName: 'local-deep',
+      removeLocalAfterUpload: false
+    })
+    expect(deepPush.status).toBe('error')
+    expect(deepPush.error).toContain('d9')
+  })
+
+  it('uploads a locally modified same-size save file before deleting when offloading a cached game with unknown save location', async () => {
+    const localDir = join(tmpRoot, 'local-unknown-save', 'UnknownSaveVN')
+    await mkdir(localDir, { recursive: true })
+    await writeFile(join(localDir, 'game.exe'), 'GAME-EXE')
+    await writeFile(join(localDir, 'mystery.dat'), 'OLD-SAVE')
+    mockGames.push({
+      runner: 'sideload',
+      app_name: 'local-unknown-save',
+      title: 'UnknownSaveVN',
+      art_cover: '',
+      art_square: '',
+      is_installed: true,
+      canRunOffline: true,
+      isVisualNovel: true,
+      folder_name: localDir,
+      install: {
+        platform: 'Windows',
+        executable: join(localDir, 'game.exe'),
+        install_path: localDir,
+        is_dlc: false
+      }
+    })
+
+    const initialPush = await pushLocalGameToShorekeeper({
+      appName: 'local-unknown-save',
+      removeLocalAfterUpload: false
+    })
+    expect(initialPush.status).toBe('done')
+
+    // Modify mystery.dat in place with the exact same byte length (8 bytes) and newer mtime
+    await writeFile(join(localDir, 'mystery.dat'), 'NEW-SAVE')
+    const olderTime = new Date(Date.now() - 5000)
+    await utimes(
+      join(serverLibraryDir, 'UnknownSaveVN', 'mystery.dat'),
+      olderTime,
+      olderTime
+    )
+
+    const { offloadGame } = await import('../offload')
+    const offloadRes = await offloadGame('local-unknown-save')
+    expect(offloadRes.status).toBe('done')
+    expect(existsSync(localDir)).toBe(false)
+    expect(
+      await readFile(
+        join(serverLibraryDir, 'UnknownSaveVN', 'mystery.dat'),
+        'utf8'
+      )
+    ).toBe('NEW-SAVE')
+  })
 })
 
 describe('Shorekeeper archive executable resolution', () => {
   beforeEach(async () => {
     mockInstallPath = await mkdtemp(join(tmpdir(), 'heroic-sk-executable-'))
+    mockServerUrl = 'http://shorekeeper.test:8787'
   })
 
   afterEach(async () => {
     jest.restoreAllMocks()
     await rm(mockInstallPath, { recursive: true, force: true })
+  })
+
+  it('refuses a new push name clash before uploading but permits a remote subset for resumption', async () => {
+    const localDir = join(mockInstallPath, 'Game')
+    await mkdir(localDir)
+    await writeFile(join(localDir, 'game.exe'), 'LOCAL')
+    mockGames = [
+      {
+        app_name: 'clash',
+        title: 'One Night After',
+        install: { install_path: localDir }
+      } as GameInfo
+    ]
+    const json = jest.spyOn(client, 'shorekeeperJson').mockResolvedValue({
+      files: [{ relativePath: 'other.exe', size: 10 }]
+    })
+    const upload = jest
+      .spyOn(transfers, 'uploadFile')
+      .mockRejectedValue(new Error('upload reached'))
+    const result = await pushLocalGameToShorekeeper({ appName: 'clash' })
+    expect(result.status).toBe('error')
+    expect(result.error).toContain('Game')
+    expect(upload).not.toHaveBeenCalled()
+    json.mockResolvedValue({ files: [] })
+    await pushLocalGameToShorekeeper({ appName: 'clash' })
+    expect(upload).toHaveBeenCalled()
+  })
+
+  it('finds sanitized archive installs during catalog resolution', async () => {
+    const folder = join(mockInstallPath, 'Existing Archive')
+    await mkdir(folder)
+    const { resolveShorekeeperGamePaths } = await import('../sync')
+    const result = await resolveShorekeeperGamePaths(
+      {
+        id: 'archive',
+        title: 'Existing: Archive',
+        isArchive: true,
+        relativePath: 'archive.zip'
+      } as Parameters<typeof resolveShorekeeperGamePaths>[0],
+      { localCacheDir: mockInstallPath, smbMountPath: '' }
+    )
+    expect(result.folderPath).toBe(folder)
+    expect(result.mode).toBe('cached')
   })
 
   it.each([undefined, 'missing.exe', 'preferred.sh'])(
@@ -636,6 +871,40 @@ describe('Shorekeeper archive executable resolution', () => {
       expect(installed.shorekeeper?.executableRelPath).toBe(expected)
     }
   )
+
+  it('refuses archive extraction when sanitized destination folder is non-empty and never deletes it', async () => {
+    const existingDir = join(mockInstallPath, 'Existing Archive')
+    await mkdir(existingDir, { recursive: true })
+    await writeFile(join(existingDir, 'precious.sav'), 'DO-NOT-DELETE')
+
+    const game = {
+      app_name: 'existing-arch',
+      title: 'Existing: Archive',
+      install: {},
+      shorekeeper: {
+        id: 'existing-arch',
+        isArchive: true,
+        relativePath: 'Existing Archive.zip'
+      }
+    } as GameInfo
+    mockGames = [game]
+    jest.spyOn(client, 'fetchShorekeeperManifest').mockResolvedValue({
+      isArchive: true,
+      files: [{ relativePath: 'Existing Archive.zip', size: 7, mtimeMs: 1000 }]
+    } as Awaited<ReturnType<typeof client.fetchShorekeeperManifest>>)
+    jest
+      .spyOn(transfers, 'downloadFile')
+      .mockImplementation(async ({ path: destPath }) => {
+        await writeFile(destPath, 'archive')
+      })
+    jest.mocked(listLocalLibraryArchive).mockResolvedValue([])
+
+    const result = await installShorekeeperGameLocally(game.app_name)
+    expect(result.status).toBe('error')
+    expect(result.error).toContain(existingDir)
+    expect(existsSync(join(existingDir, 'precious.sav'))).toBe(true)
+    expect(extractLocalLibraryArchive).not.toHaveBeenCalled()
+  })
 })
 
 describe('Shorekeeper transfer cancellation', () => {

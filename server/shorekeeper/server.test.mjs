@@ -3,7 +3,15 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, mkdir, readdir, rm, writeFile } from 'node:fs/promises'
+import {
+  mkdtemp,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  writeFile
+} from 'node:fs/promises'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { detectFolderEngine } from './engine.mjs'
@@ -1559,6 +1567,196 @@ test('walkthrough hub SSE emits initial state, updates on progress change, and c
     await reader.cancel().catch(() => {})
   } finally {
     controller.abort()
+    await ctx.close()
+  }
+})
+
+test('item 7: PUT /api/saves/:id keeps newest 10 history copies, fails safely when history backup fails, serializes concurrent base-hash checks, and cleans up interrupted uploads', async () => {
+  const ctx = await startTestServer()
+  const headers = {
+    Authorization: `Bearer ${ctx.token}`,
+    'X-Heroic-Device': 'demiurge',
+    'Content-Type': 'application/zip'
+  }
+  const savesDir = path.join(ctx.dataDir, 'saves')
+
+  try {
+    // 1) Initial upload -> no history yet
+    const putSave = async (id, content, extraHeaders = {}, query = '') => {
+      const res = await fetch(
+        `${ctx.baseUrl}/api/saves/${encodeURIComponent(id)}${query}`,
+        {
+          method: 'PUT',
+          headers: { ...headers, ...extraHeaders },
+          body: Buffer.from(content)
+        }
+      )
+      return { status: res.status, body: await res.json() }
+    }
+
+    const r1 = await putSave('clannad', 'SAVE-V1')
+    assert.equal(r1.status, 200)
+    const histDir = path.join(savesDir, 'history', 'clannad')
+    assert.equal(existsSync(histDir), false)
+
+    // Re-uploading identical bytes does not create a history copy
+    const r1Dup = await putSave('clannad', 'SAVE-V1', {}, '?force=1')
+    assert.equal(r1Dup.status, 200)
+    assert.equal(existsSync(histDir), false)
+
+    // Upload 12 distinct replacements (V2..V13) -> keeps newest 10 replaced versions (V3..V12)
+    const metas = [r1Dup.body]
+    for (let i = 2; i <= 13; i++) {
+      const r = await putSave('clannad', `SAVE-V${i}`, {}, '?force=1')
+      assert.equal(r.status, 200)
+      metas.push(r.body)
+    }
+
+    const historyFiles = (await readdir(histDir))
+      .filter((f) => f.endsWith('.zip'))
+      .sort()
+    assert.equal(historyFiles.length, 10)
+
+    // Expected retained history entries are metas[2] (V3) through metas[11] (V12)
+    const expectedNames = metas.slice(2, 12).map((m) => {
+      const stamp = m.updatedAt.replace(/[:.]/g, '-')
+      return `${stamp}-${m.hash.slice(0, 8)}.zip`
+    })
+    assert.deepEqual(historyFiles, expectedNames.sort())
+    const latestArchivedBytes = await readFile(
+      path.join(histDir, expectedNames[expectedNames.length - 1]),
+      'utf8'
+    )
+    assert.equal(latestArchivedBytes, 'SAVE-V12')
+
+    // 2) If keeping the old copy fails, fail the request and leave current save untouched
+    const failInit = await putSave('failgame', 'KEEP-ME-V1')
+    assert.equal(failInit.status, 200)
+    // Block history directory creation by placing a regular file where savesDir/history/failgame should be
+    await mkdir(path.join(savesDir, 'history'), { recursive: true })
+    await writeFile(path.join(savesDir, 'history', 'failgame'), 'BLOCKER')
+
+    const failOverwrite = await putSave(
+      'failgame',
+      'SHOULD-NOT-OVERWRITE',
+      {},
+      '?force=1'
+    )
+    assert.equal(failOverwrite.status, 500)
+    const afterFailDownload = await fetch(`${ctx.baseUrl}/api/saves/failgame`, {
+      headers: { Authorization: `Bearer ${ctx.token}` }
+    })
+    assert.equal(afterFailDownload.status, 200)
+    assert.equal(await afterFailDownload.text(), 'KEEP-ME-V1')
+    const afterFailMeta = await (
+      await fetch(`${ctx.baseUrl}/api/saves/failgame/meta`, {
+        headers: { Authorization: `Bearer ${ctx.token}` }
+      })
+    ).json()
+    assert.equal(afterFailMeta.hash, failInit.body.hash)
+
+    // 3) Two concurrent PUTs with the same base hash: serialized re-check lets one win (200) and rejects the other (409)
+    const raceInit = await putSave('racegame', 'RACE-BASE')
+    assert.equal(raceInit.status, 200)
+    const baseHash = raceInit.body.hash
+
+    const startStagedPut = (payloadPart1, payloadPart2) => {
+      const targetUrl = new URL(`${ctx.baseUrl}/api/saves/racegame`)
+      let releaseSecondChunk
+      const gate = new Promise((resolve) => {
+        releaseSecondChunk = resolve
+      })
+      const responsePromise = new Promise((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname: targetUrl.hostname,
+            port: targetUrl.port,
+            path: targetUrl.pathname,
+            method: 'PUT',
+            headers: {
+              Authorization: `Bearer ${ctx.token}`,
+              'X-Heroic-Device': 'demiurge',
+              'Content-Type': 'application/zip',
+              'X-Base-Hash': baseHash,
+              'Content-Length':
+                Buffer.byteLength(payloadPart1) +
+                Buffer.byteLength(payloadPart2)
+            }
+          },
+          (res) => {
+            const chunks = []
+            res.on('data', (c) => chunks.push(c))
+            res.on('end', () => {
+              resolve({
+                status: res.statusCode,
+                body: JSON.parse(Buffer.concat(chunks).toString('utf8'))
+              })
+            })
+          }
+        )
+        req.on('error', reject)
+        req.write(payloadPart1)
+        gate.then(() => {
+          req.end(payloadPart2)
+        })
+      })
+      return { responsePromise, release: releaseSecondChunk }
+    }
+
+    const reqA = startStagedPut('RACE-A-', 'WINNER-OR-LOSER')
+    const reqB = startStagedPut('RACE-B-', 'WINNER-OR-LOSER')
+    await new Promise((r) => setTimeout(r, 40))
+    reqA.release()
+    reqB.release()
+    const [resA, resB] = await Promise.all([
+      reqA.responsePromise,
+      reqB.responsePromise
+    ])
+    const statuses = [resA.status, resB.status].sort((a, b) => a - b)
+    assert.deepEqual(statuses, [200, 409])
+    const winner = resA.status === 200 ? resA.body : resB.body
+    const loser = resA.status === 409 ? resA.body : resB.body
+    assert.equal(loser.remote.hash, winner.hash)
+
+    // 4) Interrupted upload removes temp file and leaves current save untouched
+    const intInit = await putSave('interrupted', 'INTACT-SAVE')
+    assert.equal(intInit.status, 200)
+
+    await new Promise((resolve) => {
+      const targetUrl = new URL(`${ctx.baseUrl}/api/saves/interrupted?force=1`)
+      const req = http.request({
+        hostname: targetUrl.hostname,
+        port: targetUrl.port,
+        path: `${targetUrl.pathname}${targetUrl.search}`,
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${ctx.token}`,
+          'X-Heroic-Device': 'demiurge',
+          'Content-Type': 'application/zip',
+          'Content-Length': 10_000
+        }
+      })
+      req.on('error', () => resolve())
+      req.on('close', () => resolve())
+      req.write(Buffer.alloc(128, 88))
+      setTimeout(() => {
+        req.destroy()
+      }, 40)
+    })
+
+    await new Promise((r) => setTimeout(r, 80))
+    const afterIntDl = await fetch(`${ctx.baseUrl}/api/saves/interrupted`, {
+      headers: { Authorization: `Bearer ${ctx.token}` }
+    })
+    assert.equal(afterIntDl.status, 200)
+    assert.equal(await afterIntDl.text(), 'INTACT-SAVE')
+
+    const savesDirEntries = await readdir(savesDir)
+    const leftoverTemps = savesDirEntries.filter(
+      (name) => name.startsWith('.') || name.includes('.tmp')
+    )
+    assert.deepEqual(leftoverTemps, [])
+  } finally {
     await ctx.close()
   }
 })

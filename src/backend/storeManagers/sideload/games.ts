@@ -34,6 +34,7 @@ import { isLinux, isMac, isWindows } from 'backend/constants/environment'
 import { removeNonSteamGame } from 'backend/shortcuts/nonesteamgame/nonesteamgame'
 import { getExecutableDir } from './pathStyle'
 import { getShorekeeperConfig } from 'backend/shorekeeper/client'
+import { getLocalDeleteBlocker } from 'backend/shorekeeper/localCopyGuard'
 import { getUnsafeGameFolderReason } from './safeFolders'
 import { getSteamScreenshotsByTitle } from 'backend/storeManagers/storeManagerCommon/steam_storefront'
 
@@ -148,35 +149,28 @@ export default class SideloadGame implements Game {
     let keptFolder: string | undefined
     if (deleteFiles && executable !== undefined) {
       const gameFolder = dirname(executable)
-      const smbMount = getShorekeeperConfig().smbMountPath
-      const normalizedMount = smbMount
-        .replace(/\\/g, '/')
-        .replace(/\/+$/, '')
-        .toLowerCase()
-      const normalizedFolder = gameFolder
-        .replace(/\\/g, '/')
-        .replace(/\/+$/, '')
-        .toLowerCase()
-      const isInsideSmbMount =
-        Boolean(normalizedMount) &&
-        (normalizedFolder === normalizedMount ||
-          normalizedFolder.startsWith(`${normalizedMount}/`))
-      const isNasDirect =
-        gameInfo.shorekeeper?.mode === 'nas-direct' || isInsideSmbMount
-      const unsafeReason = isNasDirect
-        ? 'game is linked directly to a Shorekeeper NAS share'
-        : getUnsafeGameFolderReason(gameFolder)
-      if (unsafeReason) {
-        // The executable does not sit in a folder of its own (or lives on a
-        // Shorekeeper NAS share), so removing "its folder" would destroy
-        // shared/unrelated files.
-        keptFolder = gameFolder
-        logWarning(
-          `Not deleting the files of ${title}: ${unsafeReason}`,
-          LogPrefix.Backend
-        )
-      } else if (existsSync(gameFolder)) {
-        rmSync(gameFolder, { recursive: true })
+      if (existsSync(gameFolder)) {
+        const cfg = getShorekeeperConfig()
+        const unsafeReason =
+          gameInfo.shorekeeper?.mode === 'nas-direct'
+            ? 'game is linked directly to a Shorekeeper NAS share'
+            : await getLocalDeleteBlocker(gameFolder, {
+                appName: this.id,
+                smbMountPath: cfg.smbMountPath,
+                checkNetworkFs: cfg.enabled
+              })
+        if (unsafeReason) {
+          // The executable does not sit in a folder of its own (or lives on a
+          // Shorekeeper NAS share), so removing "its folder" would destroy
+          // shared/unrelated files.
+          keptFolder = gameFolder
+          logWarning(
+            `Not deleting the files of ${title}: ${unsafeReason}`,
+            LogPrefix.Backend
+          )
+        } else {
+          rmSync(gameFolder, { recursive: true })
+        }
       }
     }
 

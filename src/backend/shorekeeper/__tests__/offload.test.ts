@@ -4,6 +4,7 @@ import {
   mkdtemp,
   readdir,
   rm,
+  symlink,
   utimes,
   writeFile
 } from 'node:fs/promises'
@@ -189,6 +190,7 @@ import {
   getOffloadCandidates,
   offloadGame
 } from '../offload'
+import { networkFilesystemDetector } from '../localCopyGuard'
 
 const actualSaves = jest.requireActual<typeof import('../saves')>('../saves')
 
@@ -244,6 +246,13 @@ describe('Shorekeeper offload', () => {
     })
     mockDetectSaveFolder.mockResolvedValue(null)
     mockSyncSaves.mockResolvedValue({ status: 'up-to-date' })
+    mockPushLocalGame.mockResolvedValue({
+      status: 'done',
+      mode: 'cached',
+      uploadedFiles: 0,
+      skippedFiles: 1,
+      removedLocal: false
+    })
     mockHashSaveFolder.mockImplementation((folderPath: string) =>
       actualSaves.hashSaveFolder(folderPath)
     )
@@ -258,6 +267,7 @@ describe('Shorekeeper offload', () => {
   })
 
   afterEach(async () => {
+    jest.restoreAllMocks()
     await rm(workDir, { recursive: true, force: true })
   })
 
@@ -269,6 +279,7 @@ describe('Shorekeeper offload', () => {
       const staleLargeDir = join(workDir, 'stale-large')
       const recentFinishedDir = join(workDir, 'recent-finished')
       const nasMountedDir = join(mockSmbMountPath, 'on-nas-mount')
+      const nasDirectDir = join(mockSmbMountPath, 'nas-direct')
       const nonVnDir = join(workDir, 'non-vn')
       const recentPlayedDir = join(workDir, 'played-20d')
       const outsideSaveDir = join(workDir, 'external-saves', 'stale-large')
@@ -280,6 +291,7 @@ describe('Shorekeeper offload', () => {
         staleLargeDir,
         recentFinishedDir,
         nasMountedDir,
+        nasDirectDir,
         nonVnDir,
         recentPlayedDir,
         outsideSaveDir
@@ -374,7 +386,7 @@ describe('Shorekeeper offload', () => {
           install: {
             platform: 'Windows',
             is_dlc: false,
-            install_path: staleLargeDir
+            install_path: nasDirectDir
           },
           shorekeeper: {
             id: 'sk-nas-direct',
@@ -512,6 +524,73 @@ describe('Shorekeeper offload', () => {
         updated.find((c) => c.appName === 'vn-finished-large')?.sizeBytes
       ).toBe(6500)
     })
+
+    it('skips games blocked by network FS, symlink into mount, or shared folder', async () => {
+      const okDir = join(workDir, 'cand-ok')
+      const netFsDir = join(workDir, 'cand-netfs')
+      const nasRealDir = join(mockSmbMountPath, 'cand-nas')
+      const symlinkDir = join(workDir, 'cand-link')
+      const sharedDir = join(workDir, 'cand-shared')
+      for (const dir of [okDir, netFsDir, nasRealDir, sharedDir]) {
+        await mkdir(dir, { recursive: true })
+        await writeFile(join(dir, 'game.exe'), Buffer.alloc(1024))
+      }
+      await symlink(nasRealDir, symlinkDir)
+
+      mockGames = [
+        makeVnGame({
+          app_name: 'cand-ok',
+          title: 'OK VN',
+          install: { platform: 'Windows', is_dlc: false, install_path: okDir }
+        }),
+        makeVnGame({
+          app_name: 'cand-netfs',
+          title: 'NetFS VN',
+          install: {
+            platform: 'Windows',
+            is_dlc: false,
+            install_path: netFsDir
+          }
+        }),
+        makeVnGame({
+          app_name: 'cand-link',
+          title: 'Link VN',
+          install: {
+            platform: 'Windows',
+            is_dlc: false,
+            install_path: symlinkDir
+          }
+        }),
+        makeVnGame({
+          app_name: 'cand-shared-1',
+          title: 'Shared 1',
+          install: {
+            platform: 'Windows',
+            is_dlc: false,
+            install_path: sharedDir
+          }
+        }),
+        makeVnGame({
+          app_name: 'cand-shared-2',
+          title: 'Shared 2',
+          install: {
+            platform: 'Windows',
+            is_dlc: false,
+            install_path: sharedDir
+          }
+        })
+      ]
+      for (const g of mockGames) {
+        mockTsMap.set(`${g.app_name}.lastPlayed`, daysAgoIso(90))
+      }
+
+      jest
+        .spyOn(networkFilesystemDetector, 'isNetworkFilesystem')
+        .mockImplementation(async (realPath) => realPath.endsWith('cand-netfs'))
+
+      const candidates = await getOffloadCandidates()
+      expect(candidates.map((c) => c.appName)).toEqual(['cand-ok'])
+    })
   })
 
   describe('offloadGame', () => {
@@ -547,8 +626,8 @@ describe('Shorekeeper offload', () => {
         title: 'Verify Fail VN',
         isArchive: false,
         files: [
-          { relativePath: 'game.exe', size: 1024, mtimeMs: 1 },
-          { relativePath: 'script.bin', size: 1000, mtimeMs: 1 }
+          { relativePath: 'game.exe', size: 1024, mtimeMs: Date.now() },
+          { relativePath: 'script.bin', size: 1000, mtimeMs: Date.now() }
         ]
       })
 
@@ -568,7 +647,7 @@ describe('Shorekeeper offload', () => {
         id: 'sk-verify-fail',
         title: 'Verify Fail VN',
         isArchive: false,
-        files: [{ relativePath: 'game.exe', size: 1024, mtimeMs: 1 }]
+        files: [{ relativePath: 'game.exe', size: 1024, mtimeMs: Date.now() }]
       })
       const missingRes = await offloadGame('vn-verify-fail')
       expect(missingRes.status).toBe('error')
@@ -608,7 +687,7 @@ describe('Shorekeeper offload', () => {
         id: 'sk-save-conflict',
         title: 'Save Conflict VN',
         isArchive: false,
-        files: [{ relativePath: 'game.exe', size: 512, mtimeMs: 1 }]
+        files: [{ relativePath: 'game.exe', size: 512, mtimeMs: Date.now() }]
       })
       mockSyncSaves.mockResolvedValueOnce({
         status: 'conflict',
@@ -664,7 +743,7 @@ describe('Shorekeeper offload', () => {
         id: 'sk-save-fail',
         title: 'Save Backup Fail VN',
         isArchive: false,
-        files: [{ relativePath: 'game.exe', size: 512, mtimeMs: 1 }]
+        files: [{ relativePath: 'game.exe', size: 512, mtimeMs: Date.now() }]
       })
       mockSyncSaves.mockResolvedValue({ status: 'uploaded' })
       // Simulate corrupted backup copy (source hash != backup hash)
@@ -747,8 +826,8 @@ describe('Shorekeeper offload', () => {
           title: 'Happy Path VN',
           isArchive: false,
           files: [
-            { relativePath: 'game.exe', size: 1024, mtimeMs: 1 },
-            { relativePath: 'data.xp3', size: 4096, mtimeMs: 1 }
+            { relativePath: 'game.exe', size: 1024, mtimeMs: Date.now() },
+            { relativePath: 'data.xp3', size: 4096, mtimeMs: Date.now() }
           ]
         })
       })
@@ -875,7 +954,7 @@ describe('Shorekeeper offload', () => {
           id: 'sk-1',
           title: 'VN 1',
           isArchive: false,
-          files: [{ relativePath: 'game.exe', size: 100, mtimeMs: 1 }]
+          files: [{ relativePath: 'game.exe', size: 100, mtimeMs: Date.now() }]
         }
       })
 
@@ -994,7 +1073,7 @@ describe('Shorekeeper offload', () => {
       expect(existsSync(join(gameDir, 'game.exe'))).toBe(true)
     })
 
-    it('skips upload when already cached on NAS and skips local save copy when save folder is outside install dir', async () => {
+    it('runs incremental push even when already cached on NAS, refuses archives, and skips local save copy when save folder is outside install dir', async () => {
       const gameDir = join(workDir, 'already-cached-vn')
       const externalSaveDir = join(workDir, 'appdata-saves', 'already-cached')
       await mkdir(gameDir, { recursive: true })
@@ -1027,7 +1106,7 @@ describe('Shorekeeper offload', () => {
         id: 'sk-cached',
         title: 'Cached VN',
         isArchive: false,
-        files: [{ relativePath: 'game.exe', size: 700, mtimeMs: 1 }]
+        files: [{ relativePath: 'game.exe', size: 700, mtimeMs: Date.now() }]
       })
       mockSyncSaves.mockResolvedValue({ status: 'up-to-date' })
 
@@ -1037,11 +1116,387 @@ describe('Shorekeeper offload', () => {
         freedBytes: 700,
         mode: 'remote'
       })
-      expect(mockPushLocalGame).not.toHaveBeenCalled()
+      expect(mockPushLocalGame).toHaveBeenCalledTimes(1)
       expect(mockHashSaveFolder).not.toHaveBeenCalled()
       expect(mockRemoveLocalCache).toHaveBeenCalledWith('vn-cached')
       expect(existsSync(gameDir)).toBe(false)
       expect(existsSync(join(externalSaveDir, 'save.dat'))).toBe(true)
+
+      // Cached archive entry must refuse without pushing or deleting
+      const archiveDir = join(workDir, 'cached-archive-vn')
+      await mkdir(archiveDir, { recursive: true })
+      await writeFile(join(archiveDir, 'game.exe'), Buffer.alloc(100))
+      mockPushLocalGame.mockClear()
+      mockRemoveLocalCache.mockClear()
+      mockGames = [
+        makeVnGame({
+          app_name: 'vn-cached-archive',
+          title: 'Cached Archive VN',
+          install: {
+            platform: 'Windows',
+            is_dlc: false,
+            install_path: archiveDir
+          },
+          shorekeeper: {
+            id: 'sk-cached-archive',
+            relativePath: 'Cached Archive.zip',
+            isArchive: true,
+            sizeBytes: 100,
+            mode: 'cached',
+            lastSyncedAt: daysAgoIso(15)
+          }
+        })
+      ]
+      const archRes = await offloadGame('vn-cached-archive')
+      expect(archRes.status).toBe('error')
+      if (archRes.status === 'error') {
+        expect(archRes.error).toMatch(/archive/i)
+      }
+      expect(mockPushLocalGame).not.toHaveBeenCalled()
+      expect(mockRemoveLocalCache).not.toHaveBeenCalled()
+      expect(existsSync(join(archiveDir, 'game.exe'))).toBe(true)
+    })
+
+    it('refuses offload when folder is on a network FS although smbMountPath differs, and re-checks before deletion', async () => {
+      const altMountDir = join(workDir, 'other-mnt', 'NetworkVN')
+      await mkdir(altMountDir, { recursive: true })
+      await writeFile(join(altMountDir, 'game.exe'), Buffer.alloc(128))
+
+      mockGames = [
+        makeVnGame({
+          app_name: 'vn-netfs-offload',
+          title: 'Network FS VN',
+          install: {
+            platform: 'Windows',
+            is_dlc: false,
+            install_path: altMountDir
+          },
+          shorekeeper: {
+            id: 'sk-netfs-offload',
+            relativePath: 'NetworkVN',
+            isArchive: false,
+            sizeBytes: 128,
+            mode: 'cached',
+            lastSyncedAt: daysAgoIso(10)
+          }
+        })
+      ]
+
+      const spy = jest
+        .spyOn(networkFilesystemDetector, 'isNetworkFilesystem')
+        .mockResolvedValueOnce(true)
+      const preflightRes = await offloadGame('vn-netfs-offload')
+      spy.mockRestore()
+      expect(preflightRes.status).toBe('error')
+      if (preflightRes.status === 'error') {
+        expect(preflightRes.step).toBe('preflight')
+        expect(preflightRes.error).toMatch(/network filesystem/i)
+      }
+      expect(mockRemoveLocalCache).not.toHaveBeenCalled()
+      expect(existsSync(join(altMountDir, 'game.exe'))).toBe(true)
+
+      // Pass preflight, then fail the pre-delete re-check right before removal
+      mockFetchManifest.mockResolvedValueOnce({
+        id: 'sk-netfs-offload',
+        title: 'Network FS VN',
+        isArchive: false,
+        files: [{ relativePath: 'game.exe', size: 128, mtimeMs: Date.now() }]
+      })
+      const recheckSpy = jest
+        .spyOn(networkFilesystemDetector, 'isNetworkFilesystem')
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true)
+      const recheckRes = await offloadGame('vn-netfs-offload')
+      recheckSpy.mockRestore()
+      expect(recheckRes.status).toBe('error')
+      if (recheckRes.status === 'error') {
+        expect(recheckRes.step).toBe('removing-local')
+        expect(recheckRes.error).toMatch(/network filesystem/i)
+      }
+      expect(mockRemoveLocalCache).not.toHaveBeenCalled()
+      expect(existsSync(join(altMountDir, 'game.exe'))).toBe(true)
+    })
+
+    it('allows known OS/Heroic junk dot entries during verification', async () => {
+      const gameDir = join(workDir, 'allowed-junk-vn')
+      await mkdir(join(gameDir, '.Trash-1000'), { recursive: true })
+      await mkdir(join(gameDir, '.shorekeeper-dl-tmp'), { recursive: true })
+      await writeFile(join(gameDir, 'game.exe'), Buffer.alloc(128))
+      await writeFile(join(gameDir, '.DS_Store'), 'mac')
+      await writeFile(join(gameDir, '.directory'), 'kde')
+      await writeFile(join(gameDir, '._game.exe'), 'ad')
+      await writeFile(join(gameDir, '.heroic-meta'), 'h')
+      await writeFile(join(gameDir, '.Trash-1000', 'old'), 't')
+      await writeFile(join(gameDir, '.shorekeeper-dl-tmp', 'part'), 'p')
+
+      mockGames = [
+        makeVnGame({
+          app_name: 'vn-allowed-junk',
+          title: 'Allowed Junk VN',
+          install: {
+            platform: 'Windows',
+            is_dlc: false,
+            install_path: gameDir
+          },
+          shorekeeper: {
+            id: 'sk-allowed-junk',
+            relativePath: 'Allowed Junk VN',
+            isArchive: false,
+            sizeBytes: 128,
+            mode: 'cached',
+            lastSyncedAt: daysAgoIso(10)
+          }
+        })
+      ]
+      mockFetchManifest.mockResolvedValueOnce({
+        id: 'sk-allowed-junk',
+        title: 'Allowed Junk VN',
+        isArchive: false,
+        files: [{ relativePath: 'game.exe', size: 128, mtimeMs: Date.now() }]
+      })
+
+      const res = await offloadGame('vn-allowed-junk')
+      expect(res.status).toBe('done')
+    })
+
+    it('refuses offload when local folder is a symlink into smbMountPath', async () => {
+      const targetInMount = join(mockSmbMountPath, 'RealNasVN')
+      await mkdir(targetInMount, { recursive: true })
+      await writeFile(join(targetInMount, 'game.exe'), Buffer.alloc(128))
+      const symlinkDir = join(workDir, 'symlink-to-nas')
+      await symlink(targetInMount, symlinkDir)
+
+      mockGames = [
+        makeVnGame({
+          app_name: 'vn-symlink-nas',
+          title: 'Symlink NAS VN',
+          install: {
+            platform: 'Windows',
+            is_dlc: false,
+            install_path: symlinkDir
+          },
+          shorekeeper: {
+            id: 'sk-symlink-nas',
+            relativePath: 'RealNasVN',
+            isArchive: false,
+            sizeBytes: 128,
+            mode: 'cached',
+            lastSyncedAt: daysAgoIso(10)
+          }
+        })
+      ]
+      mockFetchManifest.mockResolvedValue({
+        id: 'sk-symlink-nas',
+        title: 'Symlink NAS VN',
+        isArchive: false,
+        files: [{ relativePath: 'game.exe', size: 128, mtimeMs: Date.now() }]
+      })
+
+      const res = await offloadGame('vn-symlink-nas')
+      expect(res.status).toBe('error')
+      if (res.status === 'error') {
+        expect(res.step).toBe('preflight')
+      }
+      expect(mockRemoveLocalCache).not.toHaveBeenCalled()
+      expect(existsSync(join(targetInMount, 'game.exe'))).toBe(true)
+    })
+
+    it('refuses offload for a folder named ..foo inside smbMountPath', async () => {
+      const dotDotDir = join(mockSmbMountPath, '..foo')
+      await mkdir(dotDotDir, { recursive: true })
+      await writeFile(join(dotDotDir, 'game.exe'), Buffer.alloc(128))
+
+      mockGames = [
+        makeVnGame({
+          app_name: 'vn-dotdot-nas',
+          title: 'DotDot NAS VN',
+          install: {
+            platform: 'Windows',
+            is_dlc: false,
+            install_path: dotDotDir
+          },
+          shorekeeper: {
+            id: 'sk-dotdot-nas',
+            relativePath: '..foo',
+            isArchive: false,
+            sizeBytes: 128,
+            mode: 'cached',
+            lastSyncedAt: daysAgoIso(10)
+          }
+        })
+      ]
+      mockFetchManifest.mockResolvedValue({
+        id: 'sk-dotdot-nas',
+        title: 'DotDot NAS VN',
+        isArchive: false,
+        files: [{ relativePath: 'game.exe', size: 128, mtimeMs: Date.now() }]
+      })
+
+      const res = await offloadGame('vn-dotdot-nas')
+      expect(res.status).toBe('error')
+      if (res.status === 'error') {
+        expect(res.step).toBe('preflight')
+      }
+      expect(mockRemoveLocalCache).not.toHaveBeenCalled()
+      expect(existsSync(join(dotDotDir, 'game.exe'))).toBe(true)
+    })
+
+    it('refuses offload when another installed game shares the same folder', async () => {
+      const sharedDir = join(workDir, 'Virgin Siblings')
+      await mkdir(sharedDir, { recursive: true })
+      await writeFile(join(sharedDir, 'jp.exe'), Buffer.alloc(128))
+      await writeFile(join(sharedDir, 'en.exe'), Buffer.alloc(128))
+
+      mockGames = [
+        makeVnGame({
+          app_name: 'virgin-siblings-jp',
+          title: 'Virgin Siblings JP',
+          install: {
+            platform: 'Windows',
+            is_dlc: false,
+            install_path: sharedDir,
+            executable: join(sharedDir, 'jp.exe')
+          },
+          shorekeeper: {
+            id: 'sk-vs-jp',
+            relativePath: 'Virgin Siblings',
+            isArchive: false,
+            sizeBytes: 256,
+            mode: 'cached',
+            lastSyncedAt: daysAgoIso(10)
+          }
+        }),
+        makeVnGame({
+          app_name: 'virgin-siblings-en',
+          title: 'Virgin Siblings EN',
+          install: {
+            platform: 'Windows',
+            is_dlc: false,
+            install_path: sharedDir,
+            executable: join(sharedDir, 'en.exe')
+          }
+        })
+      ]
+      mockFetchManifest.mockResolvedValue({
+        id: 'sk-vs-jp',
+        title: 'Virgin Siblings JP',
+        isArchive: false,
+        files: [
+          { relativePath: 'jp.exe', size: 128, mtimeMs: Date.now() },
+          { relativePath: 'en.exe', size: 128, mtimeMs: Date.now() }
+        ]
+      })
+
+      const res = await offloadGame('virgin-siblings-jp')
+      expect(res.status).toBe('error')
+      if (res.status === 'error') {
+        expect(res.step).toBe('preflight')
+      }
+      expect(mockRemoveLocalCache).not.toHaveBeenCalled()
+      expect(existsSync(join(sharedDir, 'en.exe'))).toBe(true)
+    })
+
+    it('fails verification when a same-size local file is newer than the server by more than 2 s', async () => {
+      const gameDir = join(workDir, 'newer-mtime-vn')
+      await mkdir(gameDir, { recursive: true })
+      const exePath = join(gameDir, 'game.exe')
+      await writeFile(exePath, Buffer.alloc(512))
+      const newerDate = new Date(Date.now() + 10_000)
+      await utimes(exePath, newerDate, newerDate)
+
+      mockGames = [
+        makeVnGame({
+          app_name: 'vn-newer-mtime',
+          title: 'Newer Mtime VN',
+          install: {
+            platform: 'Windows',
+            is_dlc: false,
+            install_path: gameDir
+          },
+          shorekeeper: {
+            id: 'sk-newer-mtime',
+            relativePath: 'Newer Mtime VN',
+            isArchive: false,
+            sizeBytes: 512,
+            mode: 'cached',
+            lastSyncedAt: daysAgoIso(10)
+          }
+        })
+      ]
+      mockPushLocalGame.mockResolvedValue({
+        status: 'done',
+        mode: 'cached',
+        uploadedFiles: 0,
+        skippedFiles: 1,
+        removedLocal: false
+      })
+      mockFetchManifest.mockResolvedValue({
+        id: 'sk-newer-mtime',
+        title: 'Newer Mtime VN',
+        isArchive: false,
+        files: [
+          { relativePath: 'game.exe', size: 512, mtimeMs: Date.now() - 5000 }
+        ]
+      })
+
+      const res = await offloadGame('vn-newer-mtime')
+      expect(res.status).toBe('error')
+      if (res.status === 'error') {
+        expect(res.step).toBe('verifying')
+        expect(res.error).toMatch(/newer/i)
+      }
+      expect(mockRemoveLocalCache).not.toHaveBeenCalled()
+      expect(existsSync(exePath)).toBe(true)
+    })
+
+    it('refuses offload verification when local folder has non-junk hidden dot files or folders', async () => {
+      const gameDir = join(workDir, 'dotfile-vn')
+      await mkdir(join(gameDir, '.renpy'), { recursive: true })
+      await writeFile(join(gameDir, 'game.exe'), Buffer.alloc(256))
+      await writeFile(join(gameDir, '.secret.sav'), Buffer.from('save'))
+      await writeFile(join(gameDir, '.renpy', 'persistent'), Buffer.from('p'))
+
+      mockGames = [
+        makeVnGame({
+          app_name: 'vn-dotfile',
+          title: 'Dotfile VN',
+          install: {
+            platform: 'Windows',
+            is_dlc: false,
+            install_path: gameDir
+          },
+          shorekeeper: {
+            id: 'sk-dotfile',
+            relativePath: 'Dotfile VN',
+            isArchive: false,
+            sizeBytes: 256,
+            mode: 'cached',
+            lastSyncedAt: daysAgoIso(10)
+          }
+        })
+      ]
+      mockPushLocalGame.mockResolvedValue({
+        status: 'done',
+        mode: 'cached',
+        uploadedFiles: 0,
+        skippedFiles: 1,
+        removedLocal: false
+      })
+      mockFetchManifest.mockResolvedValue({
+        id: 'sk-dotfile',
+        title: 'Dotfile VN',
+        isArchive: false,
+        files: [{ relativePath: 'game.exe', size: 256, mtimeMs: Date.now() }]
+      })
+
+      const res = await offloadGame('vn-dotfile')
+      expect(res.status).toBe('error')
+      if (res.status === 'error') {
+        expect(res.step).toBe('verifying')
+        expect(res.error).toMatch(/hidden/i)
+      }
+      expect(mockRemoveLocalCache).not.toHaveBeenCalled()
+      expect(existsSync(join(gameDir, '.secret.sav'))).toBe(true)
     })
   })
 })

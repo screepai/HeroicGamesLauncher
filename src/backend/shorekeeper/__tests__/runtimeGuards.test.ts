@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { GameInfo } from 'common/types'
@@ -91,10 +91,11 @@ jest.mock('backend/shorekeeper/backups', () => ({
 }))
 
 jest.mock('backend/shorekeeper/saves', () => ({
-  detectVnSaveFolder: () => Promise.resolve(null),
+  detectVnSaveFolder: jest.fn(() => Promise.resolve(null)),
+  forgetSaveSyncState: jest.fn(),
   getSafetyBackupDir: () => join(mockUserDataPath, 'safety'),
   hashSaveFolder: () => Promise.resolve('hash'),
-  syncShorekeeperSaves: () => Promise.resolve({ status: 'up-to-date' })
+  syncShorekeeperSaves: jest.fn(() => Promise.resolve({ status: 'up-to-date' }))
 }))
 
 jest.mock('backend/shorekeeper/sync', () => ({
@@ -128,8 +129,15 @@ import {
   removeShorekeeperLocalCache,
   switchShorekeeperGameToNasDirect
 } from '../install'
-import { guardedPushLocalGame } from '../ipc_handler'
+import { guardedPushLocalGame, guardedRemoveLocalCache } from '../ipc_handler'
 import { offloadGame } from '../offload'
+
+const mockedSaves = jest.mocked(
+  jest.requireMock<typeof import('../saves')>('../saves')
+)
+const mockedClient = jest.mocked(
+  jest.requireMock<typeof import('../client')>('../client')
+)
 
 describe('B3 runtime guards across Shorekeeper and gameFiles mutations', () => {
   let workDir = ''
@@ -138,6 +146,10 @@ describe('B3 runtime guards across Shorekeeper and gameFiles mutations', () => {
 
   beforeEach(async () => {
     resetGameRuntimeForTest()
+    mockedSaves.detectVnSaveFolder.mockResolvedValue(null)
+    jest
+      .requireMock('../saves')
+      .syncShorekeeperSaves.mockResolvedValue({ status: 'up-to-date' })
     mockSendFrontendMessage.mockClear()
     mockPushLocalGameToShorekeeper.mockReset()
 
@@ -324,6 +336,137 @@ describe('B3 runtime guards across Shorekeeper and gameFiles mutations', () => {
     expect(nasFetch).not.toHaveBeenCalled()
   })
 
+  it('missing cache folder still becomes remote or NAS direct', async () => {
+    await rm(gameDir, { recursive: true })
+    const result = await removeShorekeeperLocalCache('vn-b3')
+    expect(result).toEqual({ status: 'done', mode: 'nas-direct' })
+  })
+
+  it('keeps a newer different-size local file during install and forgets both save state ids', async () => {
+    const client = mockedClient
+    client.fetchShorekeeperManifest.mockResolvedValue({
+      id: 'sk-vn-b3',
+      title: 'Sample VN',
+      isArchive: false,
+      files: [
+        { relativePath: 'script.txt', size: 999, mtimeMs: Date.now() - 10000 }
+      ]
+    })
+    const transfers = await import('../transfers')
+    const download = jest
+      .spyOn(transfers, 'downloadFile')
+      .mockRejectedValue(new Error('must not download'))
+    const result = await installShorekeeperGameLocally('vn-b3')
+    expect(result.status).toBe('done')
+    expect(await readFile(join(gameDir, 'script.txt'), 'utf8')).toBe('hello')
+    expect(download).not.toHaveBeenCalled()
+    expect(mockedSaves.forgetSaveSyncState).toHaveBeenCalledWith([
+      'vn-b3',
+      'sk-vn-b3'
+    ])
+    download.mockRestore()
+  })
+
+  it('forgets both save state ids after local removal', async () => {
+    expect((await removeShorekeeperLocalCache('vn-b3')).status).toBe('done')
+    expect(existsSync(gameDir)).toBe(false)
+    expect(mockedSaves.forgetSaveSyncState).toHaveBeenCalledWith([
+      'vn-b3',
+      'sk-vn-b3'
+    ])
+  })
+
+  it('Remove local copy uses offload verification for non-archives and preserves files on failure', async () => {
+    mockPushLocalGameToShorekeeper.mockResolvedValue({
+      status: 'error',
+      error: 'verification unavailable'
+    })
+    const result = await guardedRemoveLocalCache('vn-b3')
+    expect(result).toEqual({
+      status: 'error',
+      error: 'verification unavailable'
+    })
+    expect(mockPushLocalGameToShorekeeper).toHaveBeenCalled()
+    expect(existsSync(join(gameDir, 'game.exe'))).toBe(true)
+  })
+
+  it.each([
+    'missing',
+    'conflict',
+    'error',
+    'backup failure',
+    'unknown save folder',
+    'success'
+  ])(
+    'Remove local archive requires manifest, safe save sync and verified backup: %s',
+    async (failure) => {
+      mockGames[0].shorekeeper!.isArchive = true
+      const client = mockedClient
+      const saves = mockedSaves
+      client.fetchShorekeeperManifest.mockResolvedValue({
+        id: 'sk-vn-b3',
+        title: 'Sample VN',
+        isArchive: true,
+        files:
+          failure === 'missing'
+            ? []
+            : [{ relativePath: 'archive.zip', size: 123, mtimeMs: Date.now() }]
+      })
+      saves.detectVnSaveFolder.mockResolvedValue(
+        failure === 'unknown save folder' ? null : join(gameDir, 'savedata')
+      )
+      await mkdir(join(gameDir, 'savedata'))
+      await writeFile(join(gameDir, 'savedata', 'slot.dat'), 'SAVE')
+      if (failure === 'error')
+        saves.syncShorekeeperSaves.mockResolvedValue({
+          status: 'error',
+          error: 'save sync failed'
+        })
+      if (failure === 'conflict')
+        saves.syncShorekeeperSaves.mockResolvedValue({
+          status: 'conflict',
+          localHash: 'local',
+          remoteMeta: {
+            appName: 'sk-vn-b3',
+            hash: 'remote',
+            sizeBytes: 123,
+            updatedAt: new Date().toISOString(),
+            deviceName: 'other'
+          }
+        })
+      if (failure === 'backup failure') {
+        await mkdir(join(mockUserDataPath, 'safety'), { recursive: true })
+        // A regular file blocks backup creation below this path.
+        await rm(join(mockUserDataPath, 'safety'), { recursive: true })
+        await writeFile(join(mockUserDataPath, 'safety'), 'block')
+      }
+      const result = await guardedRemoveLocalCache('vn-b3')
+      expect(result.status).toBe(failure === 'success' ? 'done' : 'error')
+      expect(existsSync(join(gameDir, 'savedata', 'slot.dat'))).toBe(
+        failure !== 'success'
+      )
+      if (failure === 'success') {
+        const { readdir } = await import('node:fs/promises')
+        const backups = await readdir(join(mockUserDataPath, 'safety'))
+        expect(backups).toHaveLength(1)
+        expect(
+          await readFile(
+            join(mockUserDataPath, 'safety', backups[0], 'slot.dat'),
+            'utf8'
+          )
+        ).toBe('SAVE')
+      }
+      expect(mockPushLocalGameToShorekeeper).not.toHaveBeenCalled()
+    }
+  )
+
+  it('Remove local copy with missing archive folder does not request server verification', async () => {
+    mockGames[0].shorekeeper!.isArchive = true
+    await rm(gameDir, { recursive: true })
+    expect((await guardedRemoveLocalCache('vn-b3')).status).toBe('done')
+    expect(mockedClient.fetchShorekeeperManifest).not.toHaveBeenCalled()
+  })
+
   it('B4: offloadGame emits gameRuntime.changed for offload steps and releases the lock on finish', async () => {
     const clientMod = jest.requireMock<{
       fetchShorekeeperManifest: jest.Mock
@@ -332,11 +475,12 @@ describe('B3 runtime guards across Shorekeeper and gameFiles mutations', () => {
       id: 'sk-vn-b3',
       isArchive: false,
       files: [
-        { relativePath: 'game.exe', size: 3 },
-        { relativePath: 'script.txt', size: 5 }
+        { relativePath: 'game.exe', size: 3, mtimeMs: Date.now() },
+        { relativePath: 'script.txt', size: 5, mtimeMs: Date.now() }
       ]
     })
 
+    mockPushLocalGameToShorekeeper.mockResolvedValue({ status: 'done' })
     const res = await offloadGame('vn-b3')
     expect(res.status).toBe('done')
 

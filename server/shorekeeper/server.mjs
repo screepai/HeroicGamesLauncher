@@ -6,6 +6,7 @@ import {
 } from 'node:crypto'
 import { createReadStream, createWriteStream, existsSync } from 'node:fs'
 import {
+  copyFile,
   lstat,
   mkdir,
   readdir,
@@ -1071,9 +1072,79 @@ export function createShorekeeperServer(options) {
 
   const metadataPath = path.join(dataDir, 'metadata.json')
   const savesDir = path.join(dataDir, 'saves')
+  const saveWriteQueues = new Map()
   const screenshotsDir = path.join(dataDir, 'screenshots')
   const screenshotsIndexPath = path.join(screenshotsDir, 'index.json')
   const backupsDir = path.join(dataDir, 'backups')
+
+  function serializeSaveWrite(appKey, fn) {
+    const prev = saveWriteQueues.get(appKey) || Promise.resolve()
+    const next = prev.then(fn, fn)
+    const cleanup = next.then(
+      () => {
+        if (saveWriteQueues.get(appKey) === cleanup) {
+          saveWriteQueues.delete(appKey)
+        }
+      },
+      () => {
+        if (saveWriteQueues.get(appKey) === cleanup) {
+          saveWriteQueues.delete(appKey)
+        }
+      }
+    )
+    saveWriteQueues.set(appKey, cleanup)
+    return next
+  }
+
+  async function receiveTempSaveZip(
+    req,
+    res,
+    tempPath,
+    maxBytes = 128 * 1024 * 1024
+  ) {
+    const hasher = createHash('sha256')
+    let sizeBytes = 0
+    const output = createWriteStream(tempPath, { flags: 'wx' })
+    try {
+      await pipeline(
+        req,
+        async function* (source) {
+          for await (const chunk of source) {
+            sizeBytes += chunk.length
+            if (sizeBytes > maxBytes) {
+              const err = new Error('Payload too large')
+              err.statusCode = 413
+              throw err
+            }
+            hasher.update(chunk)
+            yield chunk
+          }
+        },
+        output
+      )
+      if (!req.complete || res.destroyed) {
+        throw new Error('Upload interrupted')
+      }
+      return { hash: hasher.digest('hex'), sizeBytes }
+    } catch (error) {
+      await rm(tempPath, { force: true }).catch(() => {})
+      throw error
+    }
+  }
+
+  async function writeSaveJsonAtomic(targetPath, payload) {
+    const tempPath = path.join(
+      path.dirname(targetPath),
+      `.${path.basename(targetPath)}.${randomUUID()}.tmp`
+    )
+    try {
+      await writeFile(tempPath, JSON.stringify(payload, null, 2), 'utf8')
+      await rename(tempPath, targetPath)
+    } catch (error) {
+      await rm(tempPath, { force: true }).catch(() => {})
+      throw error
+    }
+  }
 
   function parseBackupFileName(rawName) {
     let decoded = ''
@@ -1500,29 +1571,131 @@ export function createShorekeeperServer(options) {
         }
 
         if (method === 'PUT') {
-          const existingMeta = await readJsonFile(metaFile, null)
           const baseHash = String(req.headers['x-base-hash'] || '')
           const force = url.searchParams.get('force') === '1'
-          if (!force && existingMeta?.hash && baseHash !== existingMeta.hash) {
+          const preMeta = await readJsonFile(metaFile, null)
+          if (!force && preMeta?.hash && baseHash !== preMeta.hash) {
             return sendJson(res, 409, {
               error: 'Save conflict',
-              remote: existingMeta
+              remote: preMeta
             })
           }
 
-          const zipBuffer = await readBodyBuffer(req, 128 * 1024 * 1024)
-          const hash = createHash('sha256').update(zipBuffer).digest('hex')
-          const nextMeta = {
-            appName: decodeURIComponent(saveMatch[1]),
-            hash,
-            sizeBytes: zipBuffer.length,
-            updatedAt: new Date().toISOString(),
-            deviceName
-          }
           await mkdir(savesDir, { recursive: true })
-          await writeFile(zipFile, zipBuffer)
-          await writeFile(metaFile, JSON.stringify(nextMeta, null, 2), 'utf8')
-          return sendJson(res, 200, nextMeta)
+          const tempZip = path.join(
+            savesDir,
+            `.${appKey}.${randomUUID()}.zip.tmp`
+          )
+          let tempZipMoved = false
+          try {
+            const { hash, sizeBytes } = await receiveTempSaveZip(
+              req,
+              res,
+              tempZip,
+              128 * 1024 * 1024
+            )
+            const result = await serializeSaveWrite(appKey, async () => {
+              const currentMeta = await readJsonFile(metaFile, null)
+              if (
+                !force &&
+                currentMeta?.hash &&
+                baseHash !== currentMeta.hash
+              ) {
+                return {
+                  status: 409,
+                  body: {
+                    error: 'Save conflict',
+                    remote: currentMeta
+                  }
+                }
+              }
+
+              const historyDir = path.join(savesDir, 'history', appKey)
+              let keptOldCopy = false
+              if (existsSync(zipFile)) {
+                const oldHash =
+                  typeof currentMeta?.hash === 'string' && currentMeta.hash
+                    ? currentMeta.hash
+                    : createHash('sha256')
+                        .update(await readFile(zipFile))
+                        .digest('hex')
+                if (oldHash !== hash) {
+                  const oldUpdatedAt =
+                    typeof currentMeta?.updatedAt === 'string' &&
+                    currentMeta.updatedAt
+                      ? currentMeta.updatedAt
+                      : (await stat(zipFile)).mtime.toISOString()
+                  const stamp = oldUpdatedAt.replace(/[:.]/g, '-')
+                  const historyFile = path.join(
+                    historyDir,
+                    `${stamp}-${oldHash.slice(0, 8)}.zip`
+                  )
+                  await mkdir(historyDir, { recursive: true })
+                  const historyTemp = path.join(
+                    historyDir,
+                    `.${appKey}.${randomUUID()}.zip.tmp`
+                  )
+                  try {
+                    await copyFile(zipFile, historyTemp)
+                    await rename(historyTemp, historyFile)
+                    keptOldCopy = true
+                  } catch (error) {
+                    await rm(historyTemp, { force: true }).catch(() => {})
+                    throw error
+                  }
+                }
+              }
+
+              const prevMs =
+                typeof currentMeta?.updatedAt === 'string'
+                  ? Date.parse(currentMeta.updatedAt)
+                  : Number.NaN
+              const nowMs = Date.now()
+              const nextMs =
+                !Number.isNaN(prevMs) && prevMs >= nowMs ? prevMs + 1 : nowMs
+              const nextMeta = {
+                appName: decodeURIComponent(saveMatch[1]),
+                hash,
+                sizeBytes,
+                updatedAt: new Date(nextMs).toISOString(),
+                deviceName
+              }
+
+              await rename(tempZip, zipFile)
+              tempZipMoved = true
+              await writeSaveJsonAtomic(metaFile, nextMeta)
+
+              if (keptOldCopy) {
+                const historyEntries = (
+                  await readdir(historyDir, { withFileTypes: true })
+                )
+                  .filter(
+                    (entry) =>
+                      entry.isFile() &&
+                      !entry.name.startsWith('.') &&
+                      entry.name.endsWith('.zip')
+                  )
+                  .map((entry) => entry.name)
+                  .sort()
+                while (historyEntries.length > 10) {
+                  const oldest = historyEntries.shift()
+                  if (oldest) {
+                    await rm(path.join(historyDir, oldest), { force: true })
+                  }
+                }
+              }
+
+              return { status: 200, body: nextMeta }
+            })
+            if (!res.destroyed && !res.headersSent) {
+              return sendJson(res, result.status, result.body)
+            }
+            return
+          } finally {
+            if (!tempZipMoved) {
+              await rm(tempZip, { force: true }).catch(() => {})
+            }
+          }
         }
       }
 
