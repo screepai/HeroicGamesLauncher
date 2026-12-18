@@ -348,9 +348,17 @@
             "title": "This folder is empty"
         },
         "history": {
+            "close": "Close history",
             "count_one": "{{count}} changes",
-            "count_other": "{{count}} changes"
+            "count_other": "{{count}} changes",
+            "empty": "Nothing has been changed yet.",
+            "note": "Replaced files are kept, so every change here can be undone.",
+            "title": "History",
+            "undoChanged": "Can’t undo this: these files changed since it was made.",
+            "undoing": "Undoing…",
+            "undone": "Undone"
         },
+        "historyButton": "History",
         "list": {
             "label": "Files"
         },
@@ -1000,8 +1008,10 @@
             "heightCm": "{{height}} cm",
             "hideSpoilers": "Hide spoilers",
             "loading": "Loading characters from VNDB…",
+            "loadingSlow": "VNDB is taking longer than usual to answer.",
             "nsfw": "NSFW",
             "readMore": "Read more",
+            "retry": "Retry",
             "revealNsfw": "Reveal NSFW portrait of {{name}}",
             "role": {
                 "appears": "Appears",
@@ -1068,6 +1078,7 @@
         "follow-game": "Follow game",
         "following": "Following the game",
         "loading": "Looking for a walkthrough…",
+        "loading-slow": "This is taking longer than usual. The guide site may be slow.",
         "mark-done": "Mark as done",
         "next": "Next",
         "no-routes": "This guide has no routes to show.",
