@@ -10,3 +10,5 @@ sign/
 signatures/version1/cla.json
 playwright-report
 pnpm-lock.yaml
+# Raw pages scraped from walkthrough sites (some Shift-JIS); must stay byte-exact
+src/backend/walkthrough/__tests__/fixtures/

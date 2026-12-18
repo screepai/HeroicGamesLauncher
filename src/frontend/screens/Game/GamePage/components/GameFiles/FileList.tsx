@@ -266,8 +266,11 @@ export default function FileList({
             <NameInput
               initial=""
               isDir
-              label={t('gameFiles.newFolder.label', 'New folder name')}
-              placeholder={t('gameFiles.newFolder.placeholder', 'Folder name')}
+              label={t('gameFiles.newFolderInput.label', 'New folder name')}
+              placeholder={t(
+                'gameFiles.newFolderInput.placeholder',
+                'Folder name'
+              )}
               validate={(name) => {
                 const problem = validateName(name, names)
                 return problem ? describeProblem(problem) : null

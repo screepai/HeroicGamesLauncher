@@ -395,6 +395,10 @@
             "tooLong": "That name is too long."
         },
         "newFolder": "New folder",
+        "newFolderInput": {
+            "label": "New folder name",
+            "placeholder": "Folder name"
+        },
         "openFileManager": "Open in file manager",
         "progress": "{{done}} of {{total}}",
         "reason": {
