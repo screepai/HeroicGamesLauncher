@@ -14,6 +14,7 @@ import * as VnCompatibility from './vnCompatibility'
 import * as VnEngine from './vnEngine'
 import * as Walkthrough from './walkthrough'
 import * as GameFiles from './gameFiles'
+import * as GameRuntime from './gameRuntime'
 import * as LocaleEmulator from './localeEmulator'
 import * as ImportExport from './importExport'
 import * as Steam from './steam'
@@ -35,6 +36,7 @@ export default {
   ...VnCompatibility,
   ...VnEngine,
   ...GameFiles,
+  ...GameRuntime,
   ...LocaleEmulator,
   ...Walkthrough,
   ...ImportExport,

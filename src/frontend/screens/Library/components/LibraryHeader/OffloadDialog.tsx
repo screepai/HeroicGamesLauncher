@@ -33,6 +33,8 @@ import {
 import { getIntlLocale } from 'frontend/helpers'
 import { describeShorekeeperError } from 'frontend/helpers/shorekeeperErrors'
 import ContextProvider from 'frontend/state/ContextProvider'
+import { runShorekeeperAction } from 'frontend/state/ShorekeeperTransfers'
+import { readGameRuntime } from 'frontend/screens/Game/useGameRuntime'
 import { useDisplayUnits } from 'frontend/state/DisplayUnits'
 import fallbackImage from 'frontend/assets/heroic_card.jpg'
 import {
@@ -272,9 +274,23 @@ export default function OffloadDialog({ onClose }: Props) {
           setStatus(item.appName, { state: 'skipped' })
           continue
         }
+        const runtime = await readGameRuntime(item.appName)
+        if (runtime.running) {
+          setStatus(item.appName, {
+            state: 'error',
+            step: 'preflight',
+            error: t('gameRuntime.running', 'Game is running')
+          })
+          continue
+        }
         setStatus(item.appName, { state: 'active', step: 'preflight' })
         try {
-          const result = await window.api.shorekeeper.offloadGame(item.appName)
+          // Tracked so the game's own page shows it busy for every step
+          const result = await runShorekeeperAction(
+            item.appName,
+            () => window.api.shorekeeper.offloadGame(item.appName),
+            'offload'
+          )
           setStatus(
             item.appName,
             resultToStatus(result, (raw) => describeShorekeeperError(raw, t))

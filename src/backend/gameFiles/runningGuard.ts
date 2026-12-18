@@ -1,38 +1,39 @@
 import type { GameInfo } from 'common/types'
-import { backendEvents } from 'backend/backend_events'
-import { getActiveSessionState } from 'backend/reading_log/sessionTracker'
-
-const runningGameApps = new Set<string>()
-
-backendEvents.on('gameStatusUpdate', ({ appName, status }) => {
-  if (status === 'playing' || status === 'launching') {
-    runningGameApps.add(appName)
-  } else if (status === 'done') {
-    runningGameApps.delete(appName)
-  }
-})
+import {
+  isGameRunning as isRuntimeGameRunning,
+  resetGameRuntimeForTest,
+  withGameOperation,
+  type GameOperationContext
+} from 'backend/gameRuntime'
 
 /**
- * Reuses the same running-game detection as `backend/reading_log/sessionTracker`
- * and `backend/shorekeeper/offload`.
+ * Delegates to the single backend game runtime registry.
  */
 export function isGameRunning(appName: string, game?: GameInfo): boolean {
-  const skId = game?.shorekeeper?.id
-  if (runningGameApps.has(appName) || (skId && runningGameApps.has(skId))) {
-    return true
-  }
+  return isRuntimeGameRunning(appName, game?.shorekeeper?.id)
+}
 
-  const activeSession = getActiveSessionState()
-  if (!activeSession) {
-    return false
+export async function withGameFileOperation<T>(
+  appName: string,
+  label: string,
+  fn: (ctx: GameOperationContext) => Promise<T>,
+  options?: {
+    game?: GameInfo
+    isRunningCheck?: (appName: string, game?: GameInfo) => boolean
+    lockToken?: symbol
   }
-
-  return (
-    activeSession.appName === appName ||
-    Boolean(skId && activeSession.appName === skId)
-  )
+): Promise<T> {
+  const checkRunning = options?.isRunningCheck ?? isGameRunning
+  if (checkRunning(appName, options?.game)) {
+    throw new Error('Cannot modify game files while the game is running')
+  }
+  return withGameOperation(appName, label, fn, {
+    title: options?.game?.title,
+    aliasIds: options?.game?.shorekeeper?.id,
+    lockToken: options?.lockToken
+  })
 }
 
 export function resetRunningGamesForTest(): void {
-  runningGameApps.clear()
+  resetGameRuntimeForTest()
 }

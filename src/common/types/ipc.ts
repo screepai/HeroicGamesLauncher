@@ -32,6 +32,7 @@ import type {
   LocalLibraryArchiveEntry,
   LocalLibraryArchiveExtractionProgress,
   LocalLibraryArchiveInfo,
+  LocalLibraryArchiveSpaceCheck,
   LocalLibraryWatchEntry,
   MoveGameArgs,
   MoveGameOutcome,
@@ -146,6 +147,7 @@ import type {
   GameFilesSource,
   GameFilesSourcesResponse
 } from './gameFiles'
+import type { GameRuntimeChangedEvent, GameRuntimeState } from './gameRuntime'
 import type {
   EnsureLocaleEmulatorResult,
   LocaleEmulatorProgress,
@@ -318,6 +320,16 @@ interface AsyncIPCFunctions {
     rootPath?: string
     selectedPaths: string[]
   }) => Promise<{ folderPath: string; title: string }>
+  /** How the last successful list/extract of this archive was unlocked. */
+  getLocalLibraryArchivePasswordSource: (
+    archivePath: string
+  ) => Promise<'saved' | 'entered' | null>
+  checkLocalLibraryArchiveSpace: (args: {
+    archivePath: string
+    password?: string
+    destinationDirectory?: string
+    selectedPaths?: string[]
+  }) => Promise<LocalLibraryArchiveSpaceCheck>
   cancelLocalLibraryArchiveExtraction: (archivePath: string) => Promise<boolean>
   deleteLocalLibraryArchive: (archivePath: string) => Promise<void>
   backupLocalLibraryMetadata: (
@@ -784,7 +796,12 @@ interface AsyncIPCFunctions {
     forceRefresh?: boolean
   }) => Promise<VndbCharactersResult>
   'readingLog.getSummary': () => Promise<ReadingSummary>
-  'readingLog.getSessions': () => Promise<ReadingSession[]>
+  'readingLog.getSessions': (options?: {
+    /** Inclusive epoch-ms lower bound on startedAt. */
+    since?: number
+    /** Most recent N matching sessions, returned oldest first. */
+    limit?: number
+  }) => Promise<ReadingSession[]>
   'readingLog.addManualSession': (args: {
     appName: string
     runner: Runner
@@ -917,6 +934,7 @@ interface AsyncIPCFunctions {
     relPath: string,
     source?: GameFilesSource
   ) => Promise<GameFilesOpenResponse>
+  'gameRuntime.get': (appName: string) => Promise<GameRuntimeState>
   'localeEmulator.ensure': () => Promise<EnsureLocaleEmulatorResult>
   'localeEmulator.status': () => Promise<LocaleEmulatorStatus>
   'vnEngine.detectForGame': (
@@ -1061,6 +1079,7 @@ interface AsyncIPCFunctions {
 }
 
 interface FrontendMessages {
+  'gameRuntime.changed': (state: GameRuntimeChangedEvent) => void
   'shorekeeper.offloadProgress': (progress: ShorekeeperOffloadProgress) => void
   'gameFiles.progress': (progress: GameFilesProgress) => void
   'walkthrough.liveRouteChanged': (route: WalkthroughLiveRoute | null) => void

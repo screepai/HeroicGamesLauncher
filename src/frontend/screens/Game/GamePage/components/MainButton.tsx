@@ -21,6 +21,7 @@ import type { ButtonVariant } from 'frontend/components/UI/Button'
 import useSetting from 'frontend/hooks/useSetting'
 import ContextProvider from 'frontend/state/ContextProvider'
 import { describeShorekeeperError } from 'frontend/helpers/shorekeeperErrors'
+import { useGameRuntime } from 'frontend/screens/Game/useGameRuntime'
 import {
   isShorekeeperTransferActive,
   runShorekeeperAction,
@@ -47,9 +48,12 @@ const MainButton = ({ gameInfo, handlePlay, handleInstall }: Props) => {
   const { t } = useTranslation('gamepage')
   const { is } = useContext(GameContext)
   const { refreshLibrary, showDialogModal } = useContext(ContextProvider)
-  const shorekeeperBusy = useShorekeeperTransfers((state) =>
+  const transferBusy = useShorekeeperTransfers((state) =>
     isShorekeeperTransferActive(state, gameInfo.app_name)
   )
+  // A backend operation (offload, cache removal…) also holds the game
+  const runtime = useGameRuntime(gameInfo.app_name)
+  const shorekeeperBusy = transferBusy || runtime.operation !== null
   const [verboseLogs, setVerboseLogs] = useSetting('verboseLogs', true)
   const is_installed = gameInfo.is_installed
   const disabledPlayButtons =

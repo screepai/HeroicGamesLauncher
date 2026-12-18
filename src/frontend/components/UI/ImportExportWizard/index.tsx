@@ -103,6 +103,9 @@ export default function ImportExportWizard({
       setStep(0)
       setFilePath('')
       setValidation(null)
+      setValidating(false)
+      setApplying(false)
+      setWineBusy(false)
       setValidateError(null)
       setApplyResult(null)
       setAppFilter('')
@@ -250,6 +253,7 @@ export default function ImportExportWizard({
 
   async function applyBackup() {
     if (!validation) return
+    const session = sessionRef.current
     setApplying(true)
     try {
       const overrides: PerGamePathOverride[] = []
@@ -277,9 +281,11 @@ export default function ImportExportWizard({
         perGameOverrides: overrides,
         includedWineVersions: Array.from(includedWineVersions)
       })
+      if (session !== sessionRef.current) return
       setApplyResult(result)
       setStep(6)
     } catch (err) {
+      if (session !== sessionRef.current) return
       setApplyResult({
         ok: false,
         stages: [],
@@ -290,7 +296,7 @@ export default function ImportExportWizard({
       })
       setStep(6)
     } finally {
-      setApplying(false)
+      if (session === sessionRef.current) setApplying(false)
     }
   }
 

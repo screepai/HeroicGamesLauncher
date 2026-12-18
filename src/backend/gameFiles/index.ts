@@ -28,7 +28,7 @@ import {
   type NasGameFilesProviderOptions
 } from './nasProvider'
 import { isInsideShorekeeperNasMount, naturalCompareNames } from './pathSafety'
-import { isGameRunning } from './runningGuard'
+import { isGameRunning, withGameFileOperation } from './runningGuard'
 
 const DEFAULT_SOURCES_TIMEOUT_MS = 5000
 
@@ -284,83 +284,101 @@ export async function applyNasGameFilesOpToLocal(
 
   const gameInfo = lookupGameInfo(appName, runner)
   const runningCheck = options?.localOverrides?.isRunningCheck ?? isGameRunning
-  if (runningCheck(appName, gameInfo)) {
-    return {
-      ok: false,
-      error: 'Cannot modify game files while the game is running'
-    }
-  }
-
-  const detailsRes = await nasResolved.provider.getCopyInOpDetails(nasOpId)
-  if (!detailsRes.ok) return detailsRes
-
-  const { destRelDir, writtenFiles, createdDirs } = detailsRes.details
-  if (writtenFiles.length === 0 && createdDirs.length === 0) {
-    return { ok: false, error: 'NAS operation wrote no files' }
-  }
-
-  const tempDir = await mkdtemp(
-    join(options?.tempRootDir ?? tmpdir(), 'heroic-gamefiles-apply-')
-  )
 
   try {
-    let targetDestRelDir = ''
-    let stripPrefix = ''
+    return await withGameFileOperation(
+      appName,
+      'Applying NAS changes to local copy',
+      async ({ token }) => {
+        const detailsRes =
+          await nasResolved.provider.getCopyInOpDetails(nasOpId)
+        if (!detailsRes.ok) return detailsRes
 
-    if (destRelDir) {
-      const prefix = `${destRelDir}/`
-      const allUnderDest =
-        writtenFiles.every((p) => p.startsWith(prefix)) &&
-        createdDirs.every((p) => p.startsWith(prefix))
-      if (allUnderDest) {
-        const localDest =
-          await localResolved.provider.resolveTargetPath(destRelDir)
-        if (localDest.ok) {
-          try {
-            const st = await lstat(localDest.absPath)
-            if (!st.isSymbolicLink() && st.isDirectory()) {
-              targetDestRelDir = destRelDir
-              stripPrefix = prefix
-            }
-          } catch {
-            // Fall back to copying relative to game root.
-          }
+        const { destRelDir, writtenFiles, createdDirs } = detailsRes.details
+        if (writtenFiles.length === 0 && createdDirs.length === 0) {
+          return { ok: false, error: 'NAS operation wrote no files' }
         }
-      }
-    }
 
-    const toTempRel = (rel: string): string =>
-      stripPrefix && rel.startsWith(stripPrefix)
-        ? rel.slice(stripPrefix.length)
-        : rel
+        const tempDir = await mkdtemp(
+          join(options?.tempRootDir ?? tmpdir(), 'heroic-gamefiles-apply-')
+        )
 
-    for (const dirRel of createdDirs) {
-      const rel = toTempRel(dirRel)
-      if (!rel) continue
-      await mkdir(join(tempDir, ...rel.split('/')), { recursive: true })
-    }
+        try {
+          let targetDestRelDir = ''
+          let stripPrefix = ''
 
-    for (const fileRel of writtenFiles) {
-      const rel = toTempRel(fileRel)
-      const localTempFile = join(tempDir, ...rel.split('/'))
-      await nasResolved.provider.downloadRawFile(fileRel, localTempFile)
-    }
+          if (destRelDir) {
+            const prefix = `${destRelDir}/`
+            const allUnderDest =
+              writtenFiles.every((p) => p.startsWith(prefix)) &&
+              createdDirs.every((p) => p.startsWith(prefix))
+            if (allUnderDest) {
+              const localDest =
+                await localResolved.provider.resolveTargetPath(destRelDir)
+              if (localDest.ok) {
+                try {
+                  const st = await lstat(localDest.absPath)
+                  if (!st.isSymbolicLink() && st.isDirectory()) {
+                    targetDestRelDir = destRelDir
+                    stripPrefix = prefix
+                  }
+                } catch {
+                  // Fall back to copying relative to game root.
+                }
+              }
+            }
+          }
 
-    const topEntries = await readdir(tempDir)
-    topEntries.sort(naturalCompareNames)
-    if (topEntries.length === 0) {
-      return { ok: false, error: 'No files downloaded from NAS operation' }
-    }
+          const toTempRel = (rel: string): string =>
+            stripPrefix && rel.startsWith(stripPrefix)
+              ? rel.slice(stripPrefix.length)
+              : rel
 
-    const sourcePaths = topEntries.map((name) => join(tempDir, name))
-    return await localResolved.provider.copyIn(sourcePaths, targetDestRelDir)
+          for (const dirRel of createdDirs) {
+            const rel = toTempRel(dirRel)
+            if (!rel) continue
+            await mkdir(join(tempDir, ...rel.split('/')), { recursive: true })
+          }
+
+          for (const fileRel of writtenFiles) {
+            const rel = toTempRel(fileRel)
+            const localTempFile = join(tempDir, ...rel.split('/'))
+            await nasResolved.provider.downloadRawFile(fileRel, localTempFile)
+          }
+
+          const topEntries = await readdir(tempDir)
+          topEntries.sort(naturalCompareNames)
+          if (topEntries.length === 0) {
+            return {
+              ok: false,
+              error: 'No files downloaded from NAS operation'
+            }
+          }
+
+          const sourcePaths = topEntries.map((name) => join(tempDir, name))
+          return await localResolved.provider.copyIn(
+            sourcePaths,
+            targetDestRelDir,
+            { lockToken: token }
+          )
+        } catch (error) {
+          return {
+            ok: false,
+            error: error instanceof Error ? error.message : String(error)
+          }
+        } finally {
+          await rm(tempDir, { recursive: true, force: true }).catch(
+            () => undefined
+          )
+        }
+      },
+      { game: gameInfo, isRunningCheck: runningCheck }
+    )
   } catch (error) {
     return {
       ok: false,
       error: error instanceof Error ? error.message : String(error)
     }
-  } finally {
-    await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
   }
 }
 

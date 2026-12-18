@@ -28,11 +28,19 @@
 
 .walkthrough__status {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-xs);
   margin: 0;
   font-size: var(--text-sm);
   color: var(--on-panel-muted);
+}
+
+.walkthrough__skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-height: 18rem;
 }
 
 .walkthrough__empty {

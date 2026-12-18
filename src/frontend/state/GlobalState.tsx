@@ -27,6 +27,8 @@ import { i18n, t, TFunction } from 'i18next'
 import { getStoredStringArray } from 'frontend/helpers/localStorage'
 import ContextProvider from './ContextProvider'
 import { clearInstallProgress } from './InstallProgress'
+import { RefreshCoalescer } from './refreshCoalescer'
+import { invalidateGameAvailability } from 'frontend/hooks/availabilityCache'
 
 import {
   configStore,
@@ -1386,6 +1388,7 @@ class GlobalState extends PureComponent<Props> {
       refreshingInTheBackground: true,
       sideloadedLibrary: applyGameOverrides(updatedSideload, overrides)
     }))
+    invalidateGameAvailability()
 
     if (currentLibraryLength !== epicLibrary.length) {
       window.api.logInfo('Force Update')
@@ -1393,13 +1396,31 @@ class GlobalState extends PureComponent<Props> {
     }
   }
 
-  refreshLibrary = async ({
+  private refreshQueue = new RefreshCoalescer<RefreshOptions['library']>()
+
+  // Requests made while a refresh runs are merged into one follow-up run.
+  refreshLibrary = async (options: RefreshOptions): Promise<void> => {
+    if (!this.refreshQueue.acquire(options, this.state.refreshing)) return
+    try {
+      let next: RefreshOptions | undefined = options
+      while (next) {
+        try {
+          await this.runLibraryRefresh(next)
+        } finally {
+          next = this.refreshQueue.release()
+        }
+      }
+    } catch (error) {
+      this.refreshQueue.reset()
+      throw error
+    }
+  }
+
+  runLibraryRefresh = async ({
     checkForUpdates,
     runInBackground = true,
     library = undefined
   }: RefreshOptions): Promise<void> => {
-    if (this.state.refreshing) return
-
     this.setState({
       refreshing: true,
       refreshingInTheBackground: runInBackground
@@ -1415,6 +1436,8 @@ class GlobalState extends PureComponent<Props> {
   }
 
   handleGameStatus = (event: GameStatus) => {
+    // An install, move or uninstall can change whether the game is on disk.
+    invalidateGameAvailability(event.appName)
     // IPC events can be batched. Each event must see the previous event's patch.
     let transition: ReturnType<typeof transitionGameStatus>
     this.setState(
@@ -1442,6 +1465,11 @@ class GlobalState extends PureComponent<Props> {
       gameUpdates = [],
       platform
     } = this.state
+
+    document.body.classList.toggle(
+      'disableAnimations',
+      this.state.disableAnimations
+    )
 
     // Re-apply the theme with the same fallback used on startup, so a stale
     // theme value ends up as the default theme in the selector as well.
@@ -1698,6 +1726,10 @@ class GlobalState extends PureComponent<Props> {
 
     const isRTL = RTL_LANGUAGES.includes(language)
     document.body.classList.toggle('isRTL', isRTL)
+    document.body.classList.toggle(
+      'disableAnimations',
+      this.state.disableAnimations
+    )
 
     storage.setItem('updates', JSON.stringify(gameUpdates))
     storage.setItem('sidebar_collapsed', JSON.stringify(sidebarCollapsed))

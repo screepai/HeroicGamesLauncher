@@ -113,16 +113,32 @@ import { isEnabled } from './storeManagers/legendary/eos_overlay/eos_overlay'
 import { stopAureliaDaemonOnExit } from './storeManagers/steam/aurelia'
 import { Game } from 'common/types/game_manager'
 import { getKnownFixesFor } from './known_fixes/utils'
+import {
+  registerLaunchRpcClient,
+  runLaunchSession,
+  type LaunchSessionHandle
+} from './launchSession'
 
-let powerDisplayId: number | null
+const launchEventCallback: (args: LaunchParams) => StatusPromise = async (
+  launchParams
+) => {
+  const { appName, runner } = launchParams
+  const gameInfo = libraryManagerMap[runner].getGame(appName).getGameInfo()
+  return runLaunchSession(
+    {
+      appName,
+      runner,
+      title: gameInfo.title,
+      aliasIds: gameInfo.shorekeeper?.id
+    },
+    async (session) => launchGameInSession(launchParams, session)
+  )
+}
 
-const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
-  appName,
-  launchArguments,
-  runner,
-  skipVersionCheck,
-  args
-}) => {
+const launchGameInSession = async (
+  { appName, launchArguments, runner, skipVersionCheck, args }: LaunchParams,
+  session: LaunchSessionHandle
+): StatusPromise => {
   const game = libraryManagerMap[runner].getGame(appName)
   const gameInfo = game.getGameInfo()
 
@@ -131,12 +147,6 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
     !existsSync(gameInfo.install.install_path)
   ) {
     await askForceUninstall(game)
-
-    sendGameStatusUpdate({
-      appName,
-      runner,
-      status: 'done'
-    })
 
     return { status: 'abort' }
   }
@@ -172,6 +182,7 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
 
   logInfo(`Launching ${title} (${appName})`, LogPrefix.Backend)
   registerScreenshotHotkey(gameInfo)
+  session.registerHotkeyCleanup(unregisterScreenshotHotkey)
 
   const skLaunchCfg = getShorekeeperConfig()
   if (
@@ -222,12 +233,11 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
   }
 
   // Prevent display from sleep
-  if (!powerDisplayId) {
-    logInfo('Preventing display from sleep', LogPrefix.Backend)
-    powerDisplayId = powerSaveBlocker.start('prevent-display-sleep')
-  }
+  logInfo('Preventing display from sleep', LogPrefix.Backend)
+  session.setPowerSaveBlocker(powerSaveBlocker.start('prevent-display-sleep'))
 
   const logWriter = await createGameLogWriter(appName, runner)
+  session.registerLogWriter(logWriter)
 
   if (!gameSettings.verboseLogs) {
     await logWriter.logWarning('IMPORTANT: Logs are disabled', {
@@ -254,14 +264,6 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
         `Was not possible to launch using ${gameSettings.wineVersion.name}`,
         LogPrefix.Backend
       )
-
-      sendGameStatusUpdate({
-        appName,
-        runner,
-        status: 'done'
-      })
-
-      await logWriter.close()
 
       return { status: 'error' }
     }
@@ -305,6 +307,33 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
     startedAt: startPlayingDate.getTime()
   })
 
+  session.registerReadingSessionFinisher(() => {
+    // Update playtime and last played date (excluding any paused time)
+    const finishedPlayingDate = new Date()
+    const endedSession = endActiveSession(
+      appName,
+      finishedPlayingDate.getTime()
+    )
+    const activeMs =
+      endedSession?.activeMs ??
+      Math.max(0, finishedPlayingDate.getTime() - startPlayingDate.getTime())
+    tsStore.set(`${appName}.lastPlayed`, finishedPlayingDate.toISOString())
+    // Playtime of this session in minutes
+    const sessionPlaytime = activeMs / 1000 / 60
+    const totalPlaytime =
+      sessionPlaytime + tsStore.get(`${appName}.totalPlayed`, 0)
+    tsStore.set(`${appName}.totalPlayed`, Math.floor(totalPlaytime))
+    recordReadingSession({
+      appName,
+      runner,
+      title: gameInfo.overrides?.title || gameInfo.title,
+      startedAt: startPlayingDate,
+      endedAt: finishedPlayingDate,
+      durationMinutes: sessionPlaytime
+    })
+    return { finishedPlayingDate, activeMs }
+  })
+
   const command = game.launch(
     logWriter,
     launchArguments,
@@ -312,9 +341,20 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
     skipVersionCheck
   )
 
+  let gogPresenceCleared = false
+  const clearGogPresence = async () => {
+    if (gogPresenceCleared) {
+      return
+    }
+    gogPresenceCleared = true
+    gogPresence.setCurrentGame('')
+    await gogPresence.setPresence()
+  }
+
   if (runner === 'gog') {
     gogPresence.setCurrentGame(appName)
     await gogPresence.setPresence()
+    session.registerCleanup(clearGogPresence)
   }
 
   let launchErrorMsg: string | undefined = undefined
@@ -332,42 +372,26 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
       return false
     })
     .finally(async () => {
-      unregisterScreenshotHotkey()
-      await runAfterLaunchScript(gameInfo, gameSettings, logWriter)
-      await logWriter.close()
+      session.unregisterHotkey()
+      // A failing after-launch script is logged, never allowed to skip the
+      // post-game steps below (playtime, save sync).
+      await runAfterLaunchScript(gameInfo, gameSettings, logWriter).catch(
+        (error) =>
+          logError(['After-launch script failed:', error], LogPrefix.Backend)
+      )
+      await session.closeLogWriter()
     })
 
   if (runner === 'gog') {
-    gogPresence.setCurrentGame('')
-    await gogPresence.setPresence()
+    await clearGogPresence()
   }
   // Stop display sleep blocker
-  if (powerDisplayId !== null && powerDisplayId !== undefined) {
-    logInfo('Stopping Display Power Saver Blocker', LogPrefix.Backend)
-    powerSaveBlocker.stop(powerDisplayId)
-    powerDisplayId = null
-  }
+  session.stopPowerSaveBlocker()
 
-  // Update playtime and last played date (excluding any paused time)
-  const finishedPlayingDate = new Date()
-  const endedSession = endActiveSession(appName, finishedPlayingDate.getTime())
-  const activeMs =
-    endedSession?.activeMs ??
-    Math.max(0, finishedPlayingDate.getTime() - startPlayingDate.getTime())
-  tsStore.set(`${appName}.lastPlayed`, finishedPlayingDate.toISOString())
-  // Playtime of this session in minutes
-  const sessionPlaytime = activeMs / 1000 / 60
-  const totalPlaytime =
-    sessionPlaytime + tsStore.get(`${appName}.totalPlayed`, 0)
-  tsStore.set(`${appName}.totalPlayed`, Math.floor(totalPlaytime))
-  recordReadingSession({
-    appName,
-    runner,
-    title: gameInfo.overrides?.title || gameInfo.title,
-    startedAt: startPlayingDate,
-    endedAt: finishedPlayingDate,
-    durationMinutes: sessionPlaytime
-  })
+  const { finishedPlayingDate, activeMs } = session.finishReadingSession<{
+    finishedPlayingDate: Date
+    activeMs: number
+  }>()!
 
   const effectivePlaytimeStart = new Date(
     finishedPlayingDate.getTime() - activeMs
@@ -457,12 +481,6 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
     sendGameStatusUpdate({
       appName,
       runner,
-      status: 'done'
-    })
-
-    sendGameStatusUpdate({
-      appName,
-      runner,
       status: 'syncing-saves'
     })
 
@@ -489,11 +507,7 @@ const launchEventCallback: (args: LaunchParams) => StatusPromise = async ({
     }
   }
 
-  sendGameStatusUpdate({
-    appName,
-    runner,
-    status: 'done'
-  })
+  session.sendDone()
 
   // Exit if we've been launched without UI
   if (isCLINoGui) {
@@ -681,6 +695,7 @@ async function prepareLaunch(
   let rpcClient = undefined
   if (globalSettings.discordRPC) {
     rpcClient = constructAndUpdateRPC(gameInfo)
+    registerLaunchRpcClient(gameInfo.app_name, rpcClient)
   }
 
   await logWriter.logInfo([
@@ -776,6 +791,7 @@ async function prepareLaunch(
   if (gameSettings.useGameMode) {
     gameModeBin = await searchForExecutableOnPath('gamemoderun')
     if (!gameModeBin) {
+      rpcClient?.destroy()
       return {
         success: false,
         failureReason:
@@ -2336,7 +2352,23 @@ async function runScriptForGame(
       reject(err)
     })
 
-    child.on('exit', () => {
+    child.on('exit', (code, signal) => {
+      if (code !== 0 && code !== null) {
+        reject(
+          new Error(
+            `The ${scriptStage}-launch script "${scriptPath}" exited with code ${code}`
+          )
+        )
+        return
+      }
+      if (signal) {
+        reject(
+          new Error(
+            `The ${scriptStage}-launch script "${scriptPath}" was terminated by signal ${signal}`
+          )
+        )
+        return
+      }
       resolve(true)
     })
   })

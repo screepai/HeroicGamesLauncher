@@ -279,6 +279,53 @@ describe('WalkthroughTab', () => {
     expect(screen.getByText('椎名雪')).toBeTruthy()
   })
 
+  it('drops a translate result that arrives after the guide changed', async () => {
+    const { api } = mockApi(walkthrough)
+    let resolveTranslate: (value: unknown) => void = () => undefined
+    api.walkthrough.translate.mockReturnValue(
+      new Promise((resolve) => {
+        resolveTranslate = resolve
+      })
+    )
+    render(<WalkthroughTab gameInfo={gameInfo} />)
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Translate to English' })
+    )
+    await waitFor(() => expect(api.walkthrough.translate).toHaveBeenCalled())
+
+    // Another guide replaces the one being translated
+    api.walkthrough.findForGame.mockResolvedValue({
+      ok: true,
+      entries: [],
+      selected: undefined,
+      walkthrough: {
+        ...walkthrough,
+        title: '別のゲーム',
+        url: 'https://seiya-saiga.com/game/other.html'
+      }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(await screen.findByText('別のゲーム')).toBeTruthy()
+
+    await act(async () => {
+      resolveTranslate({
+        ok: true,
+        walkthrough: {
+          ...walkthrough,
+          translated: true,
+          english: { 椎名雪: 'Yuki Shiina' }
+        }
+      })
+    })
+
+    expect(screen.getByText('別のゲーム')).toBeTruthy()
+    expect(screen.queryByText('Yuki Shiina')).toBeNull()
+    expect(
+      screen.getByRole('button', { name: 'Translate to English' })
+    ).toBeTruthy()
+  })
+
   it('shows the not-found message and the search field when no guide exists', async () => {
     mockApi(undefined)
     render(<WalkthroughTab gameInfo={gameInfo} />)

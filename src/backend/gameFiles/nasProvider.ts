@@ -30,7 +30,7 @@ import {
   resolveSafePath,
   validateSingleSegment
 } from './pathSafety'
-import { isGameRunning } from './runningGuard'
+import { isGameRunning, withGameFileOperation } from './runningGuard'
 
 const YIELD_EVERY = 64
 
@@ -151,11 +151,14 @@ export class NasGameFilesProvider implements GameFilesProvider {
     return encodeURIComponent(this.gameId)
   }
 
-  private ensureNotRunning(): string | null {
-    if (this.isRunningCheck(this.appName, this.gameInfo)) {
-      return 'Cannot modify game files while the game is running'
-    }
-    return null
+  private runGuardedMutation(
+    label: string,
+    fn: () => Promise<GameFilesOpResponse>
+  ): Promise<GameFilesOpResponse> {
+    return withGameFileOperation(this.appName, label, fn, {
+      game: this.gameInfo,
+      isRunningCheck: this.isRunningCheck
+    }).catch((error) => ({ ok: false, error: formatError(error) }))
   }
 
   private safeEmitProgress(progress: GameFilesProgress): void {
@@ -230,225 +233,225 @@ export class NasGameFilesProvider implements GameFilesProvider {
     sourcePaths: string[],
     destRelDir: string
   ): Promise<GameFilesOpResponse> {
-    const runningErr = this.ensureNotRunning()
-    if (runningErr) return { ok: false, error: runningErr }
-
-    if (!Array.isArray(sourcePaths) || sourcePaths.length === 0) {
-      return { ok: false, error: 'No source paths provided' }
-    }
-
-    let normalizedDestRelDir: string
-    try {
-      normalizedDestRelDir = normalizeRelPath(destRelDir, { allowEmpty: true })
-    } catch (error) {
-      return { ok: false, error: formatError(error) }
-    }
-
-    let plan: NasCopyPlan
-    try {
-      plan = await this.buildCopyPlan(sourcePaths, normalizedDestRelDir)
-    } catch (error) {
-      return { ok: false, error: formatError(error) }
-    }
-
-    const opId = createOpId()
-    const total = plan.filesToUpload.length
-    let done = 0
-
-    this.safeEmitProgress({
-      appName: this.appName,
-      source: 'nas',
-      opId,
-      done: 0,
-      total,
-      current: ''
-    })
-
-    try {
-      const stagedFiles: Array<{
-        relPath: string
-        size: number
-        sha256: string
-      }> = []
-
-      for (const file of plan.filesToUpload) {
-        const displayPath = joinRelPath(normalizedDestRelDir, file.relPath)
-        this.safeEmitProgress({
-          appName: this.appName,
-          source: 'nas',
-          opId,
-          done,
-          total,
-          current: displayPath
-        })
-
-        const { size, sha256 } = await hashFileWithSize(file.srcAbs)
-        const endpoint = `/api/games/${this.encodedGameId}/files/staging?op=${encodeURIComponent(opId)}&path=${encodeURIComponent(file.relPath)}`
-
-        const stream = createReadStream(file.srcAbs)
-        try {
-          const webStream = Readable.toWeb(stream)
-          const init = {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'application/octet-stream',
-              'Content-Length': String(size)
-            },
-            body: webStream as unknown as BodyInit,
-            duplex: 'half'
-          } as RequestInit
-
-          const stageRes = await this.requestJson<{
-            ok?: boolean
-            sha256?: string
-          }>(endpoint, init)
-
-          if (
-            stageRes &&
-            typeof stageRes.sha256 === 'string' &&
-            stageRes.sha256.toLowerCase() !== sha256
-          ) {
-            throw new Error(
-              `Uploaded file hash mismatch for ${file.relPath}; aborting commit`
-            )
-          }
-        } finally {
-          if (!stream.destroyed) {
-            stream.destroy()
-          }
-        }
-
-        stagedFiles.push({
-          relPath: file.relPath,
-          size,
-          sha256
-        })
-        done += 1
+    return this.runGuardedMutation('Copying NAS game files', async () => {
+      if (!Array.isArray(sourcePaths) || sourcePaths.length === 0) {
+        return { ok: false, error: 'No source paths provided' }
       }
+
+      let normalizedDestRelDir: string
+      try {
+        normalizedDestRelDir = normalizeRelPath(destRelDir, {
+          allowEmpty: true
+        })
+      } catch (error) {
+        return { ok: false, error: formatError(error) }
+      }
+
+      let plan: NasCopyPlan
+      try {
+        plan = await this.buildCopyPlan(sourcePaths, normalizedDestRelDir)
+      } catch (error) {
+        return { ok: false, error: formatError(error) }
+      }
+
+      const opId = createOpId()
+      const total = plan.filesToUpload.length
+      let done = 0
 
       this.safeEmitProgress({
         appName: this.appName,
         source: 'nas',
         opId,
-        done: total,
+        done: 0,
         total,
         current: ''
       })
 
-      const commitPayload = {
-        opId,
-        destRelDir: normalizedDestRelDir,
-        files: stagedFiles,
-        dirs: plan.dirsToCreate
-      }
+      try {
+        const stagedFiles: Array<{
+          relPath: string
+          size: number
+          sha256: string
+        }> = []
 
-      const rawOp = await this.requestJson<unknown>(
-        `/api/games/${this.encodedGameId}/files/commit`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(commitPayload)
+        for (const file of plan.filesToUpload) {
+          const displayPath = joinRelPath(normalizedDestRelDir, file.relPath)
+          this.safeEmitProgress({
+            appName: this.appName,
+            source: 'nas',
+            opId,
+            done,
+            total,
+            current: displayPath
+          })
+
+          const { size, sha256 } = await hashFileWithSize(file.srcAbs)
+          const endpoint = `/api/games/${this.encodedGameId}/files/staging?op=${encodeURIComponent(opId)}&path=${encodeURIComponent(file.relPath)}`
+
+          const stream = createReadStream(file.srcAbs)
+          try {
+            const webStream = Readable.toWeb(stream)
+            const init = {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/octet-stream',
+                'Content-Length': String(size)
+              },
+              body: webStream as unknown as BodyInit,
+              duplex: 'half'
+            } as RequestInit
+
+            const stageRes = await this.requestJson<{
+              ok?: boolean
+              sha256?: string
+            }>(endpoint, init)
+
+            if (
+              stageRes &&
+              typeof stageRes.sha256 === 'string' &&
+              stageRes.sha256.toLowerCase() !== sha256
+            ) {
+              throw new Error(
+                `Uploaded file hash mismatch for ${file.relPath}; aborting commit`
+              )
+            }
+          } finally {
+            if (!stream.destroyed) {
+              stream.destroy()
+            }
+          }
+
+          stagedFiles.push({
+            relPath: file.relPath,
+            size,
+            sha256
+          })
+          done += 1
         }
-      )
 
-      return { ok: true, op: this.extractOp(rawOp) }
-    } catch (error) {
-      return { ok: false, error: formatError(error) }
-    }
+        this.safeEmitProgress({
+          appName: this.appName,
+          source: 'nas',
+          opId,
+          done: total,
+          total,
+          current: ''
+        })
+
+        const commitPayload = {
+          opId,
+          destRelDir: normalizedDestRelDir,
+          files: stagedFiles,
+          dirs: plan.dirsToCreate
+        }
+
+        const rawOp = await this.requestJson<unknown>(
+          `/api/games/${this.encodedGameId}/files/commit`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(commitPayload)
+          }
+        )
+
+        return { ok: true, op: this.extractOp(rawOp) }
+      } catch (error) {
+        return { ok: false, error: formatError(error) }
+      }
+    })
   }
 
   async move(fromRel: string, toRelDir: string): Promise<GameFilesOpResponse> {
-    const runningErr = this.ensureNotRunning()
-    if (runningErr) return { ok: false, error: runningErr }
-
-    try {
-      const normalizedFrom = normalizeRelPath(fromRel, { allowEmpty: false })
-      const normalizedToDir = normalizeRelPath(toRelDir, { allowEmpty: true })
-      const rawOp = await this.requestJson<unknown>(
-        `/api/games/${this.encodedGameId}/files/move`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fromRel: normalizedFrom,
-            toRelDir: normalizedToDir
-          })
-        }
-      )
-      return { ok: true, op: this.extractOp(rawOp) }
-    } catch (error) {
-      return { ok: false, error: formatError(error) }
-    }
+    return this.runGuardedMutation('Moving NAS game files', async () => {
+      try {
+        const normalizedFrom = normalizeRelPath(fromRel, { allowEmpty: false })
+        const normalizedToDir = normalizeRelPath(toRelDir, { allowEmpty: true })
+        const rawOp = await this.requestJson<unknown>(
+          `/api/games/${this.encodedGameId}/files/move`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              fromRel: normalizedFrom,
+              toRelDir: normalizedToDir
+            })
+          }
+        )
+        return { ok: true, op: this.extractOp(rawOp) }
+      } catch (error) {
+        return { ok: false, error: formatError(error) }
+      }
+    })
   }
 
   async rename(rel: string, newName: string): Promise<GameFilesOpResponse> {
-    const runningErr = this.ensureNotRunning()
-    if (runningErr) return { ok: false, error: runningErr }
-
-    try {
-      const normalizedRel = normalizeRelPath(rel, { allowEmpty: false })
-      const validatedName = validateSingleSegment(newName, true)
-      const rawOp = await this.requestJson<unknown>(
-        `/api/games/${this.encodedGameId}/files/rename`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            rel: normalizedRel,
-            newName: validatedName
-          })
-        }
-      )
-      return { ok: true, op: this.extractOp(rawOp) }
-    } catch (error) {
-      return { ok: false, error: formatError(error) }
-    }
+    return this.runGuardedMutation('Renaming NAS game files', async () => {
+      try {
+        const normalizedRel = normalizeRelPath(rel, { allowEmpty: false })
+        const validatedName = validateSingleSegment(newName, true)
+        const rawOp = await this.requestJson<unknown>(
+          `/api/games/${this.encodedGameId}/files/rename`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              rel: normalizedRel,
+              newName: validatedName
+            })
+          }
+        )
+        return { ok: true, op: this.extractOp(rawOp) }
+      } catch (error) {
+        return { ok: false, error: formatError(error) }
+      }
+    })
   }
 
   async createFolder(
     relDir: string,
     name: string
   ): Promise<GameFilesOpResponse> {
-    const runningErr = this.ensureNotRunning()
-    if (runningErr) return { ok: false, error: runningErr }
-
-    try {
-      const normalizedDir = normalizeRelPath(relDir, { allowEmpty: true })
-      const validatedName = validateSingleSegment(name, true)
-      const rawOp = await this.requestJson<unknown>(
-        `/api/games/${this.encodedGameId}/files/mkdir`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            relDir: normalizedDir,
-            name: validatedName
-          })
-        }
-      )
-      return { ok: true, op: this.extractOp(rawOp) }
-    } catch (error) {
-      return { ok: false, error: formatError(error) }
-    }
+    return this.runGuardedMutation('Creating NAS game folder', async () => {
+      try {
+        const normalizedDir = normalizeRelPath(relDir, { allowEmpty: true })
+        const validatedName = validateSingleSegment(name, true)
+        const rawOp = await this.requestJson<unknown>(
+          `/api/games/${this.encodedGameId}/files/mkdir`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              relDir: normalizedDir,
+              name: validatedName
+            })
+          }
+        )
+        return { ok: true, op: this.extractOp(rawOp) }
+      } catch (error) {
+        return { ok: false, error: formatError(error) }
+      }
+    })
   }
 
   async undo(opId: string): Promise<GameFilesOpResponse> {
-    const runningErr = this.ensureNotRunning()
-    if (runningErr) return { ok: false, error: runningErr }
-
-    try {
-      const rawOp = await this.requestJson<unknown>(
-        `/api/games/${this.encodedGameId}/files/undo`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ opId })
+    return this.runGuardedMutation(
+      'Undoing NAS game file operation',
+      async () => {
+        try {
+          const rawOp = await this.requestJson<unknown>(
+            `/api/games/${this.encodedGameId}/files/undo`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ opId })
+            }
+          )
+          return { ok: true, op: this.extractOp(rawOp) }
+        } catch (error) {
+          return { ok: false, error: formatError(error) }
         }
-      )
-      return { ok: true, op: this.extractOp(rawOp) }
-    } catch (error) {
-      return { ok: false, error: formatError(error) }
-    }
+      }
+    )
   }
 
   async history(): Promise<GameFilesHistoryResponse> {

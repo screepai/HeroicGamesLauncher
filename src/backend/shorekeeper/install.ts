@@ -5,6 +5,11 @@ import { downloadFile, startTransfer } from './transfers'
 import { updateTransferredGame } from './sync'
 import type { ShorekeeperTransferProgress } from 'common/types/shorekeeper'
 import { heroicInstallPath } from 'backend/constants/paths'
+import {
+  GameBusyError,
+  withGameOperation,
+  withGameOperationSync
+} from 'backend/gameRuntime'
 import { sendFrontendMessage } from 'backend/ipc'
 import {
   extractLocalLibraryArchive,
@@ -95,201 +100,225 @@ export async function installShorekeeperGameLocally(
 
   const game = games[index]
   const sk = game.shorekeeper!
-  const cfg = getShorekeeperConfig()
-  const cacheRoot =
-    options?.destinationRoot ||
-    cfg.localCacheDir ||
-    join(heroicInstallPath, 'Shorekeeper')
-
   const transfer = startTransfer(appName)
   if (!transfer)
     return {
       status: 'error',
       error: 'A transfer is already running for this game'
     }
-  const { signal } = transfer
-  let downloadedBytes = 0
-  let totalBytes = 0
-  const progress = { appName, gameId: sk.id, title: game.title }
-  let stagingDir: string | undefined
   try {
-    emitProgress({
-      ...progress,
-      downloadedBytes,
-      totalBytes,
-      currentFile: '',
-      percent: 0,
-      status: 'downloading'
-    })
-    const connection = resolveShorekeeperConnection(override)
-    const manifest = await fetchShorekeeperManifest(sk.id, connection, signal)
-    totalBytes = manifest.files.reduce((sum, f) => sum + f.size, 0)
-    if (!manifest.files.length) throw new Error('Shorekeeper game has no files')
-    const destination = join(
-      cacheRoot,
-      ...sk.relativePath.split('/').filter(Boolean)
-    )
-    // Keep new installs hidden from catalog sync until every file is complete.
-    const targetDir =
-      sk.isArchive || !existsSync(destination)
-        ? join(cacheRoot, `.shorekeeper-dl-${sk.id}`)
-        : destination
-    if (targetDir !== destination) stagingDir = targetDir
-    await mkdir(targetDir, { recursive: true })
-    let lastPercent = -1
-    const advance = (currentFile: string, bytes: number) => {
-      downloadedBytes += bytes
-      const percent = totalBytes
-        ? Math.min(99, Math.round((downloadedBytes * 100) / totalBytes))
-        : 99
-      if (percent === lastPercent || signal.aborted) return
-      lastPercent = percent
-      emitProgress({
-        ...progress,
-        downloadedBytes,
-        totalBytes,
-        currentFile,
-        percent,
-        status: 'downloading'
-      })
-    }
-    await transfer.run(manifest.files, async (file) => {
-      const parts = file.relativePath.split(/[\\/]/)
-      if (parts.some((part) => !part || part === '..' || part === '.'))
-        throw new Error('Invalid manifest path')
-      const localFile = join(targetDir, ...parts)
-      await mkdir(dirname(localFile), { recursive: true })
-      const existing = await stat(localFile).catch(
-        (error: NodeJS.ErrnoException) => {
-          if (error.code !== 'ENOENT') throw error
-          return undefined
+    return await withGameOperation(
+      appName,
+      'Installing from Shorekeeper',
+      async ({ setLabel }) => {
+        const cfg = getShorekeeperConfig()
+        const cacheRoot =
+          options?.destinationRoot ||
+          cfg.localCacheDir ||
+          join(heroicInstallPath, 'Shorekeeper')
+
+        const { signal } = transfer
+        let downloadedBytes = 0
+        let totalBytes = 0
+        const progress = { appName, gameId: sk.id, title: game.title }
+        let stagingDir: string | undefined
+        try {
+          emitProgress({
+            ...progress,
+            downloadedBytes,
+            totalBytes,
+            currentFile: '',
+            percent: 0,
+            status: 'downloading'
+          })
+          const connection = resolveShorekeeperConnection(override)
+          const manifest = await fetchShorekeeperManifest(
+            sk.id,
+            connection,
+            signal
+          )
+          totalBytes = manifest.files.reduce((sum, f) => sum + f.size, 0)
+          if (!manifest.files.length)
+            throw new Error('Shorekeeper game has no files')
+          const destination = join(
+            cacheRoot,
+            ...sk.relativePath.split('/').filter(Boolean)
+          )
+          // Keep new installs hidden from catalog sync until every file is complete.
+          const targetDir =
+            sk.isArchive || !existsSync(destination)
+              ? join(cacheRoot, `.shorekeeper-dl-${sk.id}`)
+              : destination
+          if (targetDir !== destination) stagingDir = targetDir
+          await mkdir(targetDir, { recursive: true })
+          let lastPercent = -1
+          const advance = (currentFile: string, bytes: number) => {
+            downloadedBytes += bytes
+            const percent = totalBytes
+              ? Math.min(99, Math.round((downloadedBytes * 100) / totalBytes))
+              : 99
+            if (percent === lastPercent || signal.aborted) return
+            lastPercent = percent
+            emitProgress({
+              ...progress,
+              downloadedBytes,
+              totalBytes,
+              currentFile,
+              percent,
+              status: 'downloading'
+            })
+          }
+          await transfer.run(manifest.files, async (file) => {
+            const parts = file.relativePath.split(/[\\/]/)
+            if (parts.some((part) => !part || part === '..' || part === '.'))
+              throw new Error('Invalid manifest path')
+            const localFile = join(targetDir, ...parts)
+            await mkdir(dirname(localFile), { recursive: true })
+            const existing = await stat(localFile).catch(
+              (error: NodeJS.ErrnoException) => {
+                if (error.code !== 'ENOENT') throw error
+                return undefined
+              }
+            )
+            if (existing?.isFile() && existing.size === file.size) {
+              advance(file.relativePath, file.size)
+              return
+            }
+            await downloadFile({
+              connection,
+              signal,
+              endpoint: `/api/games/${encodeURIComponent(sk.id)}/file?path=${encodeURIComponent(file.relativePath)}`,
+              size: file.size,
+              path: localFile,
+              onChunk: (bytes) => advance(file.relativePath, bytes)
+            })
+          })
+          transfer.seal()
+          let finalFolder = destination
+          if (!manifest.isArchive && targetDir !== destination) {
+            await mkdir(dirname(destination), { recursive: true })
+            await rename(targetDir, destination)
+          }
+          if (manifest.isArchive && manifest.files[0]) {
+            setLabel('Extracting Shorekeeper archive')
+            emitProgress({
+              appName,
+              gameId: sk.id,
+              title: game.title,
+              downloadedBytes: totalBytes,
+              totalBytes,
+              currentFile: manifest.files[0].relativePath,
+              percent: 99,
+              status: 'extracting'
+            })
+            const archivePath = join(
+              targetDir,
+              ...manifest.files[0].relativePath.split('/').filter(Boolean)
+            )
+            const entries = await listLocalLibraryArchive(archivePath)
+            const destPath = join(cacheRoot, game.title)
+            if (existsSync(destPath)) {
+              await rm(destPath, { recursive: true, force: true })
+            }
+            const extracted = await extractLocalLibraryArchive({
+              archivePath,
+              cleanupPath: targetDir,
+              destinationDirectory: cacheRoot,
+              destinationName: game.title,
+              selectedPaths: entries.map((entry) => entry.path)
+            })
+            finalFolder = extracted.folderPath
+          }
+
+          let executableRelPath = sk.executableRelPath
+          let executablePath = executableRelPath
+            ? join(finalFolder, ...executableRelPath.split('/').filter(Boolean))
+            : undefined
+          if (!executablePath || !existsSync(executablePath)) {
+            const found = await findInstalledExecutable(finalFolder)
+            if (found) {
+              executableRelPath = found
+              executablePath = join(finalFolder, ...found.split('/'))
+            }
+          }
+
+          updateTransferredGame(appName, (current) => ({
+            ...current,
+            is_installed: true,
+            canRunOffline: true,
+            folder_name: finalFolder,
+            install: {
+              ...current.install,
+              install_path: finalFolder,
+              executable:
+                executablePath && existsSync(executablePath)
+                  ? executablePath
+                  : current.install.executable
+            },
+            shorekeeper: {
+              ...sk,
+              executableRelPath,
+              mode: 'cached',
+              lastSyncedAt: new Date().toISOString()
+            }
+          }))
+
+          emitProgress({
+            appName,
+            gameId: sk.id,
+            title: game.title,
+            downloadedBytes: totalBytes,
+            totalBytes,
+            currentFile: '',
+            percent: 100,
+            status: 'done'
+          })
+          logInfo(
+            `Cached Shorekeeper game locally: ${game.title}`,
+            LogPrefix.Backend
+          )
+          return { status: 'done', installPath: finalFolder }
+        } catch (error) {
+          if (transfer.cancelled) {
+            // Drop this run's hidden download folder; the library entry is untouched.
+            if (stagingDir)
+              await rm(stagingDir, { recursive: true, force: true })
+            emitProgress({
+              ...progress,
+              downloadedBytes,
+              totalBytes,
+              currentFile: '',
+              percent: 0,
+              status: 'cancelled'
+            })
+            return { status: 'cancelled' }
+          }
+          const message = error instanceof Error ? error.message : String(error)
+          logError(
+            ['Failed to install Shorekeeper game locally:', message],
+            LogPrefix.Backend
+          )
+          emitProgress({
+            appName,
+            gameId: sk.id,
+            title: game.title,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            currentFile: '',
+            percent: 0,
+            status: 'error',
+            error: message
+          })
+          return { status: 'error', error: message }
         }
-      )
-      if (existing?.isFile() && existing.size === file.size) {
-        advance(file.relativePath, file.size)
-        return
-      }
-      await downloadFile({
-        connection,
-        signal,
-        endpoint: `/api/games/${encodeURIComponent(sk.id)}/file?path=${encodeURIComponent(file.relativePath)}`,
-        size: file.size,
-        path: localFile,
-        onChunk: (bytes) => advance(file.relativePath, bytes)
-      })
-    })
-    transfer.seal()
-    let finalFolder = destination
-    if (!manifest.isArchive && targetDir !== destination) {
-      await mkdir(dirname(destination), { recursive: true })
-      await rename(targetDir, destination)
-    }
-    if (manifest.isArchive && manifest.files[0]) {
-      emitProgress({
-        appName,
-        gameId: sk.id,
-        title: game.title,
-        downloadedBytes: totalBytes,
-        totalBytes,
-        currentFile: manifest.files[0].relativePath,
-        percent: 99,
-        status: 'extracting'
-      })
-      const archivePath = join(
-        targetDir,
-        ...manifest.files[0].relativePath.split('/').filter(Boolean)
-      )
-      const entries = await listLocalLibraryArchive(archivePath)
-      const destPath = join(cacheRoot, game.title)
-      if (existsSync(destPath)) {
-        await rm(destPath, { recursive: true, force: true })
-      }
-      const extracted = await extractLocalLibraryArchive({
-        archivePath,
-        cleanupPath: targetDir,
-        destinationDirectory: cacheRoot,
-        destinationName: game.title,
-        selectedPaths: entries.map((entry) => entry.path)
-      })
-      finalFolder = extracted.folderPath
-    }
-
-    let executableRelPath = sk.executableRelPath
-    let executablePath = executableRelPath
-      ? join(finalFolder, ...executableRelPath.split('/').filter(Boolean))
-      : undefined
-    if (!executablePath || !existsSync(executablePath)) {
-      const found = await findInstalledExecutable(finalFolder)
-      if (found) {
-        executableRelPath = found
-        executablePath = join(finalFolder, ...found.split('/'))
-      }
-    }
-
-    updateTransferredGame(appName, (current) => ({
-      ...current,
-      is_installed: true,
-      canRunOffline: true,
-      folder_name: finalFolder,
-      install: {
-        ...current.install,
-        install_path: finalFolder,
-        executable:
-          executablePath && existsSync(executablePath)
-            ? executablePath
-            : current.install.executable
       },
-      shorekeeper: {
-        ...sk,
-        executableRelPath,
-        mode: 'cached',
-        lastSyncedAt: new Date().toISOString()
-      }
-    }))
-
-    emitProgress({
-      appName,
-      gameId: sk.id,
-      title: game.title,
-      downloadedBytes: totalBytes,
-      totalBytes,
-      currentFile: '',
-      percent: 100,
-      status: 'done'
-    })
-    logInfo(`Cached Shorekeeper game locally: ${game.title}`, LogPrefix.Backend)
-    return { status: 'done', installPath: finalFolder }
-  } catch (error) {
-    if (transfer.cancelled) {
-      // Drop this run's hidden download folder; the library entry is untouched.
-      if (stagingDir) await rm(stagingDir, { recursive: true, force: true })
-      emitProgress({
-        ...progress,
-        downloadedBytes,
-        totalBytes,
-        currentFile: '',
-        percent: 0,
-        status: 'cancelled'
-      })
-      return { status: 'cancelled' }
-    }
-    const message = error instanceof Error ? error.message : String(error)
-    logError(
-      ['Failed to install Shorekeeper game locally:', message],
-      LogPrefix.Backend
+      { title: game.title, aliasIds: sk.id }
     )
-    emitProgress({
-      appName,
-      gameId: sk.id,
-      title: game.title,
-      downloadedBytes: 0,
-      totalBytes: 0,
-      currentFile: '',
-      percent: 0,
-      status: 'error',
-      error: message
-    })
-    return { status: 'error', error: message }
+  } catch (error) {
+    if (error instanceof GameBusyError) {
+      return { status: 'error', error: error.message }
+    }
+    throw error
   } finally {
     transfer.finish()
   }
@@ -307,60 +336,78 @@ export function switchShorekeeperGameToNasDirect(appName: string): {
   }
   const game = games[index]
   const sk = game.shorekeeper!
-  const cfg = getShorekeeperConfig()
-  if (!cfg.smbMountPath) {
-    return {
-      status: 'error',
-      error: 'Configure your Shorekeeper SMB/NFS mount path in Settings first'
-    }
-  }
-  if (sk.isArchive) {
-    return {
-      status: 'error',
-      error: 'Archived games must be downloaded/extracted locally first'
-    }
-  }
+  try {
+    return withGameOperationSync(
+      appName,
+      'Switching to NAS direct play',
+      () => {
+        const cfg = getShorekeeperConfig()
+        if (!cfg.smbMountPath) {
+          return {
+            status: 'error',
+            error:
+              'Configure your Shorekeeper SMB/NFS mount path in Settings first'
+          }
+        }
+        if (sk.isArchive) {
+          return {
+            status: 'error',
+            error: 'Archived games must be downloaded/extracted locally first'
+          }
+        }
 
-  const mountedDir = join(
-    cfg.smbMountPath,
-    ...sk.relativePath.split('/').filter(Boolean)
-  )
-  if (!existsSync(mountedDir)) {
-    return {
-      status: 'error',
-      error: `NAS path not reachable: ${mountedDir}`
-    }
-  }
+        const mountedDir = join(
+          cfg.smbMountPath,
+          ...sk.relativePath.split('/').filter(Boolean)
+        )
+        if (!existsSync(mountedDir)) {
+          return {
+            status: 'error',
+            error: `NAS path not reachable: ${mountedDir}`
+          }
+        }
 
-  const executablePath = sk.executableRelPath
-    ? join(mountedDir, ...sk.executableRelPath.split('/').filter(Boolean))
-    : undefined
+        const executablePath = sk.executableRelPath
+          ? join(mountedDir, ...sk.executableRelPath.split('/').filter(Boolean))
+          : undefined
 
-  games[index] = {
-    ...game,
-    is_installed: true,
-    canRunOffline: false,
-    folder_name: mountedDir,
-    install: {
-      ...game.install,
-      install_path: mountedDir,
-      executable:
-        executablePath && existsSync(executablePath)
-          ? executablePath
-          : game.install.executable
-    },
-    shorekeeper: {
-      ...sk,
-      mode: 'nas-direct',
-      lastSyncedAt: new Date().toISOString()
+        games[index] = {
+          ...game,
+          is_installed: true,
+          canRunOffline: false,
+          folder_name: mountedDir,
+          install: {
+            ...game.install,
+            install_path: mountedDir,
+            executable:
+              executablePath && existsSync(executablePath)
+                ? executablePath
+                : game.install.executable
+          },
+          shorekeeper: {
+            ...sk,
+            mode: 'nas-direct',
+            lastSyncedAt: new Date().toISOString()
+          }
+        }
+        sideloadLibraryStore.set('games', games)
+        sendFrontendMessage('refreshLibrary', 'sideload')
+        return { status: 'done', installPath: mountedDir }
+      },
+      { title: game.title, aliasIds: sk.id }
+    )
+  } catch (error) {
+    if (error instanceof GameBusyError) {
+      return { status: 'error', error: error.message }
     }
+    throw error
   }
-  sideloadLibraryStore.set('games', games)
-  sendFrontendMessage('refreshLibrary', 'sideload')
-  return { status: 'done', installPath: mountedDir }
 }
 
-export async function removeShorekeeperLocalCache(appName: string): Promise<{
+export async function removeShorekeeperLocalCache(
+  appName: string,
+  options?: { lockToken?: symbol }
+): Promise<{
   status: 'done' | 'error'
   mode?: 'nas-direct' | 'remote'
   error?: string
@@ -373,81 +420,106 @@ export async function removeShorekeeperLocalCache(appName: string): Promise<{
 
   const game = games[index]
   const sk = game.shorekeeper!
-  if (sk.mode !== 'cached') {
-    return {
-      status: 'error',
-      error: 'This game does not have a local Shorekeeper cache copy'
-    }
-  }
-
-  const cfg = getShorekeeperConfig()
-  const localDir =
-    game.install.install_path?.trim() ||
-    game.folder_name?.trim() ||
-    (game.install.executable ? dirname(game.install.executable) : '')
-
-  if (!localDir) {
-    return { status: 'error', error: 'Local cache folder path is unknown' }
-  }
-
-  const normalizedLocal = localDir.replace(/\\/g, '/').replace(/\/+$/, '')
-  const normalizedSmb = cfg.smbMountPath.replace(/\\/g, '/').replace(/\/+$/, '')
-  if (
-    normalizedSmb &&
-    (normalizedLocal.toLowerCase() === normalizedSmb.toLowerCase() ||
-      normalizedLocal
-        .toLowerCase()
-        .startsWith(`${normalizedSmb.toLowerCase()}/`))
-  ) {
-    return {
-      status: 'error',
-      error: 'Refusing to delete files inside the Shorekeeper NAS share mount'
-    }
-  }
-
   try {
-    if (existsSync(localDir)) {
-      await rm(localDir, { recursive: true, force: true })
-    }
+    return await withGameOperation(
+      appName,
+      'Removing local cache',
+      async () => {
+        if (sk.mode !== 'cached') {
+          return {
+            status: 'error',
+            error: 'This game does not have a local Shorekeeper cache copy'
+          }
+        }
+
+        const cfg = getShorekeeperConfig()
+        const localDir =
+          game.install.install_path?.trim() ||
+          game.folder_name?.trim() ||
+          (game.install.executable ? dirname(game.install.executable) : '')
+
+        if (!localDir) {
+          return {
+            status: 'error',
+            error: 'Local cache folder path is unknown'
+          }
+        }
+
+        const normalizedLocal = localDir.replace(/\\/g, '/').replace(/\/+$/, '')
+        const normalizedSmb = cfg.smbMountPath
+          .replace(/\\/g, '/')
+          .replace(/\/+$/, '')
+        if (
+          normalizedSmb &&
+          (normalizedLocal.toLowerCase() === normalizedSmb.toLowerCase() ||
+            normalizedLocal
+              .toLowerCase()
+              .startsWith(`${normalizedSmb.toLowerCase()}/`))
+        ) {
+          return {
+            status: 'error',
+            error:
+              'Refusing to delete files inside the Shorekeeper NAS share mount'
+          }
+        }
+
+        try {
+          if (existsSync(localDir)) {
+            await rm(localDir, { recursive: true, force: true })
+          }
+        } catch (error) {
+          return {
+            status: 'error',
+            error: error instanceof Error ? error.message : String(error)
+          }
+        }
+
+        // Re-evaluate whether NAS direct play is available, otherwise mark remote.
+        const nasDir =
+          cfg.smbMountPath && !sk.isArchive
+            ? join(
+                cfg.smbMountPath,
+                ...sk.relativePath.split('/').filter(Boolean)
+              )
+            : undefined
+        const nasExists = Boolean(nasDir && existsSync(nasDir))
+        const nasExe =
+          nasExists && nasDir && sk.executableRelPath
+            ? join(nasDir, ...sk.executableRelPath.split('/').filter(Boolean))
+            : undefined
+        const nextMode: 'nas-direct' | 'remote' = nasExists
+          ? 'nas-direct'
+          : 'remote'
+
+        updateTransferredGame(appName, (current) => ({
+          ...current,
+          is_installed: nasExists,
+          canRunOffline: false,
+          folder_name: nasExists ? nasDir : undefined,
+          install: {
+            ...current.install,
+            install_path: nasExists ? nasDir : undefined,
+            executable: nasExe && existsSync(nasExe) ? nasExe : undefined
+          },
+          shorekeeper: {
+            ...sk,
+            mode: nextMode,
+            lastSyncedAt: new Date().toISOString()
+          }
+        }))
+
+        logInfo(
+          `Removed local Shorekeeper cache for ${game.title} (now ${nextMode})`,
+          LogPrefix.Backend
+        )
+        return { status: 'done', mode: nextMode }
+      },
+      { title: game.title, aliasIds: sk.id, lockToken: options?.lockToken }
+    )
   } catch (error) {
-    return {
-      status: 'error',
-      error: error instanceof Error ? error.message : String(error)
+    if (error instanceof GameBusyError) {
+      return { status: 'error', error: error.message }
     }
+    throw error
   }
-
-  // Re-evaluate whether NAS direct play is available, otherwise mark remote.
-  const nasDir =
-    cfg.smbMountPath && !sk.isArchive
-      ? join(cfg.smbMountPath, ...sk.relativePath.split('/').filter(Boolean))
-      : undefined
-  const nasExists = Boolean(nasDir && existsSync(nasDir))
-  const nasExe =
-    nasExists && nasDir && sk.executableRelPath
-      ? join(nasDir, ...sk.executableRelPath.split('/').filter(Boolean))
-      : undefined
-  const nextMode: 'nas-direct' | 'remote' = nasExists ? 'nas-direct' : 'remote'
-
-  updateTransferredGame(appName, (current) => ({
-    ...current,
-    is_installed: nasExists,
-    canRunOffline: false,
-    folder_name: nasExists ? nasDir : undefined,
-    install: {
-      ...current.install,
-      install_path: nasExists ? nasDir : undefined,
-      executable: nasExe && existsSync(nasExe) ? nasExe : undefined
-    },
-    shorekeeper: {
-      ...sk,
-      mode: nextMode,
-      lastSyncedAt: new Date().toISOString()
-    }
-  }))
-
-  logInfo(
-    `Removed local Shorekeeper cache for ${game.title} (now ${nextMode})`,
-    LogPrefix.Backend
-  )
-  return { status: 'done', mode: nextMode }
 }

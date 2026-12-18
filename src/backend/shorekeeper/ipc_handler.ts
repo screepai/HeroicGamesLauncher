@@ -1,6 +1,12 @@
 import { cancelTransfer } from './transfers'
 import { mkdir } from 'node:fs/promises'
+import type {
+  ShorekeeperPushGameOptions,
+  ShorekeeperPushGameResult
+} from 'common/types/shorekeeper'
+import { GameBusyError, withGameOperation } from 'backend/gameRuntime'
 import { addHandler } from 'backend/ipc'
+import { libraryStore as sideloadLibraryStore } from 'backend/storeManagers/sideload/electronStores'
 import { openUrlOrFile } from 'backend/utils'
 import {
   extractShorekeeperArchiveOnServer,
@@ -74,8 +80,34 @@ addHandler('shorekeeper.extractOnServer', async (_event, args) =>
   extractShorekeeperArchiveOnServer(args)
 )
 
+export async function guardedPushLocalGame(
+  args: ShorekeeperPushGameOptions
+): Promise<ShorekeeperPushGameResult> {
+  const game = sideloadLibraryStore
+    .get('games', [])
+    .find((g) => g.app_name === args.appName)
+  try {
+    return await withGameOperation(
+      args.appName,
+      args.removeLocalAfterUpload
+        ? 'Uploading and removing local files'
+        : 'Uploading to Shorekeeper',
+      () => pushLocalGameToShorekeeper(args),
+      {
+        title: game?.title,
+        aliasIds: game?.shorekeeper?.id
+      }
+    )
+  } catch (error) {
+    if (error instanceof GameBusyError) {
+      return { status: 'error', error: error.message }
+    }
+    throw error
+  }
+}
+
 addHandler('shorekeeper.pushLocalGame', async (_event, args) =>
-  pushLocalGameToShorekeeper(args)
+  guardedPushLocalGame(args)
 )
 
 addHandler('shorekeeper.cancelTransfer', (_event, key) => cancelTransfer(key))

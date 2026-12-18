@@ -89,6 +89,13 @@
   color: var(--text-neutral-muted);
 }
 
+.shorekeeperPanel__busyReason {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  margin: 0;
+}
+
 .shorekeeperPanel__meta--error {
   color: var(--danger);
 }

@@ -26,6 +26,8 @@ import {
   Panel,
   TextInputField
 } from 'frontend/components/UI'
+import Skeleton from 'frontend/components/UI/Skeleton'
+import { useLongWait } from 'frontend/helpers/useLongWait'
 import PhoneLinkDialog from './walkthrough/PhoneLinkDialog'
 import WalkthroughRoutes from './walkthrough/WalkthroughRoutes'
 
@@ -64,8 +66,15 @@ function WalkthroughTab({ gameInfo }: Props) {
   const [phoneOpen, setPhoneOpen] = useState(false)
 
   const requestId = useRef(0)
+  const [loadAttempt, setLoadAttempt] = useState(0)
+  const slowLookup = useLongWait(phase === 'loading', loadAttempt)
+  // Tags every translate request: result is only applied while the counter and
+  // the guide URL still match, so a slow reply can't overwrite another guide.
+  const translateRequest = useRef({ id: 0, url: '' })
 
   const applyWalkthrough = useCallback((next: Walkthrough | null) => {
+    translateRequest.current = { id: translateRequest.current.id + 1, url: '' }
+    setTranslating(false)
     setWalkthrough(next)
     setShowOriginal(false)
     setTranslateError('')
@@ -118,6 +127,7 @@ function WalkthroughTab({ gameInfo }: Props) {
     void load(false)
     return () => {
       requestId.current += 1
+      translateRequest.current.id += 1
     }
   }, [load])
 
@@ -136,10 +146,16 @@ function WalkthroughTab({ gameInfo }: Props) {
 
   const translate = useCallback(async () => {
     if (!walkthrough || translating) return
+    const url = walkthrough.url
+    const id = translateRequest.current.id + 1
+    translateRequest.current = { id, url }
+    const isStale = () =>
+      translateRequest.current.id !== id || translateRequest.current.url !== url
     setTranslating(true)
     setTranslateError('')
     try {
-      const result = await window.api.walkthrough.translate(walkthrough.url)
+      const result = await window.api.walkthrough.translate(url)
+      if (isStale()) return
       if (result.ok) {
         setWalkthrough(result.walkthrough)
         setShowOriginal(false)
@@ -148,9 +164,11 @@ function WalkthroughTab({ gameInfo }: Props) {
       }
     } catch (err) {
       console.error(err)
-      setTranslateError(err instanceof Error ? err.message : String(err))
+      if (!isStale()) {
+        setTranslateError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setTranslating(false)
+      if (!isStale()) setTranslating(false)
     }
   }, [walkthrough, translating])
 
@@ -202,13 +220,43 @@ function WalkthroughTab({ gameInfo }: Props) {
   if (phase === 'loading') {
     return (
       <div className="walkthrough">
-        <p className="walkthrough__status" role="status">
+        <div
+          className="walkthrough__skeleton"
+          role="status"
+          aria-busy="true"
+          aria-label={t('walkthrough.loading', 'Looking for a walkthrough…')}
+        >
+          <Skeleton width="55%" height="1.6em" />
+          <Skeleton width="30%" height="0.9em" />
+          <Skeleton height="4.5em" radius="12px" />
+          <Skeleton height="4.5em" radius="12px" />
+          <Skeleton height="4.5em" radius="12px" />
+        </div>
+        <p className="walkthrough__status">
           <Icon
             glyph={LoaderCircle}
             size="md"
             className="walkthrough__spinner"
           />
-          {t('walkthrough.loading', 'Looking for a walkthrough…')}
+          {slowLookup
+            ? t(
+                'walkthrough.loading-slow',
+                'This is taking longer than usual. The guide site may be slow.'
+              )
+            : t('walkthrough.loading', 'Looking for a walkthrough…')}
+          {slowLookup && (
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<RefreshCw size={14} />}
+              onClick={() => {
+                setLoadAttempt((n) => n + 1)
+                void load(false)
+              }}
+            >
+              {t('walkthrough.retry', 'Retry')}
+            </Button>
+          )}
         </p>
       </div>
     )

@@ -43,6 +43,14 @@ import MoveDialog from './MoveDialog'
 import RowMenu, { type RowMenuItem } from './RowMenu'
 import type { GameFilesSourcesState } from './useGameFilesSources'
 import {
+  getRuntimeBusyReason,
+  useGameRuntime
+} from 'frontend/screens/Game/useGameRuntime'
+import {
+  getShorekeeperActionKind,
+  useShorekeeperTransfers
+} from 'frontend/state/ShorekeeperTransfers'
+import {
   MOVE_MIME,
   applySelection,
   baseName,
@@ -177,7 +185,19 @@ export default function GameFilesTab({
   const sheetRef = useRef<HTMLElement>(null)
   const historyButtonRef = useRef<HTMLButtonElement>(null)
 
-  const locked = gameRunning || runningHint
+  const runtime = useGameRuntime(appName)
+  const actionKind = useShorekeeperTransfers((state) =>
+    getShorekeeperActionKind(state, appName)
+  )
+  const operationReason =
+    runtime.operation !== null || actionKind === 'offload'
+      ? getRuntimeBusyReason(t, { ...runtime, running: false }, actionKind)
+      : null
+  const locked =
+    gameRunning || runningHint || runtime.running || operationReason !== null
+  const lockedText =
+    operationReason ??
+    t('gameFiles.runningNotice', 'Close the game to change its files')
   const blocked = locked || busy !== null || !sourceAvailable
   const entries = useMemo(() => listing?.entries ?? [], [listing])
 
@@ -826,9 +846,7 @@ export default function GameFilesTab({
       menu.rels.length === 1
         ? entries.find((entry) => entry.relPath === menu.rels[0])
         : undefined
-    const lockedTitle = locked
-      ? t('gameFiles.runningNotice', 'Close the game to change its files')
-      : undefined
+    const lockedTitle = locked ? lockedText : undefined
     const items: RowMenuItem[] = []
     if (single?.isDir) {
       items.push({
@@ -907,10 +925,6 @@ export default function GameFilesTab({
           folder: currentFolderName
         })
       : null
-  const lockedText = t(
-    'gameFiles.runningNotice',
-    'Close the game to change its files'
-  )
   const moveHint = dropTarget
     ? t('gameFiles.move.into', 'Move into “{{name}}”', {
         name: folderLabel(dropTarget)
@@ -1015,7 +1029,7 @@ export default function GameFilesTab({
             disabled={!sourceAvailable}
             onClick={() => setHistoryOpen((open) => !open)}
           >
-            {t('gameFiles.history', 'History')}
+            {t('gameFiles.historyButton', 'History')}
             <CountBadge
               count={ops.length}
               label={t('gameFiles.history.count', '{{count}} changes', {

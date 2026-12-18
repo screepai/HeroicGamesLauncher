@@ -43,7 +43,7 @@ import {
   resolveSafePath,
   validateSingleSegment
 } from './pathSafety'
-import { isGameRunning } from './runningGuard'
+import { isGameRunning, withGameFileOperation } from './runningGuard'
 
 export const MAX_LIST_ENTRIES = 5000
 export const DEFAULT_MAX_HISTORY_OPS = 50
@@ -361,228 +361,254 @@ export class LocalGameFilesProvider implements GameFilesProvider {
     }
   }
 
+  private runGuardedMutation(
+    label: string,
+    fn: () => Promise<GameFilesOpResponse>,
+    lockToken?: symbol
+  ): Promise<GameFilesOpResponse> {
+    return withGameFileOperation(
+      this.appName,
+      label,
+      () => withGameLock(this.getLockKey(), fn),
+      {
+        game: this.gameInfo,
+        isRunningCheck: this.isRunningCheck,
+        lockToken
+      }
+    ).catch((error) => ({ ok: false, error: formatError(error) }))
+  }
+
   async copyIn(
     sourcePaths: string[],
-    destRelDir: string
+    destRelDir: string,
+    options?: { lockToken?: symbol }
   ): Promise<GameFilesOpResponse> {
-    return withGameLock(this.getLockKey(), async () => {
-      let realRoot: string
-      try {
-        realRoot = await this.ensureRootReady(true)
-      } catch (error) {
-        return { ok: false, error: formatError(error) }
-      }
-
-      if (!Array.isArray(sourcePaths) || sourcePaths.length === 0) {
-        return { ok: false, error: 'No source paths provided' }
-      }
-
-      let destDir: { relPath: string; absPath: string }
-      try {
-        destDir = await resolveSafePath(realRoot, destRelDir, {
-          allowEmpty: true,
-          mustExist: true,
-          caseInsensitive: this.caseInsensitive
-        })
-        const destStat = await lstat(destDir.absPath)
-        if (destStat.isSymbolicLink() || !destStat.isDirectory()) {
-          return {
-            ok: false,
-            error: `Destination is not a directory: ${destDir.relPath || '.'}`
-          }
-        }
-      } catch (error) {
-        return { ok: false, error: formatError(error) }
-      }
-
-      let plan: CopyPlan
-      try {
-        plan = await this.buildCopyPlan(
-          realRoot,
-          destDir.relPath,
-          destDir.absPath,
-          sourcePaths
-        )
-      } catch (error) {
-        return { ok: false, error: formatError(error) }
-      }
-
-      const opId = createOpId()
-      const opBackupDir = this.getOpBackupDir(opId)
-      const createdDirs: string[] = []
-      const createdFiles: string[] = []
-      const overwrittenFiles: OverwrittenFileRecord[] = []
-      const total = plan.filesToCopy.length
-      let done = 0
-      let backupIndex = 0
-
-      this.safeEmitProgress({
-        appName: this.appName,
-        opId,
-        done: 0,
-        total,
-        current: ''
-      })
-
-      try {
-        for (let i = 0; i < plan.dirsToCreate.length; i += 1) {
-          if (i > 0 && i % YIELD_EVERY === 0) {
-            await yieldToEventLoop()
-          }
-          const dirRel = plan.dirsToCreate[i]
-          const dirAbs = join(realRoot, ...dirRel.split('/'))
-          const existing = await this.lstatOrNull(dirAbs)
-          if (existing) {
-            if (existing.isSymbolicLink()) {
-              throw new Error(`Refusing to write through symlink: ${dirRel}`)
-            }
-            if (!existing.isDirectory()) {
-              throw new Error(
-                `Cannot overwrite existing file "${dirRel}" with a folder`
-              )
-            }
-            continue
-          }
-          await mkdir(dirAbs)
-          createdDirs.push(dirRel)
+    return this.runGuardedMutation(
+      'Copying game files',
+      async () => {
+        let realRoot: string
+        try {
+          realRoot = await this.ensureRootReady(true)
+        } catch (error) {
+          return { ok: false, error: formatError(error) }
         }
 
-        for (let i = 0; i < plan.filesToCopy.length; i += 1) {
-          if (i > 0 && i % YIELD_EVERY === 0) {
-            await yieldToEventLoop()
-          }
-          const item = plan.filesToCopy[i]
-          this.safeEmitProgress({
-            appName: this.appName,
-            opId,
-            done,
-            total,
-            current: item.destRel
-          })
+        if (!Array.isArray(sourcePaths) || sourcePaths.length === 0) {
+          return { ok: false, error: 'No source paths provided' }
+        }
 
-          // Re-verify parent does not traverse a symlink escaping root.
-          const resolvedDest = await resolveSafePath(realRoot, item.destRel, {
-            allowEmpty: false,
-            mustExist: false,
+        let destDir: { relPath: string; absPath: string }
+        try {
+          destDir = await resolveSafePath(realRoot, destRelDir, {
+            allowEmpty: true,
+            mustExist: true,
             caseInsensitive: this.caseInsensitive
           })
-          const existing = await this.lstatOrNull(resolvedDest.absPath)
-
-          if (existing) {
-            if (existing.isSymbolicLink()) {
-              throw new Error(`Refusing to overwrite symlink: ${item.destRel}`)
+          const destStat = await lstat(destDir.absPath)
+          if (destStat.isSymbolicLink() || !destStat.isDirectory()) {
+            return {
+              ok: false,
+              error: `Destination is not a directory: ${destDir.relPath || '.'}`
             }
-            if (existing.isDirectory()) {
-              throw new Error(
-                `Cannot overwrite existing folder "${item.destRel}" with a file`
-              )
-            }
-            const realSrc = await realpath(item.srcAbs)
-            const realDest = await realpath(resolvedDest.absPath)
-            if (
-              normalizePathKey(realSrc, this.caseInsensitive) ===
-              normalizePathKey(realDest, this.caseInsensitive)
-            ) {
-              throw new Error(`Cannot copy file onto itself: ${item.destRel}`)
-            }
-
-            const backupRelPath = join(
-              String(backupIndex++),
-              basenameRelPath(item.destRel)
-            )
-            const backupAbs = join(opBackupDir, backupRelPath)
-            await mkdir(dirname(backupAbs), { recursive: true })
-            await copyFile(resolvedDest.absPath, backupAbs)
-
-            // Record before overwriting so rollback restores original even if copyFile fails midway.
-            overwrittenFiles.push({
-              relPath: item.destRel,
-              originalRelPath: item.destRel,
-              backupRelPath,
-              originalMtimeMs: existing.mtimeMs
-            })
-          } else {
-            // Record before creating so rollback cleans up partial writes on mid-copy failure.
-            createdFiles.push(item.destRel)
           }
-
-          await this.copyFileFn(item.srcAbs, resolvedDest.absPath)
-          done += 1
+        } catch (error) {
+          return { ok: false, error: formatError(error) }
         }
+
+        let plan: CopyPlan
+        try {
+          plan = await this.buildCopyPlan(
+            realRoot,
+            destDir.relPath,
+            destDir.absPath,
+            sourcePaths
+          )
+        } catch (error) {
+          return { ok: false, error: formatError(error) }
+        }
+
+        const opId = createOpId()
+        const opBackupDir = this.getOpBackupDir(opId)
+        const createdDirs: string[] = []
+        const createdFiles: string[] = []
+        const overwrittenFiles: OverwrittenFileRecord[] = []
+        const total = plan.filesToCopy.length
+        let done = 0
+        let backupIndex = 0
 
         this.safeEmitProgress({
           appName: this.appName,
           opId,
-          done: total,
+          done: 0,
           total,
           current: ''
         })
 
-        // Capture post-op snapshots for tamper detection on undo.
-        const postSnapshots: FileSnapshot[] = []
-        const touchedFileRels = [
-          ...createdFiles,
-          ...overwrittenFiles.map((entry) => entry.relPath)
-        ]
-        for (let i = 0; i < touchedFileRels.length; i += 1) {
-          if (i > 0 && i % YIELD_EVERY === 0) {
-            await yieldToEventLoop()
+        try {
+          for (let i = 0; i < plan.dirsToCreate.length; i += 1) {
+            if (i > 0 && i % YIELD_EVERY === 0) {
+              await yieldToEventLoop()
+            }
+            const dirRel = plan.dirsToCreate[i]
+            const dirAbs = join(realRoot, ...dirRel.split('/'))
+            const existing = await this.lstatOrNull(dirAbs)
+            if (existing) {
+              if (existing.isSymbolicLink()) {
+                throw new Error(`Refusing to write through symlink: ${dirRel}`)
+              }
+              if (!existing.isDirectory()) {
+                throw new Error(
+                  `Cannot overwrite existing file "${dirRel}" with a folder`
+                )
+              }
+              continue
+            }
+            await mkdir(dirAbs)
+            createdDirs.push(dirRel)
           }
-          const rel = touchedFileRels[i]
-          const st = await lstat(join(realRoot, ...rel.split('/')))
-          postSnapshots.push({
-            relPath: rel,
-            isDir: false,
-            size: st.size,
-            mtimeMs: st.mtimeMs
+
+          for (let i = 0; i < plan.filesToCopy.length; i += 1) {
+            if (i > 0 && i % YIELD_EVERY === 0) {
+              await yieldToEventLoop()
+            }
+            const item = plan.filesToCopy[i]
+            this.safeEmitProgress({
+              appName: this.appName,
+              opId,
+              done,
+              total,
+              current: item.destRel
+            })
+
+            // Re-verify parent does not traverse a symlink escaping root.
+            const resolvedDest = await resolveSafePath(realRoot, item.destRel, {
+              allowEmpty: false,
+              mustExist: false,
+              caseInsensitive: this.caseInsensitive
+            })
+            const existing = await this.lstatOrNull(resolvedDest.absPath)
+
+            if (existing) {
+              if (existing.isSymbolicLink()) {
+                throw new Error(
+                  `Refusing to overwrite symlink: ${item.destRel}`
+                )
+              }
+              if (existing.isDirectory()) {
+                throw new Error(
+                  `Cannot overwrite existing folder "${item.destRel}" with a file`
+                )
+              }
+              const realSrc = await realpath(item.srcAbs)
+              const realDest = await realpath(resolvedDest.absPath)
+              if (
+                normalizePathKey(realSrc, this.caseInsensitive) ===
+                normalizePathKey(realDest, this.caseInsensitive)
+              ) {
+                throw new Error(`Cannot copy file onto itself: ${item.destRel}`)
+              }
+
+              const backupRelPath = join(
+                String(backupIndex++),
+                basenameRelPath(item.destRel)
+              )
+              const backupAbs = join(opBackupDir, backupRelPath)
+              await mkdir(dirname(backupAbs), { recursive: true })
+              await copyFile(resolvedDest.absPath, backupAbs)
+
+              // Record before overwriting so rollback restores original even if copyFile fails midway.
+              overwrittenFiles.push({
+                relPath: item.destRel,
+                originalRelPath: item.destRel,
+                backupRelPath,
+                originalMtimeMs: existing.mtimeMs
+              })
+            } else {
+              // Record before creating so rollback cleans up partial writes on mid-copy failure.
+              createdFiles.push(item.destRel)
+            }
+
+            await this.copyFileFn(item.srcAbs, resolvedDest.absPath)
+            done += 1
+          }
+
+          this.safeEmitProgress({
+            appName: this.appName,
+            opId,
+            done: total,
+            total,
+            current: ''
           })
-        }
 
-        const touchedPaths = Array.from(
-          new Set([...createdDirs, ...touchedFileRels])
-        )
-        const sourceLabels = sourcePaths.map((p) => basename(p)).filter(Boolean)
-        const summary = this.formatCopyInSummary(
-          sourceLabels,
-          destDir.relPath,
-          createdFiles.length,
-          overwrittenFiles.length,
-          createdDirs.length
-        )
+          // Capture post-op snapshots for tamper detection on undo.
+          const postSnapshots: FileSnapshot[] = []
+          const touchedFileRels = [
+            ...createdFiles,
+            ...overwrittenFiles.map((entry) => entry.relPath)
+          ]
+          for (let i = 0; i < touchedFileRels.length; i += 1) {
+            if (i > 0 && i % YIELD_EVERY === 0) {
+              await yieldToEventLoop()
+            }
+            const rel = touchedFileRels[i]
+            const st = await lstat(join(realRoot, ...rel.split('/')))
+            postSnapshots.push({
+              relPath: rel,
+              isDir: false,
+              size: st.size,
+              mtimeMs: st.mtimeMs
+            })
+          }
 
-        const record: JournalOpRecord = {
-          id: opId,
-          kind: 'copy-in',
-          at: new Date().toISOString(),
-          summary,
-          undone: false,
-          touchedPaths,
-          postSnapshots,
-          copyIn: {
-            destRelDir: destDir.relPath,
+          const touchedPaths = Array.from(
+            new Set([...createdDirs, ...touchedFileRels])
+          )
+          const sourceLabels = sourcePaths
+            .map((p) => basename(p))
+            .filter(Boolean)
+          const summary = this.formatCopyInSummary(
+            sourceLabels,
+            destDir.relPath,
+            createdFiles.length,
+            overwrittenFiles.length,
+            createdDirs.length
+          )
+
+          const record: JournalOpRecord = {
+            id: opId,
+            kind: 'copy-in',
+            at: new Date().toISOString(),
+            summary,
+            undone: false,
+            touchedPaths,
+            postSnapshots,
+            copyIn: {
+              destRelDir: destDir.relPath,
+              createdDirs,
+              createdFiles,
+              overwrittenFiles
+            }
+          }
+
+          await this.appendJournalOp(record)
+          return { ok: true, op: toPublicOp(record) }
+        } catch (error) {
+          await this.rollbackCopyIn(
+            realRoot,
+            opBackupDir,
             createdDirs,
             createdFiles,
             overwrittenFiles
-          }
+          )
+          return { ok: false, error: formatError(error) }
         }
-
-        await this.appendJournalOp(record)
-        return { ok: true, op: toPublicOp(record) }
-      } catch (error) {
-        await this.rollbackCopyIn(
-          realRoot,
-          opBackupDir,
-          createdDirs,
-          createdFiles,
-          overwrittenFiles
-        )
-        return { ok: false, error: formatError(error) }
-      }
-    })
+      },
+      options?.lockToken
+    )
   }
 
   async move(fromRel: string, toRelDir: string): Promise<GameFilesOpResponse> {
-    return withGameLock(this.getLockKey(), async () => {
+    return this.runGuardedMutation('Moving game files', async () => {
       try {
         const realRoot = await this.ensureRootReady(true)
         const source = await resolveSafePath(realRoot, fromRel, {
@@ -687,7 +713,7 @@ export class LocalGameFilesProvider implements GameFilesProvider {
   }
 
   async rename(rel: string, newName: string): Promise<GameFilesOpResponse> {
-    return withGameLock(this.getLockKey(), async () => {
+    return this.runGuardedMutation('Renaming game files', async () => {
       try {
         const realRoot = await this.ensureRootReady(true)
         const source = await resolveSafePath(realRoot, rel, {
@@ -775,7 +801,7 @@ export class LocalGameFilesProvider implements GameFilesProvider {
     relDir: string,
     name: string
   ): Promise<GameFilesOpResponse> {
-    return withGameLock(this.getLockKey(), async () => {
+    return this.runGuardedMutation('Creating game folder', async () => {
       try {
         const realRoot = await this.ensureRootReady(true)
         const parent = await resolveSafePath(realRoot, relDir, {
@@ -839,7 +865,7 @@ export class LocalGameFilesProvider implements GameFilesProvider {
   }
 
   async undo(opId: string): Promise<GameFilesOpResponse> {
-    return withGameLock(this.getLockKey(), async () => {
+    return this.runGuardedMutation('Undoing game file operation', async () => {
       try {
         const realRoot = await this.ensureRootReady(true)
         const journal = await this.readJournal()

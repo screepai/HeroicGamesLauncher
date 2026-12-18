@@ -142,6 +142,7 @@ import { parse } from '@node-steam/vdf'
 
 import type LogWriter from 'backend/logger/log_writer'
 import { isRunning } from './downloadmanager/downloadqueue'
+import { recordGameStatusUpdate } from './gameRuntime'
 import { isOnline } from './online_monitor'
 import type { Game } from 'common/types/game_manager'
 
@@ -865,6 +866,9 @@ function constructAndUpdateRPC(gameInfo: GameInfo): RpcClient {
 
     if (installDir) {
       const gameWindowTitle = await getGameWindowTitle(installDir)
+      if (destroyed) {
+        return
+      }
       if (gameWindowTitle) {
         parsedRoute = parseRouteFromWindowTitle(gameWindowTitle, knownTitles, {
           fromGameWindow: true
@@ -874,6 +878,9 @@ function constructAndUpdateRPC(gameInfo: GameInfo): RpcClient {
 
     if (!parsedRoute) {
       const activeTitle = await getActiveWindowTitle()
+      if (destroyed) {
+        return
+      }
       if (activeTitle) {
         parsedRoute = parseRouteFromWindowTitle(activeTitle, knownTitles)
       }
@@ -951,7 +958,13 @@ function constructAndUpdateRPC(gameInfo: GameInfo): RpcClient {
   void resolveSessionMetadata()
 
   client.on('ready', async () => {
+    if (destroyed) {
+      return
+    }
     await updateActivity(true)
+    if (destroyed) {
+      return
+    }
     if (updateInterval) {
       clearInterval(updateInterval)
     }
@@ -978,13 +991,18 @@ function constructAndUpdateRPC(gameInfo: GameInfo): RpcClient {
   logInfo('Started Discord Rich Presence', LogPrefix.Backend)
   return {
     destroy() {
+      if (destroyed) {
+        return
+      }
       destroyed = true
       unsubscribeSession()
       if (updateInterval) {
         clearInterval(updateInterval)
+        updateInterval = undefined
       }
       if (routePollInterval) {
         clearInterval(routePollInterval)
+        routePollInterval = undefined
       }
       client.destroy()
     }
@@ -1806,6 +1824,7 @@ export async function isMacSonomaOrHigher() {
 }
 
 function sendGameStatusUpdate(payload: GameStatus) {
+  recordGameStatusUpdate(payload)
   sendFrontendMessage('gameStatusUpdate', payload)
   backendEvents.emit('gameStatusUpdate', payload)
 

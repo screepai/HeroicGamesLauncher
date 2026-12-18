@@ -5,6 +5,7 @@ import {
   CloudDownload,
   CloudUpload,
   HardDrive,
+  Lock,
   RefreshCw,
   Server,
   Trash2,
@@ -27,11 +28,16 @@ import useSetting from 'frontend/hooks/useSetting'
 import ContextProvider from 'frontend/state/ContextProvider'
 import { useDisplayUnits } from 'frontend/state/DisplayUnits'
 import {
+  getShorekeeperActionKind,
   isShorekeeperTransferActive,
   runShorekeeperAction,
   useShorekeeperTransfers
 } from 'frontend/state/ShorekeeperTransfers'
 import { describeShorekeeperError } from 'frontend/helpers/shorekeeperErrors'
+import {
+  getRuntimeBusyReason,
+  useGameRuntime
+} from 'frontend/screens/Game/useGameRuntime'
 import ShorekeeperStatusLines from './ShorekeeperStatusLines'
 import './ShorekeeperPanel.css'
 
@@ -57,9 +63,21 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
 
   const appName = gameInfo.app_name
   const progress = useShorekeeperTransfers((state) => state.progress[appName])
-  const busy = useShorekeeperTransfers((state) =>
+  const transferBusy = useShorekeeperTransfers((state) =>
     isShorekeeperTransferActive(state, appName)
   )
+  const actionKind = useShorekeeperTransfers((state) =>
+    getShorekeeperActionKind(state, appName)
+  )
+  const runtime = useGameRuntime(appName)
+  // Any tracked step (transfer, offload...) blocks every action; a running
+  // game only blocks what touches its files or saves.
+  const busy = transferBusy || runtime.operation !== null
+  const filesLocked = busy || runtime.running
+  const busyReason =
+    runtime.running || runtime.operation !== null || actionKind === 'offload'
+      ? getRuntimeBusyReason(t, runtime, actionKind)
+      : null
   const [statusMessage, setStatusMessage] = useState<string>('')
   const [statusIsError, setStatusIsError] = useState(false)
   const [conflict, setConflict] = useState<ShorekeeperRemoteSaveMeta | null>(
@@ -365,7 +383,7 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
                 size="sm"
                 variant="primary"
                 icon={<CloudDownload size={15} />}
-                disabled={busy}
+                disabled={filesLocked}
                 onClick={() => void handleInstallLocal()}
               >
                 {sk.mode === 'cached'
@@ -400,7 +418,7 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
                   size="sm"
                   variant="secondary"
                   icon={<Server size={15} />}
-                  disabled={busy || sk.mode === 'nas-direct'}
+                  disabled={filesLocked || sk.mode === 'nas-direct'}
                   onClick={() => void handleUseNas()}
                 >
                   {t('shorekeeper.panel.useNas', 'Play directly from NAS')}
@@ -411,7 +429,7 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
                   size="sm"
                   variant="dangerSubtle"
                   icon={<Trash2 size={15} />}
-                  disabled={busy}
+                  disabled={filesLocked}
                   onClick={() => void handleRemoveLocalCache()}
                 >
                   {t('shorekeeper.panel.removeLocalCache', 'Remove local copy')}
@@ -426,7 +444,7 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
                 size="sm"
                 variant={sk ? 'secondary' : 'primary'}
                 icon={<CloudUpload size={15} />}
-                disabled={busy}
+                disabled={filesLocked}
                 aria-expanded={showPushBox}
                 onClick={() => {
                   setShowPushBox((prev) => !prev)
@@ -445,6 +463,12 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
               </Button>
             )}
         </div>
+      )}
+
+      {busyReason && (
+        <p className="shorekeeperPanel__meta shorekeeperPanel__busyReason">
+          <Lock size={13} aria-hidden="true" /> {busyReason}
+        </p>
       )}
 
       {shorekeeperEnabled &&
@@ -480,7 +504,7 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
                 size="sm"
                 variant={removeLocalAfterPush ? 'danger' : 'primary'}
                 icon={<CloudUpload size={15} />}
-                disabled={busy}
+                disabled={filesLocked}
                 onClick={() => void handlePushLocalToServer()}
               >
                 {removeLocalAfterPush
@@ -643,7 +667,7 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
               size="sm"
               variant="secondary"
               icon={<RefreshCw size={15} />}
-              disabled={busy}
+              disabled={filesLocked}
               onClick={() => void handleSyncSaves('auto')}
             >
               {t('shorekeeper.panel.syncSaves', 'Sync saves now')}
@@ -671,7 +695,7 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
             <Button
               size="sm"
               variant="primary"
-              disabled={busy}
+              disabled={filesLocked}
               onClick={() => void handleSyncSaves('upload')}
             >
               {t('shorekeeper.panel.keepLocal', 'Keep local & upload')}
@@ -679,7 +703,7 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
             <Button
               size="sm"
               variant="secondary"
-              disabled={busy}
+              disabled={filesLocked}
               onClick={() => void handleSyncSaves('download')}
             >
               {t(
