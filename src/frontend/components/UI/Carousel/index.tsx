@@ -59,6 +59,10 @@ const Carousel = ({
   const lastInputRef = useRef<'keyboard' | 'pointer'>('pointer')
 
   const activeIndex = current < total ? current : 0
+  const activeSrc = images[activeIndex]?.src
+  // Slow connections should get the full viewing interval too. A final
+  // failure counts as settled so a broken URL cannot stall the slideshow.
+  const settled = loadedSources.has(activeSrc) || failedSources.has(activeSrc)
   const isPlaying = canAutoplay && !isPausedByUser
   const isRotating = isPlaying && !hasKeyboardFocus && !isFullscreen
 
@@ -78,13 +82,13 @@ const Carousel = ({
   }, [])
 
   useEffect(() => {
-    if (!isRotating) return
+    if (!isRotating || !settled) return
     const timer = window.setTimeout(
       () => setCurrent((index) => (index + 1) % total),
       autoplayInterval
     )
     return () => window.clearTimeout(timer)
-  }, [isRotating, activeIndex, total, autoplayInterval])
+  }, [isRotating, settled, activeSrc, activeIndex, total, autoplayInterval])
 
   useEffect(() => {
     const list = thumbnailsRef.current
@@ -118,13 +122,14 @@ const Carousel = ({
     return () => list.removeEventListener('wheel', onWheel)
   }, [hasMany])
 
-  // Preload adjacent slides so autoplay and next/previous clicks feel instant.
+  // Give the stage and visible thumbnails a head start over speculative work.
+  const nextSrc = hasMany ? images[(activeIndex + 1) % total].src : undefined
+  const previousSrc = hasMany
+    ? images[(activeIndex - 1 + total) % total].src
+    : undefined
   useEffect(() => {
-    if (total <= 1) return
-    const candidates = [
-      images[(activeIndex + 1) % total]?.src,
-      images[(activeIndex - 1 + total) % total]?.src
-    ].filter(
+    if (!hasMany || !settled) return
+    const candidates = [nextSrc, previousSrc].filter(
       (src): src is string =>
         typeof src === 'string' &&
         src.length > 0 &&
@@ -147,7 +152,7 @@ const Carousel = ({
         }
       }
     }
-  }, [activeIndex, images, total])
+  }, [hasMany, settled, nextSrc, previousSrc])
 
   const markLoaded = (src: string) => () => {
     setLoadedSources((previous) => {
@@ -262,6 +267,7 @@ const Carousel = ({
             ) : (
               <>
                 {image.thumbnail &&
+                  image.thumbnail !== image.src &&
                   !loadedSources.has(image.src) &&
                   !failedSources.has(image.thumbnail) && (
                     <CachedImage

@@ -179,16 +179,47 @@ describe('Carousel fullscreen viewer', () => {
     expect(within(dialog).getByText('Placeholder')).toBeTruthy()
   })
 
+  it('waits for the current slide before autoplay and adjacent downloads', () => {
+    jest.useFakeTimers()
+    const preload = jest.spyOn(window, 'Image')
+    try {
+      renderCarousel({ images: twelveImages, autoplayInterval: 1000 })
+      act(() => jest.advanceTimersByTime(5000))
+      expect(screen.getByRole('group').getAttribute('aria-label')).toBe(
+        '1 of 12'
+      )
+      expect(preload).not.toHaveBeenCalled()
+      fireEvent.load(screen.getByRole('img', { name: 'Screenshot 1' }))
+      expect(preload).toHaveBeenCalledTimes(2)
+      act(() => jest.advanceTimersByTime(1000))
+      expect(screen.getByRole('group').getAttribute('aria-label')).toBe(
+        '2 of 12'
+      )
+      const next = screen.getByRole('img', { name: 'Screenshot 2' })
+      fireEvent.error(next)
+      fireEvent.error(next)
+      act(() => jest.advanceTimersByTime(1000))
+      expect(screen.getByRole('group').getAttribute('aria-label')).toBe(
+        '3 of 12'
+      )
+    } finally {
+      preload.mockRestore()
+      jest.useRealTimers()
+    }
+  })
+
   it('pauses autoplay while open and resumes from the same image', () => {
     jest.useFakeTimers()
     try {
       renderCarousel({ autoplayInterval: 1000 })
+      fireEvent.load(screen.getByRole('img', { name: 'Screenshot 1' }))
 
       act(() => jest.advanceTimersByTime(1000))
       expect(screen.getByRole('group').getAttribute('aria-label')).toBe(
         '2 of 2'
       )
 
+      fireEvent.load(screen.getByRole('img', { name: 'Screenshot 2' }))
       // Mouse input, so focus returning to the controls does not hold the
       // slideshow the way keyboard focus does.
       fireEvent.pointerDown(document.body)
@@ -276,6 +307,7 @@ describe('Carousel fullscreen viewer', () => {
       renderCarousel({ images: twelveImages, autoplayInterval: 1000 })
 
       for (let step = 0; step < 5; step++) {
+        fireEvent.load(within(screen.getByRole('group')).getByRole('img'))
         act(() => jest.advanceTimersByTime(1000))
       }
 
@@ -284,6 +316,7 @@ describe('Carousel fullscreen viewer', () => {
       )
 
       for (let step = 0; step < 7; step++) {
+        fireEvent.load(within(screen.getByRole('group')).getByRole('img'))
         act(() => jest.advanceTimersByTime(1000))
       }
 

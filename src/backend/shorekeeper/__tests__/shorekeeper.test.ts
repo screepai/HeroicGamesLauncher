@@ -163,7 +163,7 @@ import {
   discoverModifiedSaveFolder,
   syncShorekeeperSaves
 } from '../saves'
-import { runFullShorekeeperSync } from '../sync'
+import { runFullShorekeeperSync, syncShorekeeperCatalog } from '../sync'
 
 async function spawnShorekeeperDaemon(
   libraryDir: string,
@@ -256,6 +256,56 @@ describe('Shorekeeper hybrid client + daemon integration', () => {
     }
     daemonProc = null
     await rm(tmpRoot, { recursive: true, force: true })
+  })
+
+  it('groups numbered 7z and RAR uploads from either volume and rejects sparse sets', async () => {
+    for (const [first, second] of [
+      ['Novel.7z.001', 'Novel.7z.002'],
+      ['Other.part1.rar', 'Other.part2.rar']
+    ]) {
+      await writeFile(join(tmpRoot, first), 'abcd')
+      await writeFile(join(tmpRoot, second), 'ef')
+      const result = await uploadArchiveToShorekeeper({
+        archivePath: join(tmpRoot, second),
+        extractOnServer: false
+      })
+      expect(result.status).toBe('done')
+      expect(result.uploaded).toMatchObject({
+        relativePath: first,
+        fileCount: 2,
+        sizeBytes: 6
+      })
+      const manifest = await client.fetchShorekeeperManifest(
+        result.uploaded!.id
+      )
+      expect(manifest.files.map((file) => file.relativePath)).toEqual([
+        first,
+        second
+      ])
+    }
+    const archivePath = join(tmpRoot, 'Missing.7z.999999999')
+    await writeFile(archivePath, 'orphan')
+    const result = await uploadArchiveToShorekeeper({ archivePath })
+    expect(result.status).toBe('error')
+    expect(result.error).toContain('missing part 1')
+  })
+
+  it('prefers the local cache over NAS and drops removed direct entries', async () => {
+    mockSmbPath = serverLibraryDir
+    await syncShorekeeperCatalog()
+    expect(mockGames[0].shorekeeper?.mode).toBe('nas-direct')
+    const cached = join(mockInstallPath, 'White Album 2')
+    await mkdir(cached, { recursive: true })
+    await writeFile(join(cached, 'WA2.exe'), 'cached')
+    await syncShorekeeperCatalog()
+    expect(mockGames[0].shorekeeper?.mode).toBe('cached')
+    expect(mockGames[0].install.executable).toBe(join(cached, 'WA2.exe'))
+    await rm(cached, { recursive: true })
+    await syncShorekeeperCatalog()
+    expect(mockGames[0].shorekeeper?.mode).toBe('nas-direct')
+    await rm(join(serverLibraryDir, 'White Album 2'), { recursive: true })
+    await syncShorekeeperCatalog()
+    expect(mockGames).toHaveLength(0)
   })
 
   it('connects, syncs remote catalog, caches locally, switches to NAS direct, and syncs saves with conflict + backup', async () => {

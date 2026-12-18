@@ -227,15 +227,27 @@ async function buildFolderCatalogItem(
   } catch {
     dirMtimeNs = 0n
   }
-  const files = await walkDirectory(fullPath)
-  const sizeBytes = files.reduce((sum, f) => sum + f.size, 0)
-  const latestMtime = files.reduce((max, f) => Math.max(max, f.mtimeMs), 0)
-  const executableRelPath = pickCandidateExecutable(files)
+  let fileCount = 0
+  let sizeBytes = 0
+  let latestMtime = 0
+  let executableRelPath
+  let bestScore = -Infinity
+  // Catalogs only need a summary. Keep full file lists for manifest requests.
+  await visitFiles(fullPath, (file) => {
+    fileCount++
+    sizeBytes += file.size
+    latestMtime = Math.max(latestMtime, file.mtimeMs)
+    const score = executableScore(file.relativePath)
+    if (score > bestScore) {
+      bestScore = score
+      executableRelPath = file.relativePath
+    }
+  })
   const fingerprint = {
     dirMtimeNs,
     latestMtime,
     sizeBytes,
-    fileCount: files.length,
+    fileCount,
     executableRelPath
   }
 
@@ -259,7 +271,7 @@ async function buildFolderCatalogItem(
     relativePath: folderName,
     isArchive: false,
     sizeBytes,
-    fileCount: files.length,
+    fileCount,
     executableRelPath,
     engine: engineResult.engine,
     isVnEngine: engineResult.isVnEngine,
@@ -483,63 +495,64 @@ function sanitizeSegment(value) {
   )
 }
 
-async function walkDirectory(baseDir, currentDir = baseDir, depth = 0) {
+async function walkDirectory(baseDir) {
   const files = []
-  if (depth > 8) {
-    return files
+  await visitFiles(baseDir, (file) => files.push(file))
+  return files
+}
+
+async function readFileInfo(baseDir, fullPath) {
+  try {
+    const info = await stat(fullPath)
+    return {
+      relativePath: path.relative(baseDir, fullPath).split(path.sep).join('/'),
+      size: info.size,
+      mtimeMs: Math.round(info.mtimeMs)
+    }
+  } catch {
+    return null
   }
+}
+
+async function visitFiles(baseDir, visit, currentDir = baseDir, depth = 0) {
+  if (depth > 8) return
   let entries
   try {
     entries = await readdir(currentDir, { withFileTypes: true })
   } catch {
-    return files
+    return
+  }
+  // Bound outstanding stats and preserve traversal order for manifest entries
+  // and equally ranked executables, even when disk reads finish out of order.
+  const batch = []
+  async function flush() {
+    for (const file of await Promise.all(batch)) {
+      if (file) visit(file)
+    }
+    batch.length = 0
   }
   for (const entry of entries) {
-    if (entry.name.startsWith('.')) {
-      continue
-    }
+    if (entry.name.startsWith('.')) continue
     const fullPath = path.join(currentDir, entry.name)
     if (entry.isDirectory()) {
-      const nested = await walkDirectory(baseDir, fullPath, depth + 1)
-      files.push(...nested)
+      if (batch.length) await flush()
+      await visitFiles(baseDir, visit, fullPath, depth + 1)
     } else if (entry.isFile()) {
-      try {
-        const info = await stat(fullPath)
-        const rel = path.relative(baseDir, fullPath).split(path.sep).join('/')
-        files.push({
-          relativePath: rel,
-          size: info.size,
-          mtimeMs: Math.round(info.mtimeMs)
-        })
-      } catch {
-        // skip unreadable files
-      }
+      batch.push(readFileInfo(baseDir, fullPath))
+      if (batch.length === 4) await flush()
     }
   }
-  return files
+  if (batch.length) await flush()
 }
 
-function pickCandidateExecutable(files) {
-  const candidates = files
-    .filter((f) => {
-      const lower = f.relativePath.toLowerCase()
-      return EXECUTABLE_EXTENSIONS.some((ext) => lower.endsWith(ext))
-    })
-    .map((f) => {
-      const depth = f.relativePath.split('/').length
-      const base = path.posix.basename(f.relativePath)
-      const ignored = IGNORED_EXECUTABLE_PATTERNS.some((re) => re.test(base))
-      return {
-        relativePath: f.relativePath,
-        score:
-          (ignored ? -100 : 0) -
-          depth * 10 +
-          (base.toLowerCase().endsWith('.exe') ? 5 : 0)
-      }
-    })
-    .sort((a, b) => b.score - a.score)
-
-  return candidates[0]?.relativePath
+function executableScore(relativePath) {
+  const lower = relativePath.toLowerCase()
+  if (!EXECUTABLE_EXTENSIONS.some((ext) => lower.endsWith(ext)))
+    return -Infinity
+  const depth = relativePath.split('/').length
+  const base = path.posix.basename(relativePath)
+  const ignored = IGNORED_EXECUTABLE_PATTERNS.some((re) => re.test(base))
+  return (ignored ? -100 : 0) - depth * 10 + (lower.endsWith('.exe') ? 5 : 0)
 }
 
 async function scanLibrary(

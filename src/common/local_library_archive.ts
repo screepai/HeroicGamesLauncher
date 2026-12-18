@@ -120,6 +120,23 @@ function getArchiveExtension(fileName: string): string | undefined {
   )
 }
 
+const SUPPORTED_ARCHIVE_SUFFIXES = ['.zip', '.7z', '.rar', '.tar.gz', '.tar.xz']
+
+export function isShorekeeperArchiveName(filename: string): boolean {
+  const part = getArchivePart(filename)
+  if (part) {
+    return (
+      SUPPORTED_ARCHIVE_SUFFIXES.includes(
+        part.archiveExtension.replace(/\.\d{3,}$/, '')
+      ) &&
+      Number.isSafeInteger(part.partNumber) &&
+      part.partNumber > 0
+    )
+  }
+  const lower = filename.toLowerCase()
+  return SUPPORTED_ARCHIVE_SUFFIXES.some((ext) => lower.endsWith(ext))
+}
+
 function getArchiveTitle(fileName: string): string {
   const archivePart = getArchivePart(fileName)
   if (archivePart) {

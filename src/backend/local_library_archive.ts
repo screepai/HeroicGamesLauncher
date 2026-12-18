@@ -218,12 +218,21 @@ async function inspectLocalLibraryArchive(
     )
     .sort((left, right) => left.part.partNumber - right.part.partNumber)
 
-  const highestPartNumber = parts.at(-1)?.part.partNumber ?? 0
-  const existingPartNumbers = new Set(parts.map(({ part }) => part.partNumber))
-  const missingParts = Array.from(
-    { length: highestPartNumber },
-    (_, index) => index + 1
-  ).filter((partNumber) => !existingPartNumbers.has(partNumber))
+  // A filename such as game.7z.999999999 must not size an array or a dialog.
+  const missingParts: number[] = []
+  let expected = 1
+  for (const { part } of parts) {
+    if (!Number.isSafeInteger(part.partNumber) || part.partNumber < expected) {
+      throw new Error('Invalid or duplicate archive volume number')
+    }
+    if (missingParts.length + part.partNumber - expected > 1000) {
+      throw new Error(
+        `The archive is incomplete. First missing part: ${missingParts[0] ?? expected}`
+      )
+    }
+    while (expected < part.partNumber) missingParts.push(expected++)
+    expected++
+  }
   const firstPart = parts.find(({ part }) => part.partNumber === 1)
 
   return {

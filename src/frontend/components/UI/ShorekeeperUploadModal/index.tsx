@@ -2,6 +2,7 @@ import { DragEvent, useContext, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Upload, X } from 'lucide-react'
 import { formatSize } from 'common/format'
+import { isShorekeeperArchiveName } from 'common/local_library_archive'
 import {
   Alert,
   Button,
@@ -26,7 +27,6 @@ import { describeShorekeeperError } from 'frontend/helpers/shorekeeperErrors'
 import './index.css'
 
 const UPLOAD_KEY = '__shorekeeper_upload__'
-const ARCHIVE_NAME = /\.(zip|7z|rar|tar\.gz|tar\.xz)$/i
 const hasFiles = (event: DragEvent) =>
   Array.from(event.dataTransfer?.types ?? []).includes('Files')
 
@@ -97,7 +97,7 @@ export default function ShorekeeperUploadModal({ onClose }: Props) {
     const file = event.dataTransfer.files[0]
     if (!file) return
     const path = window.api.shorekeeper.getPathForFile(file)
-    if (path && ARCHIVE_NAME.test(file.name)) {
+    if (path && isShorekeeperArchiveName(file.name)) {
       setArchivePath(path)
       setFeedback(null)
     } else {
@@ -193,7 +193,7 @@ export default function ShorekeeperUploadModal({ onClose }: Props) {
             pathDialogFilters={[
               {
                 name: t('shorekeeper.upload.archiveFilter', 'Archives'),
-                extensions: ['zip', '7z', 'rar', 'gz', 'xz']
+                extensions: ['zip', '7z', '001', 'rar', 'gz', 'xz']
               }
             ]}
           />

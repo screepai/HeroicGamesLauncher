@@ -164,6 +164,34 @@ describe('images_cache', () => {
     expect(mockFetch).toHaveBeenCalledTimes(16)
   })
 
+  it('releases an active slot only after the last reader leaves, without marking a network failure', async () => {
+    const url = imageCacheUrl('https://test.invalid/shared.jpg')
+    const first = new AbortController()
+    const second = new AbortController()
+    let network!: AbortSignal
+    mockFetch.mockImplementationOnce(
+      (_url: string, { signal }: { signal: AbortSignal }) => {
+        network = signal
+        return new Promise<Response>((_, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('aborted')))
+        })
+      }
+    )
+    const a = getImageFromCache(url, first.signal)
+    const b = getImageFromCache(url + '?w=320', second.signal)
+    await Promise.resolve()
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    first.abort()
+    expect((await a).status).toBe(499)
+    expect(network.aborted).toBe(false)
+    second.abort()
+    expect((await b).status).toBe(499)
+    expect(network.aborted).toBe(true)
+    mockFetch.mockResolvedValueOnce(new Response(new Uint8Array(jpegBytes)))
+    expect((await getImageFromCache(url)).status).toBe(200)
+    expect(mockFetch).toHaveBeenCalledTimes(2)
+  })
+
   describe('width hint downscaling (?w=)', () => {
     let createFromBufferMock: jest.Mock
     const origCreateFromBuffer = (

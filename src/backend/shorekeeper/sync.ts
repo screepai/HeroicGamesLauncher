@@ -1,5 +1,5 @@
 import { existsSync } from 'graceful-fs'
-import { readFile } from 'node:fs/promises'
+import { access, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { GameInfo, Runner } from 'common/types'
 import type {
@@ -194,21 +194,40 @@ function toLocalPath(baseDir: string, relativePosixPath: string): string {
   return join(baseDir, ...parts)
 }
 
-export function resolveShorekeeperGamePaths(
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await access(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// Keep slow SMB lookups off the Electron main thread, without queuing
+// hundreds of calls against a sleeping or disconnected share.
+async function probePaths<T>(items: T[], visit: (item: T) => Promise<void>) {
+  const remaining = items.values()
+  async function worker() {
+    for (const item of remaining) await visit(item)
+  }
+  await Promise.all(Array.from({ length: Math.min(4, items.length) }, worker))
+}
+
+export async function resolveShorekeeperGamePaths(
   item: ShorekeeperCatalogItem,
   options: { localCacheDir: string; smbMountPath: string }
-): {
+): Promise<{
   mode: ShorekeeperGameMode
   isInstalled: boolean
   folderPath?: string
   executablePath?: string
-} {
+}> {
   if (options.localCacheDir) {
     const cachedDir = toLocalPath(
       options.localCacheDir,
       item.isArchive ? item.title : item.relativePath
     )
-    if (existsSync(cachedDir)) {
+    if (await pathExists(cachedDir)) {
       const exePath = item.executableRelPath
         ? toLocalPath(cachedDir, item.executableRelPath)
         : undefined
@@ -216,14 +235,15 @@ export function resolveShorekeeperGamePaths(
         mode: 'cached',
         isInstalled: true,
         folderPath: cachedDir,
-        executablePath: exePath && existsSync(exePath) ? exePath : undefined
+        executablePath:
+          exePath && (await pathExists(exePath)) ? exePath : undefined
       }
     }
   }
 
   if (options.smbMountPath && !item.isArchive) {
     const mountedDir = toLocalPath(options.smbMountPath, item.relativePath)
-    if (existsSync(mountedDir)) {
+    if (await pathExists(mountedDir)) {
       const exePath = item.executableRelPath
         ? toLocalPath(mountedDir, item.executableRelPath)
         : undefined
@@ -231,7 +251,8 @@ export function resolveShorekeeperGamePaths(
         mode: 'nas-direct',
         isInstalled: true,
         folderPath: mountedDir,
-        executablePath: exePath && existsSync(exePath) ? exePath : undefined
+        executablePath:
+          exePath && (await pathExists(exePath)) ? exePath : undefined
       }
     }
   }
@@ -260,7 +281,34 @@ export async function syncShorekeeperCatalog(
 ): Promise<{ added: number; updated: number }> {
   const cfg = getShorekeeperConfig()
   const catalog = await fetchShorekeeperCatalog(override)
-  const games = [...sideloadLibraryStore.get('games', [])]
+  const paths = new Map<
+    string,
+    Awaited<ReturnType<typeof resolveShorekeeperGamePaths>>
+  >()
+  await probePaths(catalog.items, async (item) => {
+    paths.set(item.id, await resolveShorekeeperGamePaths(item, cfg))
+  })
+
+  const extraPaths = new Set<string>()
+  const missing = new Set<string>()
+  let games = sideloadLibraryStore.get('games', [])
+  for (const game of games) {
+    const id = game.shorekeeper?.id ?? game.app_name
+    const resolved = paths.get(id)
+    if (resolved?.mode === 'remote' && game.is_installed) {
+      if (game.install.executable) extraPaths.add(game.install.executable)
+    } else if (!resolved && game.shorekeeper?.mode === 'nas-direct') {
+      if (game.install.install_path) extraPaths.add(game.install.install_path)
+    }
+  }
+  if (extraPaths.size) {
+    await probePaths([...extraPaths], async (path) => {
+      if (!(await pathExists(path))) missing.add(path)
+    })
+    // Retain edits made during the additional asynchronous probes.
+    games = sideloadLibraryStore.get('games', [])
+  }
+  games = [...games]
   const now = new Date().toISOString()
 
   let added = 0
@@ -274,10 +322,7 @@ export async function syncShorekeeperCatalog(
     if (id && !indexById.has(id)) indexById.set(id, index)
   })
   for (const item of catalog.items) {
-    const resolved = resolveShorekeeperGamePaths(item, {
-      localCacheDir: cfg.localCacheDir,
-      smbMountPath: cfg.smbMountPath
-    })
+    const resolved = paths.get(item.id)!
 
     const existingIndex = indexById.get(item.id)
     const matchedImage =
@@ -322,7 +367,7 @@ export async function syncShorekeeperCatalog(
       const keepManualLocal =
         existing.is_installed &&
         existing.install.executable &&
-        existsSync(existing.install.executable) &&
+        !missing.has(existing.install.executable) &&
         resolved.mode === 'remote'
 
       games[existingIndex] = {
@@ -351,9 +396,8 @@ export async function syncShorekeeperCatalog(
     }
   }
 
-  const remoteIds = new Set(catalog.items.map((item) => item.id))
   const nextGames = games.filter((g) => {
-    if (!g.shorekeeper || remoteIds.has(g.shorekeeper.id)) {
+    if (!g.shorekeeper || paths.has(g.shorekeeper.id)) {
       return true
     }
     if (!g.is_installed && g.shorekeeper.mode === 'remote') {
@@ -361,7 +405,7 @@ export async function syncShorekeeperCatalog(
     }
     if (
       g.shorekeeper.mode === 'nas-direct' &&
-      (!g.install.install_path || !existsSync(g.install.install_path))
+      (!g.install.install_path || missing.has(g.install.install_path))
     ) {
       return false
     }

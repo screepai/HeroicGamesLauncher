@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { detectFolderEngine } from './engine.mjs'
@@ -125,6 +125,42 @@ test('catalog, manifest, range downloads, and path traversal guard', async () =>
       { headers }
     )
     assert.ok(traversalRes.status === 400 || traversalRes.status === 404)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('catalog totals match the ordered manifest across batches and folders', async () => {
+  const ctx = await startTestServer()
+  const headers = { Authorization: `Bearer ${ctx.token}` }
+  try {
+    const folder = path.join(ctx.libraryDir, 'Clannad')
+    for (const name of ['a.exe', 'b.exe', 'c.bin', 'd.bin', 'z.bin', '.tmp']) {
+      await writeFile(path.join(folder, name), name)
+    }
+    const catalog = await fetch(`${ctx.baseUrl}/api/catalog`, { headers })
+    const game = (await catalog.json()).items.find((g) => g.title === 'Clannad')
+    const manifest = await fetch(
+      `${ctx.baseUrl}/api/games/${encodeURIComponent(game.id)}/manifest`,
+      { headers }
+    )
+    const { files } = await manifest.json()
+    const expected = (await readdir(folder, { withFileTypes: true }))
+      .filter((entry) => !entry.name.startsWith('.'))
+      .map((entry) => (entry.isDirectory() ? 'data/script.bin' : entry.name))
+    assert.deepEqual(
+      files.map((file) => file.relativePath),
+      expected
+    )
+    assert.equal(
+      game.executableRelPath,
+      expected.find((name) => ['a.exe', 'b.exe', 'clannad.exe'].includes(name))
+    )
+    assert.equal(game.fileCount, files.length)
+    assert.equal(
+      game.sizeBytes,
+      files.reduce((sum, file) => sum + file.size, 0)
+    )
   } finally {
     await ctx.close()
   }

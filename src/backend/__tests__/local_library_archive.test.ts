@@ -630,6 +630,19 @@ Attributes = A
     }
   })
 
+  it('rejects enormous gaps without allocating one entry per missing part', async () => {
+    const rootPath = await fs.mkdtemp(join(process.cwd(), '.tmp-heroic-gap-'))
+    try {
+      const path = join(rootPath, 'Game.7z.999999999')
+      await fs.writeFile(path, 'orphan')
+      await expect(inspectLocalLibraryArchive(path)).rejects.toThrow(
+        'First missing part: 1'
+      )
+    } finally {
+      await fs.rm(rootPath, { recursive: true, force: true })
+    }
+  })
+
   it('inspects, extracts, and deletes multipart archives from their first volume', async () => {
     const rootPath = await fs.mkdtemp(
       join(process.cwd(), '.tmp-heroic-multipart-archive-')

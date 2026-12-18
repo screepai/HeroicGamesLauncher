@@ -11,6 +11,7 @@ import {
 } from 'node:path'
 import {
   getArchivePart,
+  isShorekeeperArchiveName,
   getArchivePasswordCandidates
 } from 'common/local_library_archive'
 import type {
@@ -45,7 +46,6 @@ import { startTransfer, uploadFile } from './transfers'
 
 export const SHOREKEEPER_UPLOAD_PROGRESS_KEY = '__shorekeeper_upload__'
 
-const SUPPORTED_ARCHIVE_SUFFIXES = ['.zip', '.7z', '.rar', '.tar.gz', '.tar.xz']
 const MAX_SHOREKEEPER_PASSWORDS = 10
 
 function buildShorekeeperPasswordList(explicitPassword?: string): {
@@ -65,19 +65,6 @@ function buildShorekeeperPasswordList(explicitPassword?: string): {
     password: explicitPassword || passwords[0] || '',
     passwords
   }
-}
-
-function isSupportedArchiveName(filename: string): boolean {
-  const part = getArchivePart(filename)
-  if (part) {
-    return (
-      SUPPORTED_ARCHIVE_SUFFIXES.includes(part.archiveExtension) &&
-      Number.isSafeInteger(part.partNumber) &&
-      part.partNumber > 0
-    )
-  }
-  const lower = filename.toLowerCase()
-  return SUPPORTED_ARCHIVE_SUFFIXES.some((ext) => lower.endsWith(ext))
 }
 
 function emitProgress(progress: ShorekeeperTransferProgress) {
@@ -101,22 +88,19 @@ interface ArchiveVolume {
 
 async function resolveArchiveVolumes(
   archivePath: string
-): Promise<{ volumes: ArchiveVolume[]; missingParts: number[] }> {
+): Promise<ArchiveVolume[]> {
   const filename = basename(archivePath)
   const selectedPart = getArchivePart(filename)
   if (!selectedPart) {
     const info = await stat(archivePath)
-    return {
-      volumes: [
-        {
-          filePath: archivePath,
-          fileName: filename,
-          partNumber: 1,
-          size: info.size
-        }
-      ],
-      missingParts: []
-    }
+    return [
+      {
+        filePath: archivePath,
+        fileName: filename,
+        partNumber: 1,
+        size: info.size
+      }
+    ]
   }
 
   const dir = dirname(archivePath)
@@ -137,13 +121,7 @@ async function resolveArchiveVolumes(
   }
   matched.sort((a, b) => a.partNumber - b.partNumber)
 
-  const highest = matched[matched.length - 1]?.partNumber ?? 0
-  const present = new Set(matched.map((v) => v.partNumber))
-  const missingParts: number[] = []
-  for (let i = 1; i <= highest; i += 1) {
-    if (!present.has(i)) missingParts.push(i)
-  }
-  return { volumes: matched, missingParts }
+  return matched
 }
 
 export async function uploadArchiveToShorekeeper(
@@ -156,7 +134,7 @@ export async function uploadArchiveToShorekeeper(
   }
 
   const filename = basename(archivePath)
-  if (!isSupportedArchiveName(filename)) {
+  if (!isShorekeeperArchiveName(filename)) {
     return {
       status: 'error',
       error:
@@ -169,12 +147,18 @@ export async function uploadArchiveToShorekeeper(
     return { status: 'error', error: 'Selected path is not a file' }
   }
 
-  const { volumes, missingParts } = await resolveArchiveVolumes(archivePath)
-  if (missingParts.length > 0 || volumes.length === 0) {
-    return {
-      status: 'error',
-      error: `The multipart archive is incomplete (missing part ${missingParts.join(', ')})`
-    }
+  const volumes = await resolveArchiveVolumes(archivePath)
+  // Work in proportion to the files present, even for a huge numeric suffix.
+  const gap = volumes.findIndex(
+    (volume, index) => volume.partNumber !== index + 1
+  )
+  if (!volumes.length || gap >= 0) {
+    const expected = gap < 0 ? 1 : gap + 1
+    const issue =
+      volumes[gap]?.partNumber < expected
+        ? 'duplicate or invalid volume'
+        : `missing part ${expected}`
+    return { status: 'error', error: `Invalid multipart archive (${issue})` }
   }
 
   const totalBytes = volumes.reduce((sum, vol) => sum + vol.size, 0)

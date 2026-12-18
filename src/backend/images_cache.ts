@@ -6,7 +6,7 @@ import {
   rmSync
 } from 'graceful-fs'
 import { createHash } from 'crypto'
-import { readFile, rename, unlink, writeFile } from 'fs/promises'
+import { readFile, rename, stat, unlink, writeFile } from 'fs/promises'
 import { extname, join } from 'path'
 import { fileURLToPath } from 'url'
 import { net, protocol } from 'electron'
@@ -78,7 +78,12 @@ function createImageResponse(
   contentType: string,
   immutable: boolean
 ): Response {
-  return new Response(new Uint8Array(data), {
+  // Response copies its input. Pass a view into the exact buffer range.
+  const bytes =
+    data.buffer instanceof ArrayBuffer
+      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      : new Uint8Array(data)
+  return new Response(bytes, {
     status: 200,
     headers: {
       'Content-Type': contentType,
@@ -154,7 +159,13 @@ interface SlotWaiter {
   cancel: () => void
 }
 
-const pending = new Map<string, Promise<DownloadedImage | null>>()
+interface ImageDownload {
+  controller: AbortController
+  readers: number
+  result: Promise<DownloadedImage | null>
+}
+
+const pending = new Map<string, ImageDownload>()
 const transientFailures = new Map<string, number>()
 let activeDownloads = 0
 let tmpFileCounter = 0
@@ -228,7 +239,13 @@ function markPermanentFailed(digest: string): void {
 }
 
 function markTransientFailed(digest: string): void {
-  transientFailures.set(digest, Date.now())
+  // Sweep in insertion order, including failures that are never retried.
+  const now = Date.now()
+  for (const [key, timestamp] of transientFailures) {
+    if (now - timestamp < TRANSIENT_FAILED_TTL_MS) break
+    transientFailures.delete(key)
+  }
+  transientFailures.set(digest, now)
 }
 
 function persistCacheFile(cachePath: string, data: Buffer): void {
@@ -256,7 +273,8 @@ function resolveContentType(headerValue: string | null, data: Buffer): string {
 async function fetchAndCacheImage(
   realUrl: string,
   digest: string,
-  cachePath: string
+  cachePath: string,
+  signal: AbortSignal
 ): Promise<DownloadedImage | null> {
   const marker = failedMarkerPath(digest)
   if (existsSync(marker)) {
@@ -275,9 +293,10 @@ async function fetchAndCacheImage(
   )
   try {
     const response = await net.fetch(realUrl, {
-      signal: timeoutController.signal,
+      signal: AbortSignal.any([signal, timeoutController.signal]),
       redirect: 'follow'
     })
+    if (signal.aborted) return null
     if (!response.ok) {
       if (PERMANENT_FAILED_STATUSES.has(response.status)) {
         markPermanentFailed(digest)
@@ -287,6 +306,7 @@ async function fetchAndCacheImage(
       return null
     }
     const data = Buffer.from(await response.arrayBuffer())
+    if (signal.aborted) return null
     if (data.length === 0) {
       markTransientFailed(digest)
       return null
@@ -298,17 +318,58 @@ async function fetchAndCacheImage(
     persistCacheFile(cachePath, data)
     return { data, contentType }
   } catch {
-    markTransientFailed(digest)
+    if (!signal.aborted) markTransientFailed(digest)
     return null
   } finally {
     clearTimeout(timeoutId)
   }
 }
 
+// Share queued work as well as active fetches. A virtualized cover and the
+// newly opened game page can ask for different widths of the same URL.
+async function downloadImage(
+  realUrl: string,
+  digest: string,
+  cachePath: string,
+  signal: AbortSignal
+) {
+  if (!(await acquireSlot(signal))) return null
+  try {
+    if (signal.aborted) return null
+    return await fetchAndCacheImage(realUrl, digest, cachePath, signal)
+  } finally {
+    releaseSlot()
+  }
+}
+
+function readDownload(
+  digest: string,
+  job: ImageDownload,
+  signal?: AbortSignal
+) {
+  job.readers++
+  if (!signal) return job.result
+  return new Promise<DownloadedImage | null>((resolve, reject) => {
+    const onAbort = () => {
+      // An abandoned page must not hold the entire download pool until timeout.
+      if (--job.readers === 0 && pending.get(digest) === job) {
+        pending.delete(digest)
+        job.controller.abort()
+      }
+      resolve(null)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    job.result
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', onAbort))
+  })
+}
+
 export const getImageFromCache = async (
   url: string,
   signal?: AbortSignal
 ): Promise<Response> => {
+  if (signal?.aborted) return new Response(null, { status: 499 })
   const { realUrl, width } = parseImageCacheUrl(url)
 
   // Local images can't be loaded directly by the renderer while it's served
@@ -318,7 +379,8 @@ export const getImageFromCache = async (
       const localPath = fileURLToPath(realUrl)
       let resizedPath: string | null = null
       if (width !== null) {
-        const { mtimeMs, size } = statSync(localPath)
+        const { mtimeMs, size } = await stat(localPath)
+        if (signal?.aborted) return new Response(null, { status: 499 })
         resizedPath = getLocalResizedCachePath(
           imagesCachePath,
           realUrl,
@@ -339,6 +401,7 @@ export const getImageFromCache = async (
         }
       }
       const loaded = await readImageFile(localPath)
+      if (signal?.aborted) return new Response(null, { status: 499 })
       if (!loaded) {
         return new Response(null, { status: 404 })
       }
@@ -376,6 +439,7 @@ export const getImageFromCache = async (
   // Serve from disk cache (self-heal corrupt 0-byte files by re-fetching)
   if (existsSync(cachePath)) {
     const loaded = await readImageFile(cachePath)
+    if (signal?.aborted) return new Response(null, { status: 499 })
     if (loaded) {
       return createMaybeResizedResponse(
         loaded.data,
@@ -402,76 +466,23 @@ export const getImageFromCache = async (
     return new Response(null, { status: 404 })
   }
 
-  // Reuse an already in-flight download without consuming another slot
-  const existing = pending.get(digest)
-  if (existing) {
-    const result = await existing
-    return result
-      ? createMaybeResizedResponse(
-          result.data,
-          result.contentType,
-          width,
-          resizedCachePath,
-          true
-        )
-      : new Response(null, { status: 404 })
+  if (signal?.aborted) return new Response(null, { status: 499 })
+  let job = pending.get(digest)
+  if (!job) {
+    const controller = new AbortController()
+    const result = downloadImage(
+      realUrl,
+      digest,
+      cachePath,
+      controller.signal
+    ).finally(() => {
+      if (pending.get(digest)?.controller === controller) pending.delete(digest)
+    })
+    job = { controller, readers: 0, result }
+    pending.set(digest, job)
   }
-
-  // Wait for a download slot; if the renderer navigated away, drop out of the
-  // queue immediately so stale views never block the active page.
-  const acquired = await acquireSlot(signal)
-  if (!acquired) {
-    return new Response(null, { status: 499 })
-  }
-
-  // Re-check disk cache & in-flight map in case another caller completed while
-  // we waited for a slot.
-  if (resizedCachePath && existsSync(resizedCachePath)) {
-    releaseSlot()
-    const cachedResized = await responseFromFile(resizedCachePath, true)
-    if (cachedResized) {
-      return cachedResized
-    }
-  }
-
-  if (existsSync(cachePath)) {
-    releaseSlot()
-    const loaded = await readImageFile(cachePath)
-    if (loaded) {
-      return createMaybeResizedResponse(
-        loaded.data,
-        loaded.contentType,
-        width,
-        resizedCachePath,
-        true
-      )
-    }
-  }
-
-  const raced = pending.get(digest)
-  if (raced) {
-    releaseSlot()
-    const result = await raced
-    return result
-      ? createMaybeResizedResponse(
-          result.data,
-          result.contentType,
-          width,
-          resizedCachePath,
-          true
-        )
-      : new Response(null, { status: 404 })
-  }
-
-  const pendingPromise = fetchAndCacheImage(realUrl, digest, cachePath).finally(
-    () => {
-      pending.delete(digest)
-      releaseSlot()
-    }
-  )
-  pending.set(digest, pendingPromise)
-
-  const result = await pendingPromise
+  const result = await readDownload(digest, job, signal)
+  if (signal?.aborted) return new Response(null, { status: 499 })
   if (result) {
     return createMaybeResizedResponse(
       result.data,
@@ -494,6 +505,7 @@ export function clearImagesCache(): void {
   } catch {
     // ignore
   }
+  for (const job of pending.values()) job.controller.abort()
   pending.clear()
   transientFailures.clear()
   while (waitQueue.length > 0) {

@@ -210,6 +210,7 @@ const loadCurrentCategories = () => {
   }
 }
 
+import { attachInstalledGames } from '../helpers/installedGames'
 import { attachGameOverrides } from '../helpers/gameOverrides'
 
 type GameOverride = NonNullable<GameInfo['overrides']>
@@ -235,15 +236,7 @@ class GlobalState extends PureComponent<Props> {
     const games = gogLibraryStore.get('games', [])
 
     const installedGames = gogInstalledGamesStore.get('installed', [])
-    for (const game of games) {
-      for (const installedGame of installedGames) {
-        if (installedGame.appName === game.app_name) {
-          game.install = installedGame
-          game.is_installed = true
-        }
-      }
-    }
-
+    attachInstalledGames(games, installedGames, 'last')
     return applyGameOverrides(games, overrides)
   }
   loadAmazonLibrary = (
@@ -266,15 +259,7 @@ class GlobalState extends PureComponent<Props> {
   ): Array<GameInfo> => {
     const games = zoomLibraryStore.get('games', [])
     const installedGames = zoomInstalledGamesStore.get('installed', [])
-    for (const game of games) {
-      const igame = installedGames.find(
-        (igame) => igame.appName === game.app_name
-      )
-      if (igame) {
-        game.install = igame
-        game.is_installed = true
-      }
-    }
+    attachInstalledGames(games, installedGames, 'first')
     return applyGameOverrides(games, overrides)
   }
 
@@ -283,15 +268,7 @@ class GlobalState extends PureComponent<Props> {
   ): Array<GameInfo> => {
     const games = steamLibraryStore.get('games', [])
     const installedGames = steamInstalledGamesStore.get('installed', [])
-    for (const game of games) {
-      const igame = installedGames.find(
-        (igame) => igame.appName === game.app_name
-      )
-      if (igame) {
-        game.install = igame
-        game.is_installed = true
-      }
-    }
+    attachInstalledGames(games, installedGames, 'first')
     return applyGameOverrides(games, overrides)
   }
 
@@ -1309,14 +1286,12 @@ class GlobalState extends PureComponent<Props> {
       }
     }
 
-    let steamLibrary: GameInfo[] = []
     const steamUsername = steam.username ?? this.state.steam.username
     if (steam.enabled && steamUsername) {
-      steamLibrary = this.loadSteamLibrary(overrides)
-      if (!steamLibrary.length || !steam.library.length) {
+      // The full Steam snapshot is joined once below, after any late login.
+      if (!steam.library.length || !steamLibraryStore.get('games', []).length) {
         window.api.logInfo('No cache found, getting data from steam...')
         await window.api.refreshLibrary('steam')
-        steamLibrary = this.loadSteamLibrary(overrides)
       }
     }
 
@@ -1629,36 +1604,31 @@ class GlobalState extends PureComponent<Props> {
     const steamUser = steamConfigStore.has('isLoggedIn')
     const humbleBundleUser = humbleBundleConfigStore.has('userData')
 
-    if (humbleBundleUser) {
-      await window.api.getHumbleBundleUserInfo()
-    }
-
-    if (legendaryUser) {
-      await window.api.getUserInfo()
-    }
-
-    if (amazonUser) {
-      await window.api.getAmazonUserInfo()
-    }
-
-    if (zoom.enabled && zoomUser) {
-      await window.api.getZoomUserInfo()
-    }
-
-    if (itchioUser) {
-      // Re-establish butlerd session and refresh cached profile data
-      await window.api.getItchioUserInfo()
-    }
-
+    // These sessions belong to independent stores. One unreachable store
+    // must not prevent the others or the startup refresh from running.
+    const profiles: Promise<unknown>[] = []
+    if (humbleBundleUser) profiles.push(window.api.getHumbleBundleUserInfo())
+    if (legendaryUser) profiles.push(window.api.getUserInfo())
+    if (amazonUser) profiles.push(window.api.getAmazonUserInfo())
+    if (zoom.enabled && zoomUser) profiles.push(window.api.getZoomUserInfo())
+    if (itchioUser) profiles.push(window.api.getItchioUserInfo())
     if (steam.enabled && steamUser) {
-      // Refresh name from live session
-      const steamInfo = await window.api.getSteamUserInfo()
-      this.setState((prev) => ({
-        steam: {
-          ...(prev as StateProps).steam,
-          username: steamInfo?.username
-        }
-      }))
+      profiles.push(
+        window.api.getSteamUserInfo().then((steamInfo) => {
+          this.setState((prev) => ({
+            steam: {
+              ...(prev as StateProps).steam,
+              username: steamInfo?.username
+            }
+          }))
+        })
+      )
+    }
+    const results = await Promise.allSettled(profiles)
+    if (results.some((result) => result.status === 'rejected')) {
+      window.api.logError(
+        'Some store profiles could not be refreshed during startup'
+      )
     }
 
     if (!gameUpdates.length) {
