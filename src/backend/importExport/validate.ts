@@ -1,4 +1,4 @@
-import AdmZip from 'adm-zip'
+import type AdmZip from 'adm-zip'
 import { existsSync } from 'graceful-fs'
 import { z } from 'zod'
 
@@ -391,14 +391,15 @@ function buildWineVersionIssues(zip: AdmZip): WineVersionIssue[] {
   return issues
 }
 
-export function validateHeroicBackup(
+export async function validateHeroicBackup(
   sourcePath: string
-): HeroicBackupValidationReport {
+): Promise<HeroicBackupValidationReport> {
   const errors: string[] = []
   const warnings: string[] = []
 
   let zip: AdmZip
   try {
+    const { default: AdmZip } = await import('adm-zip')
     zip = new AdmZip(sourcePath)
   } catch (error) {
     logWarning(

@@ -26,6 +26,8 @@ import {
 } from 'frontend/components/UI'
 import { getGameInfo, getGameSettings, writeConfig } from 'frontend/helpers'
 import React, {
+  Suspense,
+  lazy,
   useCallback,
   useContext,
   useEffect,
@@ -44,13 +46,15 @@ import FinishStep from './steps/FinishStep'
 import ImagesStep from './steps/ImagesStep'
 import { FolderOpen, List } from 'lucide-react'
 import VndbSyncButton from '../../LibraryHeader/VndbSyncButton'
-import CategoriesManager from '../../CategoriesManager'
 import useAppSetting from 'frontend/hooks/useAppSetting'
 import PresetInstallStep, {
   type PresetInstallPhase
 } from './steps/PresetInstallStep'
 import SideloadAdvanced from '../SideloadAdvanced'
 import Winetricks from 'frontend/components/UI/Winetricks'
+
+// Drag and drop is only needed once the categories dialog opens.
+const CategoriesManager = lazy(() => import('../../CategoriesManager'))
 
 type Props = {
   availablePlatforms: AvailablePlatforms
@@ -1267,10 +1271,12 @@ export default function SideloadDialog({
         />
       )}
       {showCategories && (
-        <CategoriesManager
-          games={[getSideloadGameInfo()]}
-          onClose={() => setShowCategories(false)}
-        />
+        <Suspense fallback={null}>
+          <CategoriesManager
+            games={[getSideloadGameInfo()]}
+            onClose={() => setShowCategories(false)}
+          />
+        </Suspense>
       )}
       {winetricksOpen && (
         <Winetricks

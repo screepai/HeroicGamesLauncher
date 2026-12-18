@@ -1,4 +1,5 @@
 import type { VndbShorekeeperAvailabilityItem } from 'backend/shorekeeper/vndbAvailability'
+import { getRelativeTimeFormat } from 'frontend/helpers/intlFormatters'
 
 /** Built-in VNDB label ids. */
 export const VNDB_LABEL = {
@@ -68,7 +69,7 @@ export function formatUpdatedAgo(
   locale: string
 ): string {
   const seconds = Math.round((updatedAt - now) / 1000)
-  const formatter = new Intl.RelativeTimeFormat(locale, {
+  const formatter = getRelativeTimeFormat(locale, {
     numeric: 'auto',
     style: 'short'
   })

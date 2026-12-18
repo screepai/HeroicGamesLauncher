@@ -6,7 +6,7 @@ import { GameSettings, WineInstallation } from 'common/types'
 import { existsSync, mkdirSync, readFileSync, readdirSync } from 'graceful-fs'
 import { homedir } from 'os'
 import { dirname, join } from 'path'
-import { PlistObject, parse as plistParse } from 'plist'
+import type { PlistObject } from 'plist'
 import LaunchCommand from '../storeManagers/legendary/commands/launch'
 import { NonEmptyString } from '../storeManagers/legendary/commands/base'
 import { Path } from 'backend/schemas'
@@ -234,32 +234,35 @@ export async function getWineOnMac(): Promise<Set<WineInstallation>> {
     }
   )
 
-  winePaths.forEach((winePath) => {
-    const infoFilePath = join(winePath, 'Contents/Info.plist')
-    if (winePath && existsSync(infoFilePath)) {
-      const info = plistParse(
-        readFileSync(infoFilePath, 'utf-8')
-      ) as PlistObject
-      const version = info['CFBundleShortVersionString'] || ''
-      const name = info['CFBundleName'] || ''
-      let wineBin = join(winePath, '/Contents/Resources/wine/bin/wine64')
-      if (!existsSync(wineBin)) {
-        // Fallback to wine if wine64 is not found
-        wineBin = join(winePath, '/Contents/Resources/wine/bin/wine')
+  if (winePaths.size > 0) {
+    const { parse: plistParse } = await import('plist')
+    winePaths.forEach((winePath) => {
+      const infoFilePath = join(winePath, 'Contents/Info.plist')
+      if (winePath && existsSync(infoFilePath)) {
+        const info = plistParse(
+          readFileSync(infoFilePath, 'utf-8')
+        ) as PlistObject
+        const version = info['CFBundleShortVersionString'] || ''
+        const name = info['CFBundleName'] || ''
+        let wineBin = join(winePath, '/Contents/Resources/wine/bin/wine64')
+        if (!existsSync(wineBin)) {
+          // Fallback to wine if wine64 is not found
+          wineBin = join(winePath, '/Contents/Resources/wine/bin/wine')
+        }
+        if (existsSync(wineBin)) {
+          wineSet.add({
+            ...getWineExecs(wineBin),
+            lib: `${winePath}/Contents/Resources/wine/lib`,
+            lib32: `${winePath}/Contents/Resources/wine/lib`,
+            bin: wineBin,
+            name: `${name} - ${version}`,
+            type: 'wine',
+            ...getWineExecs(wineBin)
+          })
+        }
       }
-      if (existsSync(wineBin)) {
-        wineSet.add({
-          ...getWineExecs(wineBin),
-          lib: `${winePath}/Contents/Resources/wine/lib`,
-          lib32: `${winePath}/Contents/Resources/wine/lib`,
-          bin: wineBin,
-          name: `${name} - ${version}`,
-          type: 'wine',
-          ...getWineExecs(wineBin)
-        })
-      }
-    }
-  })
+    })
+  }
 
   return wineSet
 }
@@ -334,25 +337,28 @@ export async function getCrossover(): Promise<Set<WineInstallation>> {
     })
   })
 
-  crossoverPaths.forEach((crossoverPath) => {
-    const infoFilePath = join(crossoverPath, 'Contents/Info.plist')
-    if (crossoverPath && existsSync(infoFilePath)) {
-      const info = plistParse(
-        readFileSync(infoFilePath, 'utf-8')
-      ) as PlistObject
-      const version = info['CFBundleShortVersionString'] || ''
-      const crossoverWineBin = join(
-        crossoverPath,
-        'Contents/SharedSupport/CrossOver/bin/wine'
-      )
-      crossover.add({
-        bin: crossoverWineBin,
-        name: `CrossOver - ${version}`,
-        type: 'crossover',
-        ...getWineExecs(crossoverWineBin)
-      })
-    }
-  })
+  if (crossoverPaths.size > 0) {
+    const { parse: plistParse } = await import('plist')
+    crossoverPaths.forEach((crossoverPath) => {
+      const infoFilePath = join(crossoverPath, 'Contents/Info.plist')
+      if (crossoverPath && existsSync(infoFilePath)) {
+        const info = plistParse(
+          readFileSync(infoFilePath, 'utf-8')
+        ) as PlistObject
+        const version = info['CFBundleShortVersionString'] || ''
+        const crossoverWineBin = join(
+          crossoverPath,
+          'Contents/SharedSupport/CrossOver/bin/wine'
+        )
+        crossover.add({
+          bin: crossoverWineBin,
+          name: `CrossOver - ${version}`,
+          type: 'crossover',
+          ...getWineExecs(crossoverWineBin)
+        })
+      }
+    })
+  }
   return crossover
 }
 
@@ -473,6 +479,7 @@ export async function getWhisky(): Promise<Set<WineInstallation>> {
 
   if (existsSync(whiskyVersionPlist) && existsSync(whiskyWineBin)) {
     try {
+      const { parse: plistParse } = await import('plist')
       const info = plistParse(
         readFileSync(whiskyVersionPlist, 'utf-8')
       ) as PlistObject

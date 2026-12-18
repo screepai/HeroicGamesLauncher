@@ -1,4 +1,3 @@
-import AdmZip from 'adm-zip'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'graceful-fs'
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
@@ -540,6 +539,7 @@ export async function hashSaveFolder(folderPath: string): Promise<string> {
 }
 
 async function zipFolderToBuffer(folderPath: string): Promise<Buffer> {
+  const { default: AdmZip } = await import('adm-zip')
   const zip = new AdmZip()
   const files = await collectFilesSorted(folderPath)
   for (const file of files) {
@@ -656,6 +656,7 @@ export async function syncShorekeeperSaves(
       }
       const backupPath = await createSafetyBackup(appName, saveDir)
       const zipBuffer = await downloadShorekeeperSaveZip(remoteSaveId, override)
+      const { default: AdmZip } = await import('adm-zip')
       const zip = new AdmZip(zipBuffer)
       zip.extractAllTo(saveDir, true)
       const newLocalHash = await hashSaveFolder(saveDir)

@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { Eye, EyeOff, Users } from 'lucide-react'
 import type { VndbCharacter, VndbCharacterRole } from 'common/types/vndb'
 import { Badge, Button, Icon, Panel } from 'frontend/components/UI'
+import Skeleton from 'frontend/components/UI/Skeleton'
+import { useLongWait } from 'frontend/helpers/useLongWait'
 import './VndbCharactersSection.css'
 
 interface Props {
@@ -20,7 +22,10 @@ function formatBirthday(birthday?: [number, number] | null): string | null {
 export default function VndbCharactersSection({ vnId }: Props) {
   const { t } = useTranslation('gamepage')
   const [characters, setCharacters] = useState<VndbCharacter[]>([])
-  const [loading, setLoading] = useState(false)
+  // Starts loading when there is an id, so the panel never pops in late
+  const [loading, setLoading] = useState(Boolean(vnId))
+  const [attempt, setAttempt] = useState(0)
+  const slow = useLongWait(loading, attempt)
   const [error, setError] = useState<string | null>(null)
   const [showSpoilers, setShowSpoilers] = useState(false)
   const [expandedId, setExpandedId] = useState<string | null>(null)
@@ -52,7 +57,7 @@ export default function VndbCharactersSection({ vnId }: Props) {
     return () => {
       cancelled = true
     }
-  }, [vnId])
+  }, [vnId, attempt])
 
   const spoilerCount = useMemo(
     () => characters.filter((c) => c.spoiler > 0).length,
@@ -141,9 +146,39 @@ export default function VndbCharactersSection({ vnId }: Props) {
       </div>
 
       {loading && (
-        <p className="vndbCharactersSection__status">
-          {t('vndb.characters.loading', 'Loading characters from VNDB…')}
-        </p>
+        <div role="status" aria-busy="true">
+          <div className="vndbCharactersSection__grid" aria-hidden="true">
+            {Array.from({ length: 4 }, (_, index) => (
+              <div
+                key={index}
+                className="vndbCharacterCard vndbCharacterCard--skeleton"
+              >
+                <Skeleton width="72px" height="96px" radius="6px" />
+                <div className="vndbCharacterCard__skeletonBody">
+                  <Skeleton width="60%" height="1.1em" />
+                  <Skeleton width="40%" height="0.9em" />
+                </div>
+              </div>
+            ))}
+          </div>
+          <p className="vndbCharactersSection__status vndbCharactersSection__statusRow">
+            {slow
+              ? t(
+                  'vndb.characters.loadingSlow',
+                  'VNDB is taking longer than usual to answer.'
+                )
+              : t('vndb.characters.loading', 'Loading characters from VNDB…')}
+            {slow && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setAttempt((n) => n + 1)}
+              >
+                {t('vndb.characters.retry', 'Retry')}
+              </Button>
+            )}
+          </p>
+        </div>
       )}
       {error && (
         <p className="vndbCharactersSection__status vndbCharactersSection__status--error">

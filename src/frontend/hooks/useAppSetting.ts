@@ -1,7 +1,17 @@
 import type { AppSettings } from 'common/types'
 import { useEffect, useState } from 'react'
+import { createRemoteCache } from 'frontend/state/remoteCache'
 
 export const APP_SETTING_CHANGED_EVENT = 'app-setting-changed'
+
+// Every Library card mounts a hook that reads a setting, so a scroll used to
+// send one requestAppSettings per card. Mounts within a second share a read.
+const appSettingsCache = createRemoteCache<AppSettings>({
+  fetch: () => window.api.requestAppSettings(),
+  ttlMs: 1000,
+  subscribe: ({ invalidate }) =>
+    window.addEventListener(APP_SETTING_CHANGED_EVENT, invalidate)
+})
 
 type AppSettingChangedDetail = {
   key: keyof AppSettings
@@ -18,7 +28,7 @@ export default function useAppSetting<T extends keyof AppSettings>(
     let isMounted = true
 
     if (typeof window.api?.requestAppSettings === 'function') {
-      void window.api.requestAppSettings().then((settings) => {
+      void appSettingsCache.get().then((settings) => {
         if (isMounted) {
           setValue(settings[key] ?? fallback)
         }

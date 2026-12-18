@@ -6,6 +6,11 @@ import { formatDurationForRpc } from 'common/discordRpc'
 import type { DetailItem } from 'frontend/components/UI/DetailList'
 import { hasPlaytime } from 'frontend/hooks/hasPlaytime'
 import { getIntlLocale } from 'frontend/helpers'
+import {
+  getDateTimeFormat,
+  getNumberFormat,
+  getRelativeTimeFormat
+} from 'frontend/helpers/intlFormatters'
 import GameContext from '../../GameContext'
 
 const DIVISIONS: { amount: number; unit: Intl.RelativeTimeFormatUnit }[] = [
@@ -19,7 +24,7 @@ const DIVISIONS: { amount: number; unit: Intl.RelativeTimeFormatUnit }[] = [
 ]
 
 function formatRelative(date: Date, locale: string) {
-  const formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' })
+  const formatter = getRelativeTimeFormat(locale, { numeric: 'auto' })
   let duration = (date.getTime() - Date.now()) / 1000
 
   for (const division of DIVISIONS) {
@@ -46,10 +51,9 @@ export function usePlayStats(
   const firstPlayedDate = firstPlayed ? new Date(firstPlayed) : null
   const firstPlayedTitle =
     firstPlayedDate && !Number.isNaN(firstPlayedDate.getTime())
-      ? `${t('game.firstPlayed', 'First played')}: ${new Intl.DateTimeFormat(
-          locale,
-          { dateStyle: 'medium' }
-        ).format(firstPlayedDate)}`
+      ? `${t('game.firstPlayed', 'First played')}: ${getDateTimeFormat(locale, {
+          dateStyle: 'medium'
+        }).format(firstPlayedDate)}`
       : undefined
 
   const items: DetailItem[] = [
@@ -66,7 +70,7 @@ export function usePlayStats(
           : t('game.neverPlayed', 'Never'),
       title:
         lastPlayedDate && !Number.isNaN(lastPlayedDate.getTime())
-          ? new Intl.DateTimeFormat(locale, {
+          ? getDateTimeFormat(locale, {
               dateStyle: 'medium',
               timeStyle: 'short'
             }).format(lastPlayedDate)
@@ -98,7 +102,7 @@ export function usePlayStats(
   if (achievementPercentage !== undefined) {
     items.push({
       label: t('game.achievements', 'Achievements'),
-      value: new Intl.NumberFormat(locale, { style: 'percent' }).format(
+      value: getNumberFormat(locale, { style: 'percent' }).format(
         achievementPercentage / 100
       )
     })

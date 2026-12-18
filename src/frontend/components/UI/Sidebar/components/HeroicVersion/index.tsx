@@ -1,7 +1,6 @@
-import React, { useContext, useEffect, useState } from 'react'
+import React, { Suspense, lazy, useContext, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import ContextProvider from 'frontend/state/ContextProvider'
-import { ChangelogModal } from '../../../ChangelogModal'
 import TourButton from 'frontend/components/Tour/TourButton'
 import { SIDEBAR_TOUR_ID } from '../SidebarTour'
 import './index.scss'
@@ -15,6 +14,13 @@ type Release = {
   id: number
   body?: string
 }
+
+// The markdown renderer behind the changelog is only needed when it opens.
+const ChangelogModal = lazy(() =>
+  import('../../../ChangelogModal').then((module) => ({
+    default: module.ChangelogModal
+  }))
+)
 
 const storage = window.localStorage
 const lastVersion = storage.getItem('last_version')?.replaceAll('"', '')
@@ -66,14 +72,16 @@ export default React.memo(function HeroicVersion() {
         !hideChangelogsOnStartup &&
         heroicVersion !== lastChangelogShown) ||
         showChangelogModalOnClick) && (
-        <ChangelogModal
-          dimissVersionCheck
-          onClose={() => {
-            setShowChangelogModal(false)
-            setShowChangelogModalOnClick(false)
-            setLastChangelogShown(heroicVersion)
-          }}
-        />
+        <Suspense fallback={null}>
+          <ChangelogModal
+            dimissVersionCheck
+            onClose={() => {
+              setShowChangelogModal(false)
+              setShowChangelogModalOnClick(false)
+              setLastChangelogShown(heroicVersion)
+            }}
+          />
+        </Suspense>
       )}
       <div className="heroicVersionWrapper">
         <span

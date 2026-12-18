@@ -11,6 +11,13 @@ import { extname, join } from 'path'
 import { fileURLToPath } from 'url'
 import { net, protocol } from 'electron'
 import { appFolder } from './constants/paths'
+import {
+  downscaleImageBuffer,
+  getLocalResizedCachePath,
+  getResizedCachePath,
+  parseImageCacheUrl,
+  removeResizedVariants
+} from './images_cache_resize'
 
 const imagesCachePath = join(appFolder, 'images-cache')
 
@@ -80,10 +87,9 @@ function createImageResponse(
   })
 }
 
-async function responseFromFile(
-  filePath: string,
-  immutable: boolean
-): Promise<Response | null> {
+async function readImageFile(
+  filePath: string
+): Promise<{ data: Buffer; contentType: string } | null> {
   try {
     const data = await readFile(filePath)
     if (data.length === 0) {
@@ -92,10 +98,38 @@ async function responseFromFile(
     const contentType =
       localImageMimeTypes[extname(filePath).toLowerCase()] ??
       detectImageMimeType(data)
-    return createImageResponse(data, contentType, immutable)
+    return { data, contentType }
   } catch {
     return null
   }
+}
+
+async function responseFromFile(
+  filePath: string,
+  immutable: boolean
+): Promise<Response | null> {
+  const loaded = await readImageFile(filePath)
+  if (!loaded) {
+    return null
+  }
+  return createImageResponse(loaded.data, loaded.contentType, immutable)
+}
+
+function createMaybeResizedResponse(
+  data: Buffer,
+  contentType: string,
+  width: number | null,
+  resizedCachePath: string | null,
+  immutable: boolean
+): Response {
+  if (width !== null && resizedCachePath !== null) {
+    const resized = downscaleImageBuffer(data, width)
+    if (resized) {
+      persistCacheFile(resizedCachePath, resized.data)
+      return createImageResponse(resized.data, resized.contentType, immutable)
+    }
+  }
+  return createImageResponse(data, contentType, immutable)
 }
 
 export const initImagesCache = () => {
@@ -275,14 +309,46 @@ export const getImageFromCache = async (
   url: string,
   signal?: AbortSignal
 ): Promise<Response> => {
-  const realUrl = decodeURIComponent(url.replace('imagecache://', ''))
+  const { realUrl, width } = parseImageCacheUrl(url)
 
   // Local images can't be loaded directly by the renderer while it's served
   // from the dev server (http origin), so proxy them through this protocol too.
   if (realUrl.startsWith('file://')) {
     try {
-      const response = await responseFromFile(fileURLToPath(realUrl), false)
-      return response ?? new Response(null, { status: 404 })
+      const localPath = fileURLToPath(realUrl)
+      let resizedPath: string | null = null
+      if (width !== null) {
+        const { mtimeMs, size } = statSync(localPath)
+        resizedPath = getLocalResizedCachePath(
+          imagesCachePath,
+          realUrl,
+          mtimeMs,
+          size,
+          width
+        )
+        if (existsSync(resizedPath)) {
+          const cachedResized = await responseFromFile(resizedPath, false)
+          if (cachedResized) {
+            return cachedResized
+          }
+          try {
+            unlinkSync(resizedPath)
+          } catch {
+            // ignore
+          }
+        }
+      }
+      const loaded = await readImageFile(localPath)
+      if (!loaded) {
+        return new Response(null, { status: 404 })
+      }
+      return createMaybeResizedResponse(
+        loaded.data,
+        loaded.contentType,
+        width,
+        resizedPath,
+        false
+      )
     } catch {
       return new Response(null, { status: 404 })
     }
@@ -291,12 +357,33 @@ export const getImageFromCache = async (
   // digest of the image url for the file name
   const digest = createHash('sha256').update(realUrl).digest('hex')
   const cachePath = join(imagesCachePath, digest)
+  const resizedCachePath =
+    width !== null ? getResizedCachePath(cachePath, width) : null
+
+  // Serve resized variant directly from disk cache when requested
+  if (resizedCachePath && existsSync(resizedCachePath)) {
+    const cachedResized = await responseFromFile(resizedCachePath, true)
+    if (cachedResized) {
+      return cachedResized
+    }
+    try {
+      unlinkSync(resizedCachePath)
+    } catch {
+      // ignore
+    }
+  }
 
   // Serve from disk cache (self-heal corrupt 0-byte files by re-fetching)
   if (existsSync(cachePath)) {
-    const cached = await responseFromFile(cachePath, true)
-    if (cached) {
-      return cached
+    const loaded = await readImageFile(cachePath)
+    if (loaded) {
+      return createMaybeResizedResponse(
+        loaded.data,
+        loaded.contentType,
+        width,
+        resizedCachePath,
+        true
+      )
     }
     try {
       unlinkSync(cachePath)
@@ -320,7 +407,13 @@ export const getImageFromCache = async (
   if (existing) {
     const result = await existing
     return result
-      ? createImageResponse(result.data, result.contentType, true)
+      ? createMaybeResizedResponse(
+          result.data,
+          result.contentType,
+          width,
+          resizedCachePath,
+          true
+        )
       : new Response(null, { status: 404 })
   }
 
@@ -333,11 +426,25 @@ export const getImageFromCache = async (
 
   // Re-check disk cache & in-flight map in case another caller completed while
   // we waited for a slot.
+  if (resizedCachePath && existsSync(resizedCachePath)) {
+    releaseSlot()
+    const cachedResized = await responseFromFile(resizedCachePath, true)
+    if (cachedResized) {
+      return cachedResized
+    }
+  }
+
   if (existsSync(cachePath)) {
     releaseSlot()
-    const cached = await responseFromFile(cachePath, true)
-    if (cached) {
-      return cached
+    const loaded = await readImageFile(cachePath)
+    if (loaded) {
+      return createMaybeResizedResponse(
+        loaded.data,
+        loaded.contentType,
+        width,
+        resizedCachePath,
+        true
+      )
     }
   }
 
@@ -346,7 +453,13 @@ export const getImageFromCache = async (
     releaseSlot()
     const result = await raced
     return result
-      ? createImageResponse(result.data, result.contentType, true)
+      ? createMaybeResizedResponse(
+          result.data,
+          result.contentType,
+          width,
+          resizedCachePath,
+          true
+        )
       : new Response(null, { status: 404 })
   }
 
@@ -360,7 +473,13 @@ export const getImageFromCache = async (
 
   const result = await pendingPromise
   if (result) {
-    return createImageResponse(result.data, result.contentType, true)
+    return createMaybeResizedResponse(
+      result.data,
+      result.contentType,
+      width,
+      resizedCachePath,
+      true
+    )
   }
   // 404 triggers frontend fallback
   return new Response(null, { status: 404 })
@@ -402,4 +521,5 @@ export function removeImageFromCache(url: string): void {
       // ignore
     }
   }
+  removeResizedVariants(imagesCachePath, digest)
 }

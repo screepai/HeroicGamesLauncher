@@ -110,12 +110,12 @@ describe('validateHeroicBackup', () => {
     ])
   })
 
-  it('surfaces broken install/prefix paths, credential details and wine version issues', () => {
+  it('surfaces broken install/prefix paths, credential details and wine version issues', async () => {
     const path = join(tmpRoot, 'valid.zip')
     writeBackupZip(path)
     expect(existsSync(path)).toBe(true)
 
-    const report = validateHeroicBackup(path)
+    const report = await validateHeroicBackup(path)
 
     expect(report.ok).toBe(true)
     expect(report.formatSupported).toBe(true)
@@ -147,27 +147,27 @@ describe('validateHeroicBackup', () => {
     expect(wine2?.downloadable).toBe(false)
   })
 
-  it('fails when the manifest is missing', () => {
+  it('fails when the manifest is missing', async () => {
     const path = join(tmpRoot, 'bad.zip')
     const zip = new AdmZip()
     zip.addFile('nothing.json', Buffer.from('{}', 'utf-8'))
     zip.writeZip(path)
 
-    const report = validateHeroicBackup(path)
+    const report = await validateHeroicBackup(path)
     expect(report.ok).toBe(false)
     expect(report.errors.length).toBeGreaterThan(0)
   })
 
-  it('rejects a future format version', () => {
+  it('rejects a future format version', async () => {
     const path = join(tmpRoot, 'future.zip')
     writeBackupZip(path, { formatVersion: BACKUP_FORMAT_VERSION + 99 })
 
-    const report = validateHeroicBackup(path)
+    const report = await validateHeroicBackup(path)
     expect(report.ok).toBe(false)
     expect(report.formatSupported).toBe(false)
   })
 
-  it('lists games whose install paths exist on disk under installedOK', () => {
+  it('lists games whose install paths exist on disk under installedOK', async () => {
     const path = join(tmpRoot, 'mixed.zip')
     const existingDir = mkdtempSync(join(tmpRoot, 'games-'))
 
@@ -208,7 +208,7 @@ describe('validateHeroicBackup', () => {
     })
     zip.writeZip(path)
 
-    const report = validateHeroicBackup(path)
+    const report = await validateHeroicBackup(path)
     expect(report.installedOK.map((g) => g.appName)).toEqual(['alive'])
     expect(report.pathIssues.map((i) => i.appName)).toEqual(['dead'])
   })

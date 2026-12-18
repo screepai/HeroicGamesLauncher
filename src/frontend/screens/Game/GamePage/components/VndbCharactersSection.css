@@ -56,6 +56,22 @@
   color: var(--danger);
 }
 
+.vndbCharactersSection__statusRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-top: var(--space-sm);
+}
+
+.vndbCharacterCard__skeletonBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
 .vndbCharactersSection__grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
@@ -63,6 +79,8 @@
 }
 
 .vndbCharacterCard {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
   display: flex;
   gap: var(--space-sm);
   padding: var(--space-sm);

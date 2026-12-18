@@ -52,8 +52,10 @@ import {
   favoriteCreators,
   getVndbRecommendations,
   rankCandidates,
+  RECOMMENDATIONS_TTL_MS,
   scoreRecommendationCandidate,
   tagCountsAsTaste,
+  testingExportsRecommendations,
   voteSeedWeight,
   weighByRarity
 } from '../recommendations'
@@ -835,6 +837,151 @@ describe('vndb recommendations', () => {
       expect(
         mockGetVisualNovels.mock.calls.length + mockGetTags.mock.calls.length
       ).toBe(beforeCachedCall)
+    })
+
+    it('deduplicates concurrent in-flight recommendation requests', async () => {
+      mockGetVndbUserLists.mockResolvedValue({
+        hasToken: false,
+        labels: [],
+        entries: []
+      })
+      mockGetAllStoredMatches.mockReturnValue({
+        vn1: makeMatch({ appName: 'vn1', vndbId: 'v1' })
+      })
+      mockGetTags.mockResolvedValue({ results: [] })
+
+      let releaseSeeds!: () => void
+      const seedGate = new Promise<void>((resolve) => {
+        releaseSeeds = resolve
+      })
+      mockGetVisualNovels.mockImplementation(
+        async (query: { sort?: string }) => {
+          if (!query.sort) {
+            await seedGate
+            return {
+              results: [
+                {
+                  id: 'v1',
+                  title: 'Seed VN',
+                  tags: [makeTag('g1', 'Drama', 3)]
+                }
+              ],
+              more: false
+            }
+          }
+          return {
+            results: [
+              {
+                id: 'v900',
+                title: 'Fresh Rec',
+                rating: 85,
+                votecount: 300,
+                tags: [makeTag('g1', 'Drama', 3)]
+              }
+            ],
+            more: false
+          }
+        }
+      )
+
+      const p1 = getVndbRecommendations()
+      const p2 = getVndbRecommendations()
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      releaseSeeds()
+
+      const [r1, r2] = await Promise.all([p1, p2])
+      expect(r1).toEqual(r2)
+      expect(r1.items.map((i) => i.id)).toEqual(['v900'])
+      // 1 seed query + 1 tag candidate query = 2 total (not 4)
+      expect(mockGetVisualNovels).toHaveBeenCalledTimes(2)
+    })
+
+    it('serves stale cached recommendations (>6 h) immediately and refreshes in background', async () => {
+      mockGetVndbUserLists.mockResolvedValue({
+        hasToken: false,
+        labels: [],
+        entries: []
+      })
+      mockGetAllStoredMatches.mockReturnValue({
+        vn1: makeMatch({ appName: 'vn1', vndbId: 'v1' })
+      })
+      mockGetTags.mockResolvedValue({ results: [] })
+
+      let generation = 1
+      mockGetVisualNovels.mockImplementation((query: { sort?: string }) => {
+        if (!query.sort) {
+          return Promise.resolve({
+            results: [
+              {
+                id: 'v1',
+                title: 'Seed VN',
+                tags: [makeTag('g1', 'Drama', 3)]
+              }
+            ],
+            more: false
+          })
+        }
+        return Promise.resolve({
+          results: [
+            {
+              id: generation === 1 ? 'v701' : 'v702',
+              title: generation === 1 ? 'Old Rec' : 'New Rec',
+              rating: 85,
+              votecount: 300,
+              tags: [makeTag('g1', 'Drama', 3)]
+            }
+          ],
+          more: false
+        })
+      })
+
+      const initial = await getVndbRecommendations()
+      expect(initial.items.map((i) => i.id)).toEqual(['v701'])
+
+      // Age the cached entry beyond RECOMMENDATIONS_TTL_MS (6 h)
+      expect(RECOMMENDATIONS_TTL_MS).toBe(6 * 60 * 60 * 1000)
+      for (const [k, v] of mockCacheMap.entries()) {
+        const entry = v as { generatedAt: string }
+        mockCacheMap.set(k, {
+          ...entry,
+          generatedAt: new Date(
+            Date.now() - RECOMMENDATIONS_TTL_MS - 60_000
+          ).toISOString()
+        })
+      }
+
+      generation = 2
+      const stale = await getVndbRecommendations()
+      // Immediate return is the stale value
+      expect(stale.items.map((i) => i.id)).toEqual(['v701'])
+
+      // Wait for background SWR refresh to populate cache
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      const refreshed = await getVndbRecommendations()
+      expect(refreshed.items.map((i) => i.id)).toEqual(['v702'])
+    })
+
+    it('aborts hung VNDB requests via per-request timeout', async () => {
+      testingExportsRecommendations.setRequestTimeoutMs(30)
+      try {
+        mockGetVndbUserLists.mockResolvedValue({
+          hasToken: false,
+          labels: [],
+          entries: []
+        })
+        mockGetAllStoredMatches.mockReturnValue({
+          vn1: makeMatch({ appName: 'vn1', vndbId: 'v1' })
+        })
+        mockGetVisualNovels.mockImplementation(
+          () => new Promise(() => undefined)
+        )
+
+        const result = await getVndbRecommendations()
+        expect(result.items).toEqual([])
+      } finally {
+        testingExportsRecommendations.resetRequestTimeoutMs()
+        testingExportsRecommendations.clearInFlight()
+      }
     })
   })
 })

@@ -13,7 +13,6 @@ import { hasExecutable } from './os/path'
 import { formatSystemInfo, getSystemInfo } from './systeminfo'
 import { isIntelMac, isLinuxArm } from 'backend/constants/environment'
 import { loadProtonShortcutsEntries } from './proton_shortcuts'
-import sanitizeHtml from 'sanitize-html'
 
 addListener('abort', (event, id) => {
   callAbortController(id)
@@ -45,11 +44,16 @@ addHandler('getProtonShortcuts', (e, prefix) =>
   loadProtonShortcutsEntries(prefix)
 )
 
-addHandler('sanitizeHtml', (_e, input, options) =>
-  sanitizeHtml(
+addHandler('sanitizeHtml', (async (
+  _e: unknown,
+  input: string,
+  options?: import('sanitize-html').IOptions
+) => {
+  const { default: sanitizeHtml } = await import('sanitize-html')
+  return sanitizeHtml(
     input,
     options ?? {
       disallowedTagsMode: 'discard'
     }
   )
-)
+}) as unknown as Parameters<typeof addHandler<'sanitizeHtml'>>[1])

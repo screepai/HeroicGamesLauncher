@@ -1,5 +1,10 @@
 import CacheStore from 'backend/cache'
 import { logError, LogPrefix } from 'backend/logger'
+import {
+  DEFAULT_NETWORK_TIMEOUT_MS,
+  InFlightDeduper,
+  withRequestTimeout
+} from 'backend/utils/swr'
 import { isVndbError, parseVndbId } from 'vndb-kana-api'
 import type { Filter, FilterValue } from 'vndb-kana-api'
 import type { VndbRelease, VndbSearchResult } from 'common/types/vndb'
@@ -17,10 +22,21 @@ import type { PartialVisualNovel, PartialVndbRelease } from './mapping'
 import { runUserInitiated } from './priority'
 import { getVndbFeatureSettings } from './shared'
 
-const vndbSearchCache = new CacheStore<VndbSearchResult[]>(
+interface CachedSearchEntry {
+  fetchedAt: number
+  results: VndbSearchResult[]
+}
+
+const SEARCH_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000 // 7 days
+
+// Store without automatic expiration so stale entries can be served
+// immediately while refreshing in the background.
+const vndbSearchCache = new CacheStore<CachedSearchEntry | VndbSearchResult[]>(
   'vndb-search-v12',
-  60 * 24 * 7
+  null
 )
+
+const inflightSearches = new InFlightDeduper<VndbSearchResult[]>()
 
 const maxSearchResults = 50
 const releasesPageSize = 100
@@ -117,14 +133,18 @@ export async function getLatestReleasesForVisualNovels(
   const seenReleaseIds = new Set<string>()
 
   for (let page = 1; page <= maxVisualNovelReleasePages; page += 1) {
-    const response = await vndbClient.getReleases({
-      filters: ['vn', '=', visualNovelFilter],
-      fields: releaseSearchFields,
-      results: releasesPageSize,
-      page,
-      sort: 'released',
-      reverse: true
-    })
+    const response = await withRequestTimeout(
+      () =>
+        vndbClient.getReleases({
+          filters: ['vn', '=', visualNovelFilter],
+          fields: releaseSearchFields,
+          results: releasesPageSize,
+          page,
+          sort: 'released',
+          reverse: true
+        }),
+      DEFAULT_NETWORK_TIMEOUT_MS
+    )
 
     for (const release of response.results as PartialVndbRelease[]) {
       if (seenReleaseIds.has(release.id)) {
@@ -190,7 +210,10 @@ async function searchVndbById(
 
   const id = query.toLocaleLowerCase()
   if (searchId.type === 'v') {
-    const visualNovel = await vndbClient.getVisualNovel(id, searchFields)
+    const visualNovel = await withRequestTimeout(
+      () => vndbClient.getVisualNovel(id, searchFields),
+      DEFAULT_NETWORK_TIMEOUT_MS
+    )
     if (!visualNovel) {
       return []
     }
@@ -199,7 +222,10 @@ async function searchVndbById(
   }
 
   if (searchId.type === 'r') {
-    const release = await vndbClient.getRelease(id, releaseSearchFields)
+    const release = await withRequestTimeout(
+      () => vndbClient.getRelease(id, releaseSearchFields),
+      DEFAULT_NETWORK_TIMEOUT_MS
+    )
     return release ? [mapRelease(release as PartialVndbRelease)] : []
   }
 
@@ -255,56 +281,82 @@ async function searchVndbVisualNovelsInternal(
 
   const normalizedLimit = normalizeSearchLimit(limit)
   const cacheKey = getSearchCacheKey(normalizedQuery, normalizedLimit)
-  const cached = vndbSearchCache.get(cacheKey)
-  if (cached) {
-    return cached
-  }
 
-  try {
-    const idResults = await searchVndbById(normalizedQuery)
-    if (idResults) {
-      vndbSearchCache.set(cacheKey, idResults)
-      return idResults.slice(0, normalizedLimit)
-    }
+  const fetchFresh = async (): Promise<VndbSearchResult[]> => {
+    try {
+      const idResults = await searchVndbById(normalizedQuery)
+      if (idResults) {
+        vndbSearchCache.set(cacheKey, {
+          fetchedAt: Date.now(),
+          results: idResults
+        })
+        return idResults.slice(0, normalizedLimit)
+      }
 
-    const [visualNovels, releases] = await Promise.all([
-      vndbClient.searchVisualNovels(
+      const [visualNovels, releases] = await Promise.all([
+        withRequestTimeout(
+          () =>
+            vndbClient.searchVisualNovels(
+              normalizedQuery,
+              searchFields,
+              normalizedLimit
+            ),
+          DEFAULT_NETWORK_TIMEOUT_MS
+        ),
+        withRequestTimeout(
+          () =>
+            vndbClient.getReleases({
+              filters: ['search', '=', normalizedQuery],
+              fields: releaseSearchFields,
+              results: normalizedLimit,
+              sort: 'searchrank'
+            }),
+          DEFAULT_NETWORK_TIMEOUT_MS
+        )
+      ])
+      const hydratedVisualNovels = (visualNovels as PartialVisualNovel[])
+        .slice(0, maxHydratedVisualNovelSearchResults)
+        .map(mapVisualNovel)
+      const releasesByVisualNovel = await getLatestReleasesForVisualNovels(
+        hydratedVisualNovels.map((visualNovel) => visualNovel.id)
+      )
+      const mappedVisualNovels = (visualNovels as PartialVisualNovel[]).map(
+        (visualNovel, index) =>
+          index < maxHydratedVisualNovelSearchResults
+            ? attachReleases(hydratedVisualNovels[index], releasesByVisualNovel)
+            : mapVisualNovel(visualNovel)
+      )
+      const mappedResults = sortSearchResults(
         normalizedQuery,
-        searchFields,
+        mappedVisualNovels,
+        (releases.results as PartialVndbRelease[]).map(mapRelease),
         normalizedLimit
-      ),
-      vndbClient.getReleases({
-        filters: ['search', '=', normalizedQuery],
-        fields: releaseSearchFields,
-        results: normalizedLimit,
-        sort: 'searchrank'
+      )
+      vndbSearchCache.set(cacheKey, {
+        fetchedAt: Date.now(),
+        results: mappedResults
       })
-    ])
-    const hydratedVisualNovels = (visualNovels as PartialVisualNovel[])
-      .slice(0, maxHydratedVisualNovelSearchResults)
-      .map(mapVisualNovel)
-    const releasesByVisualNovel = await getLatestReleasesForVisualNovels(
-      hydratedVisualNovels.map((visualNovel) => visualNovel.id)
-    )
-    const mappedVisualNovels = (visualNovels as PartialVisualNovel[]).map(
-      (visualNovel, index) =>
-        index < maxHydratedVisualNovelSearchResults
-          ? attachReleases(hydratedVisualNovels[index], releasesByVisualNovel)
-          : mapVisualNovel(visualNovel)
-    )
-    const mappedResults = sortSearchResults(
-      normalizedQuery,
-      mappedVisualNovels,
-      (releases.results as PartialVndbRelease[]).map(mapRelease),
-      normalizedLimit
-    )
-    vndbSearchCache.set(cacheKey, mappedResults)
-    return mappedResults
-  } catch (error) {
-    const message = isVndbError(error) ? error.friendlyMessage : error
-    logError(['VNDB search failed:', message], LogPrefix.Backend)
-    throw error
+      return mappedResults
+    } catch (error) {
+      const message = isVndbError(error) ? error.friendlyMessage : error
+      logError(['VNDB search failed:', message], LogPrefix.Backend)
+      throw error
+    }
   }
+
+  const rawCached = vndbSearchCache.get(cacheKey)
+  if (rawCached) {
+    if (Array.isArray(rawCached)) {
+      return rawCached
+    }
+    const isFresh = Date.now() - rawCached.fetchedAt < SEARCH_CACHE_TTL_MS
+    if (!isFresh) {
+      void inflightSearches.run(cacheKey, fetchFresh).catch(() => {})
+    }
+    return rawCached.results
+  }
+
+  return inflightSearches.run(cacheKey, fetchFresh)
 }
 
 export function searchVndbVisualNovels(

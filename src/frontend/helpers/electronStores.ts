@@ -13,14 +13,25 @@ class TypeCheckedStoreFrontend<
   Name extends ValidStoreName
 > implements TypeCheckedStore<Name> {
   private storeName: ValidStoreName
+  private options: StoreOptions<StoreStructure[Name]>
+  private created = false
 
+  // Creating a store costs a synchronous IPC round trip, so it waits for the
+  // first read or write instead of happening for every store at load.
   constructor(name: Name, options: StoreOptions<StoreStructure[Name]>) {
     this.storeName = name
+    this.options = options
+  }
+
+  private ensure() {
+    if (this.created) return
+    this.created = true
     // @ts-expect-error This looks like a bug in electron-store's type definitions
-    window.api.storeNew(name, options)
+    window.api.storeNew(this.storeName, this.options)
   }
 
   public has(key: string) {
+    this.ensure()
     return window.api.storeHas(this.storeName, key)
   }
 
@@ -28,6 +39,7 @@ class TypeCheckedStoreFrontend<
     key: KeyType,
     defaultValue: NonNullable<UnknownGuard<Get<StoreStructure[Name], KeyType>>>
   ) {
+    this.ensure()
     return window.api.storeGet(
       this.storeName,
       key,
@@ -36,6 +48,7 @@ class TypeCheckedStoreFrontend<
   }
 
   public get_nodefault<KeyType extends string>(key: KeyType) {
+    this.ensure()
     return window.api.storeGet(this.storeName, key) as UnknownGuard<
       Get<StoreStructure[Name], KeyType> | undefined
     >
@@ -45,10 +58,12 @@ class TypeCheckedStoreFrontend<
     key: KeyType,
     value: UnknownGuard<Get<StoreStructure[Name], KeyType>>
   ) {
+    this.ensure()
     window.api.storeSet(this.storeName, key, value)
   }
 
   public delete<KeyType extends string>(key: KeyType) {
+    this.ensure()
     window.api.storeDelete(this.storeName, key)
   }
 
@@ -60,26 +75,33 @@ class TypeCheckedStoreFrontend<
 class CacheStore<ValueType, KeyType extends string = string> {
   private readonly storeName: string
   private readonly lifespan: number | null
+  private created = false
 
   /**
-   * Creates a new cache store
+   * Creates a new cache store. The backing store is opened on first use.
    * @param filename
    * @param max_value_lifespan How long an individual entry in the store will
    *                           be cached (in minutes)
    */
   constructor(filename: string, max_value_lifespan: number | null = 60 * 6) {
     this.storeName = filename
-    window.api.storeNew(filename, {
+    this.lifespan = max_value_lifespan
+  }
+
+  private ensure() {
+    if (this.created) return
+    this.created = true
+    window.api.storeNew(this.storeName, {
       cwd: 'store_cache',
-      name: filename,
+      name: this.storeName,
       clearInvalidConfig: true
     })
-    this.lifespan = max_value_lifespan
   }
 
   public get(key: KeyType): ValueType | undefined
   public get(key: KeyType, fallback: ValueType): ValueType
   public get(key: KeyType, fallback?: ValueType) {
+    this.ensure()
     if (!window.api.storeHas(this.storeName, key)) {
       return fallback
     }
@@ -104,6 +126,7 @@ class CacheStore<ValueType, KeyType extends string = string> {
   }
 
   public set(key: KeyType, value: ValueType) {
+    this.ensure()
     window.api.storeSet(this.storeName, key, value)
     window.api.storeSet(this.storeName, `__timestamp.${key}`, Date())
   }

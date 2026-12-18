@@ -1,4 +1,9 @@
 import Store from 'electron-store'
+import {
+  clearStoreIfNonEmpty,
+  deleteStoreEntry,
+  setStoreEntry
+} from './cache_batch'
 
 export default class CacheStore<ValueType, KeyType extends string = string> {
   private readonly store: Store
@@ -72,8 +77,7 @@ export default class CacheStore<ValueType, KeyType extends string = string> {
         minutesSinceUpdate > this.lifespan &&
         this.invalidateCheck(this.current_store.get(key) as ValueType)
       ) {
-        this.current_store.delete(key)
-        this.current_store.delete(`__timestamp.${key}`)
+        this.delete(key)
         return fallback
       }
     }
@@ -82,16 +86,30 @@ export default class CacheStore<ValueType, KeyType extends string = string> {
   }
 
   public set(key: KeyType, value: ValueType) {
-    this.current_store.set(key, value)
-    this.current_store.set(`__timestamp.${key}`, Date() as ValueType)
+    if (this.using_in_memory) {
+      this.in_memory_store.set(key, value)
+      this.in_memory_store.set(`__timestamp.${key}`, Date() as ValueType)
+      return
+    }
+    setStoreEntry(this.store, key, value, Date())
   }
 
   public delete(key: KeyType) {
-    this.current_store.delete(key)
-    this.current_store.delete(`__timestamp.${key}`)
+    if (this.using_in_memory) {
+      this.in_memory_store.delete(key)
+      this.in_memory_store.delete(`__timestamp.${key}`)
+      return
+    }
+    deleteStoreEntry(this.store, key)
   }
 
-  public clear = () => this.current_store.clear()
+  public clear = () => {
+    if (this.using_in_memory) {
+      this.in_memory_store.clear()
+      return
+    }
+    clearStoreIfNonEmpty(this.store)
+  }
 
   public has(key: string) {
     return this.current_store.has(key)

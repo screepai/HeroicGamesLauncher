@@ -13,7 +13,9 @@ import {
 
 addHandler('readingLog.getSummary', () => getReadingSummary())
 
-addHandler('readingLog.getSessions', () => getReadingSessions())
+addHandler('readingLog.getSessions', (_event, options) =>
+  getReadingSessions(options)
+)
 
 addHandler('readingLog.addManualSession', (_event, args) => {
   const endedAt = args.endedAt ? new Date(args.endedAt) : new Date()

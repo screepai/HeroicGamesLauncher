@@ -64,7 +64,10 @@ body {
   grid-area: offline;
 }
 
-body:has(.disableAnimations) {
+/* A class on body (set by GlobalState) rather than body:has(.disableAnimations):
+   the :has() form was re-evaluated on every DOM change and made every library
+   scroll step restyle the whole page. */
+body.disableAnimations {
   *,
   *:before,
   *:after {

@@ -9,12 +9,69 @@ import {
 import { getVndbGameMatch } from 'backend/vndb'
 import { readingLogStore } from './electronStore'
 
-export function getReadingSessions(): ReadingSession[] {
-  return readingLogStore.get('sessions', [])
+export interface ReadingSessionsQueryOptions {
+  /** Inclusive epoch-ms lower bound on session timestamp (endedAt / startedAt). */
+  since?: number
+  /** Maximum number of most-recent matching sessions to return. */
+  limit?: number
+}
+
+let cachedSessions: ReadingSession[] | null = null
+
+export function invalidateReadingSessionsCache(): void {
+  cachedSessions = null
+}
+
+function readAllReadingSessions(): ReadingSession[] {
+  if (cachedSessions === null) {
+    cachedSessions = readingLogStore.get('sessions', [])
+  }
+  return cachedSessions
+}
+
+function sessionTimestampMs(session: ReadingSession): number {
+  const ended = Date.parse(session.endedAt)
+  if (Number.isFinite(ended)) {
+    return ended
+  }
+  const started = Date.parse(session.startedAt)
+  return Number.isFinite(started) ? started : 0
+}
+
+export function getReadingSessions(
+  options?: ReadingSessionsQueryOptions
+): ReadingSession[] {
+  const all = readAllReadingSessions()
+  if (
+    !options ||
+    (options.since === undefined && options.limit === undefined)
+  ) {
+    return all.slice()
+  }
+
+  let result = all
+  if (typeof options.since === 'number' && Number.isFinite(options.since)) {
+    const sinceMs = options.since
+    result = result.filter((session) => sessionTimestampMs(session) >= sinceMs)
+  }
+
+  if (typeof options.limit === 'number' && Number.isFinite(options.limit)) {
+    const limit = Math.max(0, Math.floor(options.limit))
+    if (limit === 0) {
+      return []
+    }
+    if (result.length > limit) {
+      return [...result]
+        .sort((a, b) => sessionTimestampMs(a) - sessionTimestampMs(b))
+        .slice(-limit)
+    }
+  }
+
+  return result === all ? all.slice() : result
 }
 
 export function getReadingSummary(): ReadingSummary {
-  return computeReadingSummary(getReadingSessions())
+  return computeReadingSummary(readAllReadingSessions())
 }
 
 export function recordReadingSession(input: {
@@ -54,25 +111,28 @@ export function recordReadingSession(input: {
     localDate: formatLocalDateKey(input.endedAt)
   }
 
-  const sessions = [...getReadingSessions(), session]
+  const sessions = [...readAllReadingSessions(), session]
   readingLogStore.set('sessions', sessions)
+  cachedSessions = null
   return session
 }
 
 export function deleteReadingSession(sessionId: string): boolean {
-  const current = getReadingSessions()
+  const current = readAllReadingSessions()
   const filtered = current.filter((session) => session.id !== sessionId)
   if (filtered.length === current.length) {
     return false
   }
   readingLogStore.set('sessions', filtered)
+  cachedSessions = null
   return true
 }
 
 export function importMergedReadingSessions(
   incoming: ReadingSession[]
 ): ReadingSession[] {
-  const merged = mergeReadingSessions(getReadingSessions(), incoming)
+  const merged = mergeReadingSessions(readAllReadingSessions(), incoming)
   readingLogStore.set('sessions', merged)
+  cachedSessions = null
   return merged
 }

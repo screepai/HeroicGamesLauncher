@@ -1,4 +1,4 @@
-import AdmZip from 'adm-zip'
+import type AdmZip from 'adm-zip'
 import {
   existsSync,
   mkdirSync,
@@ -902,6 +902,7 @@ async function doApplyHeroicBackup(
 
   let zip: AdmZip
   try {
+    const { default: AdmZip } = await import('adm-zip')
     zip = new AdmZip(options.sourcePath)
   } catch (err) {
     return {

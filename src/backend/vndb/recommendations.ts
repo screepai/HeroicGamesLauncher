@@ -5,6 +5,11 @@ import type { Filter, VisualNovel } from 'vndb-kana-api'
 import CacheStore from 'backend/cache'
 import { tsStore } from 'backend/constants/key_value_stores'
 import { logError, LogPrefix } from 'backend/logger'
+import {
+  DEFAULT_NETWORK_TIMEOUT_MS,
+  InFlightDeduper,
+  withRequestTimeout
+} from 'backend/utils/swr'
 import type {
   VndbRecommendation,
   VndbRecommendationsResult,
@@ -49,10 +54,29 @@ const WRITING_ROLES = new Set(['scenario', 'director'])
 const NOT_A_TASTE =
   /heroine|protagonist|hero\b|loli|shota|breast|hair|twin tail|zettai|student|uniform|glasses|\bage\b|\bages\b|teen|adult|under the same roof|route|branching|nukige|sexual|\bsex\b|nudity|voiced|\badv\b|\bnvl\b|brothel|brother\/sister|sister|incest|rape|prostitut/i
 
+export const RECOMMENDATIONS_TTL_MS = 6 * 60 * 60 * 1000 // 6 hours
+
+// Persist without automatic expiration so stale entries can be served
+// immediately while refreshing in the background (stale-while-revalidate).
 const recommendationsCache = new CacheStore<VndbRecommendationsResult>(
   'vndb-recommendations-v2',
-  60 * 24
+  null
 )
+
+const inflightRecommendations = new InFlightDeduper<VndbRecommendationsResult>()
+let recommendationsTimeoutMs = DEFAULT_NETWORK_TIMEOUT_MS
+
+export const testingExportsRecommendations = {
+  setRequestTimeoutMs: (ms: number) => {
+    recommendationsTimeoutMs = ms
+  },
+  resetRequestTimeoutMs: () => {
+    recommendationsTimeoutMs = DEFAULT_NETWORK_TIMEOUT_MS
+  },
+  clearInFlight: () => {
+    inflightRecommendations.clear()
+  }
+}
 
 const SEED_FIELDS = [
   'id',
@@ -817,7 +841,10 @@ export async function getVndbRecommendations(options?: {
   }
   const playedVndbIds = new Set<string>()
   try {
-    userLists = await getVndbUserLists()
+    userLists = await withRequestTimeout(
+      () => getVndbUserLists(),
+      recommendationsTimeoutMs
+    )
     for (const entry of userLists.entries) {
       const hasPlayedLabel = entry.labelIds.some((id) =>
         PLAYED_LIST_LABEL_IDS.has(id)
@@ -845,151 +872,204 @@ export async function getVndbRecommendations(options?: {
   const excludedIds = new Set<string>([...ownedVndbIds, ...playedVndbIds])
   const cacheKey = buildSeedCacheKey(mode, seeds, excludedIds, limit)
 
-  if (!options?.forceRefresh) {
-    const cached = recommendationsCache.get(cacheKey)
-    if (cached) {
-      return cached
-    }
-  }
+  const computeFresh = async (): Promise<VndbRecommendationsResult> => {
+    let topTags: Array<{ id: string; name: string; weight: number }> = []
+    let topDevelopers: Array<{ name: string; weight: number }> = []
 
-  let topTags: Array<{ id: string; name: string; weight: number }> = []
-  let topDevelopers: Array<{ name: string; weight: number }> = []
+    try {
+      refreshVndbClientApiToken()
 
-  try {
-    refreshVndbClientApiToken()
-
-    const seedsById = new Map<string, RecommendationSeed>(
-      seeds.map((seed) => [seed.id, seed])
-    )
-    const fetchedSeedVns = new Map<string, RecommendationCandidate>()
-
-    for (const batch of chunkArray(seeds, SEED_BATCH_SIZE)) {
-      const ids = batch.map((seed) => seed.id)
-      const response = await vndbClient.getVisualNovels({
-        filters: anyOf('id', ids),
-        fields: SEED_FIELDS,
-        results: SEED_BATCH_SIZE
-      })
-      for (const vn of (response.results ?? []) as RecommendationCandidate[]) {
-        if (vn?.id && seedsById.has(vn.id)) {
-          fetchedSeedVns.set(vn.id, vn)
-        }
-      }
-    }
-
-    const read: ReadVn[] = []
-    for (const seed of seeds) {
-      let vn = fetchedSeedVns.get(seed.id)
-      if (!vn && mode === 'playtime') {
-        const localMatch = matchByVndbId.get(seed.id)
-        if (localMatch) {
-          vn = matchToFallbackCandidate(localMatch)
-        }
-      }
-      if (!vn) continue
-      read.push({
-        id: vn.id,
-        title: vn.title,
-        weight: seed.weight,
-        feeling: computeFeeling(seed, averageVote),
-        tags: tasteTags(vn),
-        raw: vn
-      })
-    }
-
-    const studioAffinity = creatorAffinity(read, 'studio')
-    topDevelopers = buildTopDevelopers(read, studioAffinity)
-
-    const shortlisted = shortlistTaste(read)
-    if (!shortlisted.length) {
-      return {
-        topTags: [],
-        topDevelopers,
-        items: [],
-        generatedAt: new Date().toISOString()
-      }
-    }
-
-    const tagCounts = new Map<string, number>()
-    if (typeof vndbClient.getTags === 'function') {
-      for (const batch of chunkArray(shortlisted, TAG_BATCH_SIZE)) {
-        try {
-          const ids = batch.map((t) => t.id)
-          const tagResponse = await vndbClient.getTags({
-            filters: anyOf('id', ids),
-            fields: 'id,vn_count',
-            results: TAG_BATCH_SIZE
-          })
-          for (const tag of tagResponse.results ?? []) {
-            if (tag?.id && typeof tag.vn_count === 'number') {
-              tagCounts.set(tag.id, tag.vn_count)
-            }
-          }
-        } catch (error) {
-          logError(
-            [
-              'Failed to fetch VNDB tag counts for recommendations:',
-              String(error)
-            ],
-            LogPrefix.Backend
-          )
-        }
-      }
-    }
-
-    const tastes = weighByRarity(shortlisted, tagCounts).slice(0, TASTE_SIZE)
-    topTags = tastes.slice(0, TASTE_SHOWN).map((t) => ({
-      id: t.id,
-      name: t.name,
-      weight: Math.round(t.value * 100) / 100
-    }))
-
-    const candidatesById = new Map<string, RecommendationCandidate>()
-    let partial = false
-
-    const collectCandidates = (results: RecommendationCandidate[]) => {
-      for (const vn of results) {
-        if (!vn?.id || excludedIds.has(vn.id)) continue
-        candidatesById.set(vn.id, vn)
-      }
-    }
-
-    const runCandidateSearch = async (filters: Filter, page: number) => {
-      return vndbClient.getVisualNovels({
-        filters,
-        fields: RECOMMENDATION_FIELDS,
-        sort: 'rating',
-        reverse: true,
-        results: RESULTS_PER_SEARCH,
-        page
-      })
-    }
-
-    const searchedTastes = tastes.slice(0, SEARCHED_TAGS)
-    if (searchedTastes.length > 0) {
-      const tagFilters = searchedTastes.map(
-        (taste) => ['tag', '=', [taste.id, 0, MIN_TAG_LEVEL]] as Filter
+      const seedsById = new Map<string, RecommendationSeed>(
+        seeds.map((seed) => [seed.id, seed])
       )
-      const combinedTagFilter: Filter = [
-        'and',
-        either(tagFilters),
-        ['votecount', '>=', MIN_VOTES]
-      ]
+      const fetchedSeedVns = new Map<string, RecommendationCandidate>()
 
-      for (let page = 1; page <= TAG_SEARCH_PAGES; page += 1) {
+      for (const batch of chunkArray(seeds, SEED_BATCH_SIZE)) {
+        const ids = batch.map((seed) => seed.id)
+        const response = await withRequestTimeout(
+          () =>
+            vndbClient.getVisualNovels({
+              filters: anyOf('id', ids),
+              fields: SEED_FIELDS,
+              results: SEED_BATCH_SIZE
+            }),
+          recommendationsTimeoutMs
+        )
+        for (const vn of (response.results ??
+          []) as RecommendationCandidate[]) {
+          if (vn?.id && seedsById.has(vn.id)) {
+            fetchedSeedVns.set(vn.id, vn)
+          }
+        }
+      }
+
+      const read: ReadVn[] = []
+      for (const seed of seeds) {
+        let vn = fetchedSeedVns.get(seed.id)
+        if (!vn && mode === 'playtime') {
+          const localMatch = matchByVndbId.get(seed.id)
+          if (localMatch) {
+            vn = matchToFallbackCandidate(localMatch)
+          }
+        }
+        if (!vn) continue
+        read.push({
+          id: vn.id,
+          title: vn.title,
+          weight: seed.weight,
+          feeling: computeFeeling(seed, averageVote),
+          tags: tasteTags(vn),
+          raw: vn
+        })
+      }
+
+      const studioAffinity = creatorAffinity(read, 'studio')
+      topDevelopers = buildTopDevelopers(read, studioAffinity)
+
+      const shortlisted = shortlistTaste(read)
+      if (!shortlisted.length) {
+        return {
+          topTags: [],
+          topDevelopers,
+          items: [],
+          generatedAt: new Date().toISOString()
+        }
+      }
+
+      const tagCounts = new Map<string, number>()
+      if (typeof vndbClient.getTags === 'function') {
+        for (const batch of chunkArray(shortlisted, TAG_BATCH_SIZE)) {
+          try {
+            const ids = batch.map((t) => t.id)
+            const tagResponse = await withRequestTimeout(
+              () =>
+                vndbClient.getTags({
+                  filters: anyOf('id', ids),
+                  fields: 'id,vn_count',
+                  results: TAG_BATCH_SIZE
+                }),
+              recommendationsTimeoutMs
+            )
+            for (const tag of tagResponse.results ?? []) {
+              if (tag?.id && typeof tag.vn_count === 'number') {
+                tagCounts.set(tag.id, tag.vn_count)
+              }
+            }
+          } catch (error) {
+            logError(
+              [
+                'Failed to fetch VNDB tag counts for recommendations:',
+                String(error)
+              ],
+              LogPrefix.Backend
+            )
+          }
+        }
+      }
+
+      const tastes = weighByRarity(shortlisted, tagCounts).slice(0, TASTE_SIZE)
+      topTags = tastes.slice(0, TASTE_SHOWN).map((t) => ({
+        id: t.id,
+        name: t.name,
+        weight: Math.round(t.value * 100) / 100
+      }))
+
+      const candidatesById = new Map<string, RecommendationCandidate>()
+      let partial = false
+
+      const collectCandidates = (results: RecommendationCandidate[]) => {
+        for (const vn of results) {
+          if (!vn?.id || excludedIds.has(vn.id)) continue
+          candidatesById.set(vn.id, vn)
+        }
+      }
+
+      const runCandidateSearch = async (filters: Filter, page: number) => {
+        return withRequestTimeout(
+          () =>
+            vndbClient.getVisualNovels({
+              filters,
+              fields: RECOMMENDATION_FIELDS,
+              sort: 'rating',
+              reverse: true,
+              results: RESULTS_PER_SEARCH,
+              page
+            }),
+          recommendationsTimeoutMs
+        )
+      }
+
+      const searchedTastes = tastes.slice(0, SEARCHED_TAGS)
+      if (searchedTastes.length > 0) {
+        const tagFilters = searchedTastes.map(
+          (taste) => ['tag', '=', [taste.id, 0, MIN_TAG_LEVEL]] as Filter
+        )
+        const combinedTagFilter: Filter = [
+          'and',
+          either(tagFilters),
+          ['votecount', '>=', MIN_VOTES]
+        ]
+
+        for (let page = 1; page <= TAG_SEARCH_PAGES; page += 1) {
+          try {
+            const response = await runCandidateSearch(combinedTagFilter, page)
+            collectCandidates(
+              (response.results ?? []) as RecommendationCandidate[]
+            )
+            if (!response.more) {
+              break
+            }
+          } catch (error) {
+            if (candidatesById.size > 0) {
+              logError(
+                [
+                  'Partial failure searching VNDB tag candidates for recommendations:',
+                  String(error)
+                ],
+                LogPrefix.Backend
+              )
+              partial = true
+              break
+            }
+            throw error
+          }
+        }
+      }
+
+      const creatorQueries: Array<{
+        field: 'developer' | 'staff'
+        ids: string[]
+      }> = []
+      const topStudios = favoriteCreators(
+        read,
+        'studio',
+        SEARCHED_STUDIOS
+      ).filter((id) => /^p\d+$/.test(id))
+      if (topStudios.length > 0) {
+        creatorQueries.push({ field: 'developer', ids: topStudios })
+      }
+
+      const topStaff = favoriteCreators(read, 'staff', SEARCHED_STAFF).filter(
+        (id) => /^s\d+$/.test(id)
+      )
+      if (topStaff.length > 0) {
+        creatorQueries.push({ field: 'staff', ids: topStaff })
+      }
+
+      for (const query of creatorQueries) {
         try {
-          const response = await runCandidateSearch(combinedTagFilter, page)
+          const response = await runCandidateSearch(
+            creatorFilter(query.field, query.ids),
+            1
+          )
           collectCandidates(
             (response.results ?? []) as RecommendationCandidate[]
           )
-          if (!response.more) {
-            break
-          }
         } catch (error) {
           if (candidatesById.size > 0) {
             logError(
               [
-                'Partial failure searching VNDB tag candidates for recommendations:',
+                `Partial failure searching VNDB ${query.field} candidates for recommendations:`,
                 String(error)
               ],
               LogPrefix.Backend
@@ -1000,77 +1080,50 @@ export async function getVndbRecommendations(options?: {
           throw error
         }
       }
-    }
 
-    const creatorQueries: Array<{
-      field: 'developer' | 'staff'
-      ids: string[]
-    }> = []
-    const topStudios = favoriteCreators(
-      read,
-      'studio',
-      SEARCHED_STUDIOS
-    ).filter((id) => /^p\d+$/.test(id))
-    if (topStudios.length > 0) {
-      creatorQueries.push({ field: 'developer', ids: topStudios })
-    }
+      const candidates = [...candidatesById.values()].sort((a, b) =>
+        a.id.localeCompare(b.id)
+      )
+      const items = rankCandidates(candidates, tastes, read).slice(0, limit)
 
-    const topStaff = favoriteCreators(read, 'staff', SEARCHED_STAFF).filter(
-      (id) => /^s\d+$/.test(id)
-    )
-    if (topStaff.length > 0) {
-      creatorQueries.push({ field: 'staff', ids: topStaff })
-    }
+      const result: VndbRecommendationsResult = {
+        topTags,
+        topDevelopers,
+        items,
+        generatedAt: new Date().toISOString()
+      }
 
-    for (const query of creatorQueries) {
-      try {
-        const response = await runCandidateSearch(
-          creatorFilter(query.field, query.ids),
-          1
-        )
-        collectCandidates((response.results ?? []) as RecommendationCandidate[])
-      } catch (error) {
-        if (candidatesById.size > 0) {
-          logError(
-            [
-              `Partial failure searching VNDB ${query.field} candidates for recommendations:`,
-              String(error)
-            ],
-            LogPrefix.Backend
-          )
-          partial = true
-          break
-        }
-        throw error
+      if (!partial) {
+        recommendationsCache.set(cacheKey, result)
+      }
+      return result
+    } catch (error) {
+      logError(
+        ['Failed to compute VNDB recommendations:', String(error)],
+        LogPrefix.Backend
+      )
+      return {
+        topTags,
+        topDevelopers,
+        items: [],
+        generatedAt: new Date().toISOString()
       }
     }
+  }
 
-    const candidates = [...candidatesById.values()].sort((a, b) =>
-      a.id.localeCompare(b.id)
-    )
-    const items = rankCandidates(candidates, tastes, read).slice(0, limit)
-
-    const result: VndbRecommendationsResult = {
-      topTags,
-      topDevelopers,
-      items,
-      generatedAt: new Date().toISOString()
-    }
-
-    if (!partial) {
-      recommendationsCache.set(cacheKey, result)
-    }
-    return result
-  } catch (error) {
-    logError(
-      ['Failed to compute VNDB recommendations:', String(error)],
-      LogPrefix.Backend
-    )
-    return {
-      topTags,
-      topDevelopers,
-      items: [],
-      generatedAt: new Date().toISOString()
+  if (!options?.forceRefresh) {
+    const cached = recommendationsCache.get(cacheKey)
+    if (cached) {
+      const generatedMs = Date.parse(cached.generatedAt)
+      const isFresh =
+        Number.isFinite(generatedMs) &&
+        Date.now() - generatedMs < RECOMMENDATIONS_TTL_MS
+      if (!isFresh) {
+        void inflightRecommendations.run(cacheKey, computeFresh).catch(() => {})
+      }
+      return cached
     }
   }
+
+  return inflightRecommendations.run(cacheKey, computeFresh)
 }

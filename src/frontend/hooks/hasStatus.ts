@@ -3,7 +3,8 @@ import ContextProvider from 'frontend/state/ContextProvider'
 import type { GameInfo, Runner, Status } from 'common/types'
 import { hasProgress } from './hasProgress'
 import { useTranslation } from 'react-i18next'
-import { getStatusLabel, handleNonAvailableGames } from './constants'
+import { getStatusLabel } from './constants'
+import { getGameAvailability } from './availabilityCache'
 
 function useGameStatus(gameInfo: GameInfo, gameSize?: string) {
   const {
@@ -30,7 +31,7 @@ function useGameStatus(gameInfo: GameInfo, gameSize?: string) {
     if (!needsProbe) return
     const controller = new AbortController()
     const { signal } = controller
-    void handleNonAvailableGames(appName, runner, signal)
+    void getGameAvailability(appName, runner, signal)
       .then((available) => {
         if (!signal.aborted) setAvailability({ appName, runner, available })
       })

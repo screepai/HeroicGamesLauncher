@@ -1,5 +1,9 @@
 import './index.css'
 
+import {
+  readingSessionsCache,
+  vndbMatchesCache
+} from 'frontend/state/rendererCaches'
 import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
@@ -26,6 +30,8 @@ import {
 } from 'frontend/components/UI'
 import type { TabItem } from 'frontend/components/UI/Tabs'
 import { createNewWindow, getIntlLocale } from 'frontend/helpers'
+import Skeleton from 'frontend/components/UI/Skeleton'
+import { useLongWait } from 'frontend/helpers/useLongWait'
 import ScreenshotGallery from 'frontend/components/UI/ScreenshotGallery'
 import ContextProvider from 'frontend/state/ContextProvider'
 import fallbackImage from 'frontend/assets/heroic_card.jpg'
@@ -92,6 +98,11 @@ export default function VnHub() {
   const [readingError, setReadingError] = useState(false)
   const [recsError, setRecsError] = useState(false)
   const [listsError, setListsError] = useState(false)
+  const [recsAttempt, setRecsAttempt] = useState(0)
+  const slowRecs = useLongWait(
+    (loadingRecs || !recommendations) && !recsError,
+    recsAttempt
+  )
 
   const allGamesByKey = useMemo(() => {
     const all = [
@@ -121,8 +132,8 @@ export default function VnHub() {
     try {
       const [nextSummary, nextSessions, nextMatches] = await Promise.all([
         window.api.readingLog.getSummary(),
-        window.api.readingLog.getSessions(),
-        window.api.vndb.getAllGameMatches()
+        readingSessionsCache.get(),
+        vndbMatchesCache.get()
       ])
       setSummary(nextSummary)
       setSessions(nextSessions)
@@ -1021,20 +1032,54 @@ export default function VnHub() {
                 {t('vnHub.retry', 'Retry')}
               </Button>
             </div>
+          ) : loadingRecs || !recommendations ? (
+            <div role="status" aria-busy="true">
+              <div className="vnHub__recGrid" aria-hidden="true">
+                {Array.from({ length: 6 }, (_, index) => (
+                  <div
+                    key={index}
+                    className="vnHub__recCard vnHub__recCard--skeleton"
+                  >
+                    <Skeleton width="84px" height="120px" radius="6px" />
+                    <div className="vnHub__recBody">
+                      <Skeleton width="80%" height="1.1em" />
+                      <Skeleton width="55%" height="0.9em" />
+                      <Skeleton width="40%" height="1.4em" radius="999px" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="vnHub__empty vnHub__loadingNote">
+                {slowRecs
+                  ? t(
+                      'vnHub.forYou.loadingSlow',
+                      'VNDB is taking longer than usual to answer.'
+                    )
+                  : t(
+                      'vnHub.forYou.loading',
+                      'Building your recommendations from VNDB…'
+                    )}
+                {slowRecs && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon={<RefreshCw size={16} />}
+                    onClick={() => {
+                      setRecsAttempt((n) => n + 1)
+                      void loadRecommendations(true)
+                    }}
+                  >
+                    {t('vnHub.retry', 'Retry')}
+                  </Button>
+                )}
+              </p>
+            </div>
           ) : (
-            <p
-              className="vnHub__empty"
-              role={loadingRecs ? 'status' : undefined}
-            >
-              {loadingRecs || !recommendations
-                ? t(
-                    'vnHub.forYou.loading',
-                    'Building your recommendations from VNDB…'
-                  )
-                : t(
-                    'vnHub.forYou.empty',
-                    'Match visual novels in your library with VNDB to unlock personalized "For You" recommendations.'
-                  )}
+            <p className="vnHub__empty">
+              {t(
+                'vnHub.forYou.empty',
+                'Match visual novels in your library with VNDB to unlock personalized "For You" recommendations.'
+              )}
             </p>
           )}
         </TabPanel>

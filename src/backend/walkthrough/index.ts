@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto'
 import CacheStore from 'backend/cache'
 import { logWarning, LogPrefix } from 'backend/logger'
+import { InFlightDeduper } from 'backend/utils/swr'
 import { libraryManagerMap } from 'backend/storeManagers'
 import { getVndbGameMatch } from 'backend/vndb'
 import { getVndbCharacters } from 'backend/vndb/characters'
@@ -41,6 +42,7 @@ import { applyTranslations, translateRoutes } from './translate'
 
 export const INDEX_DAYS = 7
 const INDEX_TTL_MS = INDEX_DAYS * 86_400_000
+export const WALKTHROUGH_LOOKUP_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours
 
 interface CachedIndex {
   fetchedAt: number
@@ -57,11 +59,21 @@ interface CachedWalkthrough {
   translated: boolean
 }
 
+interface CachedWalkthroughLookup {
+  fetchedAt: number
+  namesSig: string
+  result: WalkthroughFindResult
+}
+
 let indexCache: CacheStore<CachedIndex> | null = null
 let pageCache: CacheStore<CachedWalkthrough> | null = null
 let selectionStore: CacheStore<Entry> | null = null
+let lookupCache: CacheStore<CachedWalkthroughLookup> | null = null
 
 const inflightTranslations = new Map<string, Promise<WalkthroughResult>>()
+const inflightIndexes = new InFlightDeduper<IndexResult>()
+const inflightLoads = new InFlightDeduper<WalkthroughResult>()
+const inflightFinds = new InFlightDeduper<WalkthroughFindResult>()
 
 function getIndexCache(): CacheStore<CachedIndex> {
   if (!indexCache) {
@@ -84,12 +96,26 @@ function getSelectionStore(): CacheStore<Entry> {
   return selectionStore
 }
 
+function getLookupCache(): CacheStore<CachedWalkthroughLookup> {
+  if (!lookupCache) {
+    lookupCache = new CacheStore<CachedWalkthroughLookup>(
+      'walkthrough-lookups',
+      null
+    )
+  }
+  return lookupCache
+}
+
 /** Clears cached walkthrough data and manual selections (useful in tests). */
 export function resetWalkthroughCaches(): void {
   indexCache?.clear()
   pageCache?.clear()
   selectionStore?.clear()
+  lookupCache?.clear()
   inflightTranslations.clear()
+  inflightIndexes.clear()
+  inflightLoads.clear()
+  inflightFinds.clear()
 }
 
 function urlCacheKey(url: string): string {
@@ -151,30 +177,37 @@ async function getCachedIndex(
   const cached = store.get(source)
   const now = Date.now()
 
-  if (cached && !refresh && now - cached.fetchedAt < INDEX_TTL_MS) {
-    return { ok: true, entries: cached.entries }
-  }
+  const runFetch = async (): Promise<IndexResult> => {
+    const fetched = await fetcher()
+    if (fetched.ok && fetched.entries.length > 0) {
+      store.set(source, { fetchedAt: Date.now(), entries: fetched.entries })
+      return { ok: true, entries: fetched.entries }
+    }
 
-  const fetched = await fetcher()
-  if (fetched.ok && fetched.entries.length > 0) {
-    store.set(source, { fetchedAt: now, entries: fetched.entries })
-    return { ok: true, entries: fetched.entries }
-  }
+    const error = fetched.ok ? `Empty ${source} index` : fetched.error
+    if (!refresh && cached && cached.entries.length > 0) {
+      logWarning(
+        `Walkthrough ${source} index refresh failed (${error}); using cached index`,
+        LogPrefix.Backend
+      )
+      return { ok: true, entries: cached.entries }
+    }
 
-  const error = fetched.ok ? `Empty ${source} index` : fetched.error
-  if (!refresh && cached && cached.entries.length > 0) {
     logWarning(
-      `Walkthrough ${source} index refresh failed (${error}); using cached index`,
+      `Failed to fetch ${source} walkthrough index: ${error}`,
       LogPrefix.Backend
     )
+    return { ok: false, error }
+  }
+
+  if (cached && !refresh && cached.entries.length > 0) {
+    if (now - cached.fetchedAt >= INDEX_TTL_MS) {
+      void inflightIndexes.run(source, runFetch).catch(() => {})
+    }
     return { ok: true, entries: cached.entries }
   }
 
-  logWarning(
-    `Failed to fetch ${source} walkthrough index: ${error}`,
-    LogPrefix.Backend
-  )
-  return { ok: false, error }
+  return inflightIndexes.run(source, runFetch)
 }
 
 export async function getSeiyaIndex(refresh = false): Promise<IndexResult> {
@@ -280,84 +313,95 @@ export async function loadWalkthrough(
   url: string,
   options: WalkthroughLoadOptions & { title?: string } = {}
 ): Promise<WalkthroughResult> {
-  try {
-    const trimmedUrl = url.trim()
-    if (!trimmedUrl) {
-      return { ok: false, error: 'Walkthrough URL is empty' }
-    }
-
-    const store = getPageCache()
-    const key = urlCacheKey(trimmedUrl)
-    const previous = store.get(key)
-
-    if (previous && !options.refresh) {
-      return { ok: true, walkthrough: toWalkthrough(previous) }
-    }
-
-    if (!options.refresh) {
-      const fromHub = await fetchWalkthroughFromHub(trimmedUrl)
-      if (fromHub) {
-        const hubSaved: CachedWalkthrough = {
-          url: trimmedUrl,
-          source: fromHub.source,
-          title: fromHub.title || options.title || trimmedUrl,
-          fetchedAt: Date.now(),
-          routes: fromHub.routes,
-          english: fromHub.english ? { ...fromHub.english } : {},
-          translated:
-            fromHub.source === 'nookgaming' ? true : Boolean(fromHub.translated)
-        }
-        store.set(key, hubSaved)
-        return { ok: true, walkthrough: toWalkthrough(hubSaved) }
-      }
-    }
-
-    const source = sourceOfUrl(trimmedUrl)
-    const indexedEntry = findEntryInCachedIndexes(trimmedUrl)
-    let title = options.title ?? indexedEntry?.title ?? previous?.title
-    let routes: Route[]
-
-    if (source === 'nookgaming') {
-      const fetched = await fetchNookPage(trimmedUrl)
-      if (!fetched.ok) {
-        return { ok: false, error: fetched.error }
-      }
-      routes = fetched.routes
-      title = title ?? fetched.title ?? trimmedUrl
-    } else {
-      const fetched = await fetchHtml(trimmedUrl, 'euc-jp')
-      if (!fetched.ok) {
-        return { ok: false, error: fetched.error }
-      }
-      routes = parseSeiyaPage(fetched.html)
-      title = title ?? extractHtmlTitle(fetched.html) ?? trimmedUrl
-    }
-
-    if (routes.length === 0) {
-      return { ok: false, error: 'No choices found on that walkthrough page' }
-    }
-
-    const saved: CachedWalkthrough = {
-      url: trimmedUrl,
-      source,
-      title,
-      fetchedAt: Date.now(),
-      routes,
-      english:
-        previous && previous.url === trimmedUrl ? { ...previous.english } : {},
-      translated: source === 'nookgaming'
-    }
-    store.set(key, saved)
-
-    const walkthrough = toWalkthrough(saved)
-    void pushWalkthroughToHub(walkthrough)
-    return { ok: true, walkthrough }
-  } catch (error) {
-    return {
-      ok: false,
-      error: error instanceof Error ? error.message : String(error)
-    }
+  const trimmedUrl = url.trim()
+  if (!trimmedUrl) {
+    return { ok: false, error: 'Walkthrough URL is empty' }
   }
+  const refresh = Boolean(options.refresh)
+  const loadKey = `${trimmedUrl}::${refresh ? 'refresh' : 'cached'}`
+
+  return inflightLoads.run(loadKey, async () => {
+    try {
+      const store = getPageCache()
+      const key = urlCacheKey(trimmedUrl)
+      const previous = store.get(key)
+
+      if (previous && !refresh) {
+        return { ok: true, walkthrough: toWalkthrough(previous) }
+      }
+
+      if (!refresh) {
+        const fromHub = await fetchWalkthroughFromHub(trimmedUrl)
+        if (fromHub) {
+          const hubSaved: CachedWalkthrough = {
+            url: trimmedUrl,
+            source: fromHub.source,
+            title: fromHub.title || options.title || trimmedUrl,
+            fetchedAt: Date.now(),
+            routes: fromHub.routes,
+            english: fromHub.english ? { ...fromHub.english } : {},
+            translated:
+              fromHub.source === 'nookgaming'
+                ? true
+                : Boolean(fromHub.translated)
+          }
+          store.set(key, hubSaved)
+          return { ok: true, walkthrough: toWalkthrough(hubSaved) }
+        }
+      }
+
+      const source = sourceOfUrl(trimmedUrl)
+      const indexedEntry = findEntryInCachedIndexes(trimmedUrl)
+      let title = options.title ?? indexedEntry?.title ?? previous?.title
+      let routes: Route[]
+
+      if (source === 'nookgaming') {
+        const fetched = await fetchNookPage(trimmedUrl)
+        if (!fetched.ok) {
+          return { ok: false, error: fetched.error }
+        }
+        routes = fetched.routes
+        title = title ?? fetched.title ?? trimmedUrl
+      } else {
+        const fetched = await fetchHtml(trimmedUrl, 'euc-jp')
+        if (!fetched.ok) {
+          return { ok: false, error: fetched.error }
+        }
+        routes = parseSeiyaPage(fetched.html)
+        title = title ?? extractHtmlTitle(fetched.html) ?? trimmedUrl
+      }
+
+      if (routes.length === 0) {
+        return {
+          ok: false,
+          error: 'No choices found on that walkthrough page'
+        }
+      }
+
+      const saved: CachedWalkthrough = {
+        url: trimmedUrl,
+        source,
+        title,
+        fetchedAt: Date.now(),
+        routes,
+        english:
+          previous && previous.url === trimmedUrl
+            ? { ...previous.english }
+            : {},
+        translated: source === 'nookgaming'
+      }
+      store.set(key, saved)
+
+      const walkthrough = toWalkthrough(saved)
+      void pushWalkthroughToHub(walkthrough)
+      return { ok: true, walkthrough }
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error)
+      }
+    }
+  })
 }
 
 export async function searchWalkthroughs(
@@ -397,6 +441,7 @@ export async function selectWalkthrough(
   try {
     const key = gameSelectionKey(appName, runner)
     const store = getSelectionStore()
+    getLookupCache().delete(key)
 
     if (url === null) {
       store.delete(key)
@@ -439,81 +484,132 @@ export async function selectWalkthrough(
   }
 }
 
+function hydrateLookupResultFromPageCache(
+  result: WalkthroughFindResult
+): WalkthroughFindResult {
+  if (!result.ok || !result.walkthrough) {
+    return result
+  }
+  const latestPage = getPageCache().get(urlCacheKey(result.walkthrough.url))
+  if (!latestPage) {
+    return result
+  }
+  return {
+    ...result,
+    walkthrough: toWalkthrough(latestPage)
+  }
+}
+
 export async function findWalkthroughForGame(
   appName: string,
   runner: Runner,
   options: WalkthroughLoadOptions & { title?: string } = {}
 ): Promise<WalkthroughFindResult> {
-  try {
-    const refresh = Boolean(options.refresh)
-    const [nook, seiya] = await Promise.all([
-      getNookIndex(refresh),
-      getSeiyaIndex(refresh)
-    ])
+  const refresh = Boolean(options.refresh)
+  const selKey = gameSelectionKey(appName, runner)
+  const names = getNamesForGame(appName, runner, options.title)
+  const namesSig = names.join('\0')
+  const dedupKey = `${selKey}::${namesSig}::${refresh ? 'refresh' : 'cached'}`
 
-    const manual = getSelectedWalkthroughEntry(appName, runner)
+  const runFind = async (
+    forceRefresh: boolean
+  ): Promise<WalkthroughFindResult> => {
+    try {
+      const [nook, seiya] = await Promise.all([
+        getNookIndex(forceRefresh),
+        getSeiyaIndex(forceRefresh)
+      ])
 
-    if (!nook.ok && !seiya.ok && !manual) {
+      const manual = getSelectedWalkthroughEntry(appName, runner)
+
+      if (!nook.ok && !seiya.ok && !manual) {
+        return {
+          ok: false,
+          error: nook.error || seiya.error,
+          entries: []
+        }
+      }
+
+      const entries = findBestEntries(
+        names,
+        nook.ok ? nook.entries : [],
+        seiya.ok ? seiya.entries : []
+      )
+
+      let selected: Entry | undefined
+      if (manual) {
+        const fromIndex = findEntryInCachedIndexes(manual.url)
+        selected = fromIndex ?? manual
+        if (!entries.some((entry) => entry.url === selected!.url)) {
+          entries.unshift(selected)
+        }
+      } else {
+        selected = entries[0]
+      }
+
+      if (!selected) {
+        const emptyResult: WalkthroughFindResult = { ok: true, entries }
+        getLookupCache().set(selKey, {
+          fetchedAt: Date.now(),
+          namesSig,
+          result: emptyResult
+        })
+        return emptyResult
+      }
+
+      const candidates = manual ? [selected] : entries
+      let lastError = ''
+      for (const candidate of candidates) {
+        const loaded = await loadWalkthrough(candidate.url, {
+          refresh: forceRefresh,
+          title: candidate.title
+        })
+        if (loaded.ok) {
+          const okResult: WalkthroughFindResult = {
+            ok: true,
+            entries,
+            selected: candidate,
+            walkthrough: loaded.walkthrough
+          }
+          getLookupCache().set(selKey, {
+            fetchedAt: Date.now(),
+            namesSig,
+            result: okResult
+          })
+          return okResult
+        }
+        lastError = loaded.error
+      }
+
       return {
         ok: false,
-        error: nook.error || seiya.error,
+        error: lastError || 'Failed to load walkthrough',
+        entries,
+        selected
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
         entries: []
       }
     }
+  }
 
-    const names = getNamesForGame(appName, runner, options.title)
-    const entries = findBestEntries(
-      names,
-      nook.ok ? nook.entries : [],
-      seiya.ok ? seiya.entries : []
-    )
-
-    let selected: Entry | undefined
-    if (manual) {
-      const fromIndex = findEntryInCachedIndexes(manual.url)
-      selected = fromIndex ?? manual
-      if (!entries.some((entry) => entry.url === selected!.url)) {
-        entries.unshift(selected)
+  if (!refresh) {
+    const cached = getLookupCache().get(selKey)
+    if (cached && cached.namesSig === namesSig && cached.result.ok) {
+      const isFresh = Date.now() - cached.fetchedAt < WALKTHROUGH_LOOKUP_TTL_MS
+      if (!isFresh) {
+        void inflightFinds
+          .run(`${selKey}::${namesSig}::bg`, () => runFind(false))
+          .catch(() => {})
       }
-    } else {
-      selected = entries[0]
-    }
-
-    if (!selected) {
-      return { ok: true, entries }
-    }
-
-    const candidates = manual ? [selected] : entries
-    let lastError = ''
-    for (const candidate of candidates) {
-      const loaded = await loadWalkthrough(candidate.url, {
-        refresh,
-        title: candidate.title
-      })
-      if (loaded.ok) {
-        return {
-          ok: true,
-          entries,
-          selected: candidate,
-          walkthrough: loaded.walkthrough
-        }
-      }
-      lastError = loaded.error
-    }
-
-    return {
-      ok: false,
-      error: lastError || 'Failed to load walkthrough',
-      entries,
-      selected
-    }
-  } catch (error) {
-    return {
-      ok: false,
-      error: error instanceof Error ? error.message : String(error),
-      entries: []
+      return hydrateLookupResultFromPageCache(cached.result)
     }
   }
+
+  return inflightFinds.run(dedupKey, () => runFind(refresh))
 }
 
 async function runTranslation(url: string): Promise<WalkthroughResult> {

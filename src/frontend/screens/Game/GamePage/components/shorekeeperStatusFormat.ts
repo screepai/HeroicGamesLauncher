@@ -1,4 +1,5 @@
 import type { SaveFolderSource } from 'backend/shorekeeper/saveLocations'
+import { getRelativeTimeFormat } from 'frontend/helpers/intlFormatters'
 
 /** Ascending, so the last unit that still fits wins. */
 const RELATIVE_UNITS: Array<[Intl.RelativeTimeFormatUnit, number]> = [
@@ -31,7 +32,7 @@ export function formatRelativeTime(
     unitMs = candidateMs
   }
 
-  return new Intl.RelativeTimeFormat(locale, {
+  return getRelativeTimeFormat(locale, {
     numeric: 'auto',
     style: 'short'
   }).format(Math.round(difference / unitMs), unit)

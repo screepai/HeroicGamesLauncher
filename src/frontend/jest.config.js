@@ -16,6 +16,8 @@ module.exports = {
     '\\.(css|scss)$': '<rootDir>/src/frontend/jest.styleMock.js',
     '\\.(png|jpg|jpeg|gif|svg|webp|ico)\\?react$':
       '<rootDir>/src/frontend/jest.reactComponentMock.js',
+    '\\.(png|jpg|jpeg|gif|svg|webp|ico)\\?url$':
+      '<rootDir>/src/frontend/jest.assetMock.js',
     '\\.(png|jpg|jpeg|gif|svg|webp|ico)$':
       '<rootDir>/src/frontend/jest.assetMock.js'
   },

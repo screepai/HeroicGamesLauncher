@@ -62,6 +62,7 @@ import UninstallModal, {
   type UninstallAction
 } from 'frontend/components/UI/UninstallModal'
 import { getCardStatus, getImageFormatting } from './constants'
+import { recallGameInfo, rememberGameInfo } from './gameInfoCache'
 import { hasStatus } from 'frontend/hooks/hasStatus'
 import fallBackImage from 'frontend/assets/heroic_card.jpg'
 import LibraryContext from '../../LibraryContext'
@@ -88,6 +89,8 @@ interface Card {
   gameInfo: GameInfo
   forceCard?: boolean
   dataTour?: string
+  /** Pixel width to request the cover at; omitted keeps the original image. */
+  coverWidth?: number
 }
 
 const storage: Storage = window.localStorage
@@ -105,7 +108,8 @@ const GameCard = ({
   isRecent = false,
   justPlayed = false,
   gameInfo: gameInfoFromProps,
-  dataTour
+  dataTour,
+  coverWidth
 }: Card) => {
   const [gameInfo, setGameInfo] = useState<GameInfo>(gameInfoFromProps)
   const [showUninstallModal, setShowUninstallModal] = useState(false)
@@ -244,11 +248,27 @@ const GameCard = ({
   // Start reading details in parallel with the installed-game probe.
   // A successful probe only confirms the install, so avoid a second IPC call.
   const infoStatus = status ?? 'installed'
+  const infoReadRef = useRef(false)
   useEffect(() => {
     setIsLaunching(false)
+    // On mount, a sideloaded game's library entry is the same store record the
+    // backend would return, so there is nothing newer to ask for. A later
+    // status change still reads the details again.
+    const firstRun = !infoReadRef.current
+    infoReadRef.current = true
+    if (runner === 'sideload' && firstRun) {
+      setGameInfo(gameInfoFromProps)
+      return
+    }
+    const known = recallGameInfo(gameInfoFromProps, infoStatus)
+    if (known) {
+      setGameInfo(known)
+      return
+    }
     let current = true
     void getGameInfo(appName, runner).then(
       (newInfo) => {
+        if (newInfo) rememberGameInfo(gameInfoFromProps, infoStatus, newInfo)
         if (current && newInfo) setGameInfo(newInfo)
       },
       (error) => console.warn('Failed to refresh game details', error)
@@ -256,6 +276,8 @@ const GameCard = ({
     return () => {
       current = false
     }
+    // The entry object is read when the effect runs; a new one refetches on the next mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appName, runner, infoStatus])
 
   function handleUpdate() {
@@ -864,6 +886,7 @@ const GameCard = ({
                     : art_cover || getImageFormatting(cover, runner)
                 }
                 fallback={art_cover}
+                displayWidth={grid ? coverWidth : undefined}
                 className={imgClasses}
                 alt={title}
                 onError={handleCoverError}

@@ -6,6 +6,7 @@ import { useContext, type ReactNode } from 'react'
 import ContextProvider from 'frontend/state/ContextProvider'
 import type { GameInfo, GameStatus } from 'common/types'
 import { hasStatus } from '../hasStatus'
+import { invalidateGameAvailability } from '../availabilityCache'
 
 let libraryStatus: GameStatus[]
 function Wrapper({ children }: { children: ReactNode }) {
@@ -20,6 +21,8 @@ function Wrapper({ children }: { children: ReactNode }) {
 beforeEach(() => {
   libraryStatus = []
   window.localStorage.clear()
+  // availability answers are shared between cards, so tests must not leak them
+  invalidateGameAvailability()
 })
 
 jest.mock('../hasProgress', () => ({ hasProgress: () => [{}] }))

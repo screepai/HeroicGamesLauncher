@@ -5,6 +5,8 @@ const overscan = 500
 interface CardWindow {
   columns: number
   height: number
+  /** Rendered width of one card, in CSS pixels. */
+  width: number
   gap: number
   start: number
   end: number
@@ -31,6 +33,7 @@ export function useCardWindow(
 
     let columns = 0
     let height = 0
+    let width = 0
     let gap = 0
     let rows = 0
     let frame = 0
@@ -51,18 +54,21 @@ export function useCardWindow(
         last &&
         last.columns === columns &&
         last.height === height &&
+        last.width === width &&
         last.gap === gap &&
         last.start === start &&
         last.end === end
           ? last
-          : { columns, height, gap, start, end }
+          : { columns, height, width, gap, start, end }
       )
     }
 
     const measure = () => {
       const style = getComputedStyle(list)
       const tracks = style.gridTemplateColumns
-      height = probe.getBoundingClientRect().height
+      const probeRect = probe.getBoundingClientRect()
+      height = probeRect.height
+      width = probeRect.width
       if (!height || !tracks || tracks === 'none') {
         // Non-grid themes and environments without layout can still show the list.
         setRange(undefined)

@@ -1,4 +1,9 @@
 import type { GameFileEntry } from 'common/types/gameFiles'
+import {
+  getDateTimeFormat,
+  getNumberFormat,
+  getRelativeTimeFormat
+} from 'frontend/helpers/intlFormatters'
 
 export const MOVE_MIME = 'application/x-heroic-gamefiles'
 export const MAX_NAME_LENGTH = 255
@@ -52,7 +57,7 @@ export function formatBytes(bytes: number, locale?: string): string {
     unit += 1
   }
   const digits = unit === 0 || value >= 100 ? 0 : value >= 10 ? 1 : 2
-  const formatted = new Intl.NumberFormat(locale, {
+  const formatted = getNumberFormat(locale, {
     maximumFractionDigits: digits
   }).format(value)
   return `${formatted} ${UNITS[unit]}`
@@ -75,7 +80,7 @@ export function formatRelativeTime(
   const time = new Date(value).getTime()
   if (Number.isNaN(time)) return ''
   const seconds = Math.round((time - now) / 1000)
-  const formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' })
+  const formatter = getRelativeTimeFormat(locale, { numeric: 'auto' })
   const abs = Math.abs(seconds)
   for (const [unit, size] of RELATIVE_STEPS) {
     if (abs >= size) {
@@ -91,7 +96,7 @@ export function formatDate(
 ): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return ''
-  return new Intl.DateTimeFormat(locale, {
+  return getDateTimeFormat(locale, {
     dateStyle: 'medium',
     timeStyle: 'short'
   }).format(date)

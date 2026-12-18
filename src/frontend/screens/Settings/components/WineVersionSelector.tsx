@@ -11,10 +11,16 @@ import { MenuItem, SvgIcon } from '@mui/material'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faWineGlass } from '@fortawesome/free-solid-svg-icons'
 import ProtonLogo from 'frontend/assets/proton_logo.svg?react'
-import CodeweaversLogo from 'frontend/assets/codeweavers_icon.svg?react'
+import codeweaversLogoUrl from 'frontend/assets/codeweavers_icon.svg?url'
 import { faApple } from '@fortawesome/free-brands-svg-icons'
-import GELogo from 'frontend/assets/ge-logo.svg?react'
+import geLogoUrl from 'frontend/assets/ge-logo.svg?url'
 import CachyOSLogo from 'frontend/assets/cachyos-logo.svg?react'
+
+// These two logos weigh over 100 KB each, so they load as files instead of
+// being compiled into the main bundle. An <image> keeps them inside SvgIcon.
+const BrandImage = ({ src }: { src: string }) => (
+  <image href={src} width="24" height="24" />
+)
 
 interface ListItemProps {
   version: WineInstallation
@@ -35,11 +41,11 @@ export const WineVersionListItem = React.memo(function WineVersionListItem({
       case 'wine':
         return <FontAwesomeIcon icon={faWineGlass} />
       case 'proton':
-        if (name.includes('GE')) return <GELogo />
+        if (name.includes('GE')) return <BrandImage src={geLogoUrl} />
         if (name.includes('CachyOS')) return <CachyOSLogo />
         return <ProtonLogo />
       case 'crossover':
-        return <CodeweaversLogo />
+        return <BrandImage src={codeweaversLogoUrl} />
       case 'toolkit':
         return <FontAwesomeIcon icon={faApple} />
     }

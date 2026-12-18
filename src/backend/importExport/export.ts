@@ -1,6 +1,6 @@
 import { app } from 'electron'
 import { existsSync, readdirSync, readFileSync, statSync } from 'graceful-fs'
-import AdmZip from 'adm-zip'
+import type AdmZip from 'adm-zip'
 
 import { logError, logInfo, LogPrefix } from 'backend/logger'
 import { configStore, tsStore } from 'backend/constants/key_value_stores'
@@ -94,6 +94,7 @@ export async function exportHeroicBackup(
   options: HeroicExportOptions
 ): Promise<HeroicExportResult> {
   const { outputPath, stages } = options
+  const { default: AdmZip } = await import('adm-zip')
   const zip = new AdmZip()
 
   const manifest: HeroicBackupManifest = {

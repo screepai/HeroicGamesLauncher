@@ -58,4 +58,76 @@ describe('backend/cache.ts', () => {
     jest.setSystemTime(now)
     expect(testStore2.get('foo')).toBe('bar')
   })
+
+  test('set() writes both value and timestamp in a single backing store.set call', () => {
+    const setSpy = jest.spyOn(Store.prototype, 'set')
+    const writeSpy = jest.spyOn(Store.prototype as any, '_write')
+    setSpy.mockClear()
+    writeSpy.mockClear()
+
+    testStore.set('batched', 'val')
+
+    expect(setSpy).toHaveBeenCalledTimes(1)
+    expect(writeSpy).toHaveBeenCalledTimes(1)
+    expect(internalStore.get('batched')).toBe('val')
+    expect(internalStore.get('__timestamp.batched')).toBe(now.toString())
+
+    setSpy.mockRestore()
+    writeSpy.mockRestore()
+  })
+
+  test('delete() removes both value and timestamp in one write, and skips write when absent', () => {
+    testStore.set('nested.key', 'val')
+    const writeSpy = jest.spyOn(Store.prototype as any, '_write')
+    writeSpy.mockClear()
+
+    testStore.delete('nested.key')
+
+    expect(writeSpy).toHaveBeenCalledTimes(1)
+    expect(internalStore.has('nested.key')).toBe(false)
+    expect(internalStore.has('__timestamp.nested.key')).toBe(false)
+
+    // Deleting an already-absent key performs zero writes
+    writeSpy.mockClear()
+    testStore.delete('nested.key')
+    expect(writeSpy).not.toHaveBeenCalled()
+
+    writeSpy.mockRestore()
+  })
+
+  test('clear() skips disk writes when store is missing or already empty', () => {
+    const freshStore = new CacheStore<string>('never_written_store')
+    const writeSpy = jest.spyOn(Store.prototype as any, '_write')
+    writeSpy.mockClear()
+
+    freshStore.clear()
+    expect(writeSpy).not.toHaveBeenCalled()
+
+    freshStore.set('k', 'v')
+    writeSpy.mockClear()
+    freshStore.clear()
+    expect(writeSpy).toHaveBeenCalledTimes(1)
+
+    // Second clear on now-empty store performs zero writes
+    writeSpy.mockClear()
+    freshStore.clear()
+    expect(writeSpy).not.toHaveBeenCalled()
+
+    writeSpy.mockRestore()
+  })
+
+  test('in-memory mode still batches set/delete/clear and commits cleanly', () => {
+    const memStore = new CacheStore<string>('mem_batch_store', null)
+    memStore.use_in_memory()
+    memStore.set('a', '1')
+    memStore.set('b', '2')
+    memStore.delete('a')
+    expect(memStore.get('a')).toBeUndefined()
+    expect(memStore.get('b')).toBe('2')
+    memStore.commit()
+
+    expect(memStore.get('a')).toBeUndefined()
+    expect(memStore.get('b')).toBe('2')
+    memStore.clear()
+  })
 })

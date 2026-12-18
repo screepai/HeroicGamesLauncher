@@ -14,6 +14,7 @@ import {
   rememberGamepadTabListForFocus,
   scrollTabPanelToTop
 } from 'frontend/helpers/settingsFocus'
+import { useRevealSelectedTab } from './useRevealSelectedTab'
 import './index.css'
 
 export interface TabItem<T extends string> {
@@ -97,28 +98,12 @@ export default function Tabs<T extends string>({
     focusTab(next)
   }
 
-  // Keep the selected tab visible when the strip overflows, including after
-  // the window is resized. Scrolls only the strip itself, never the page.
-  useEffect(() => {
-    const reveal = () => {
-      const root = rootRef.current
-      const tab =
-        tabsRef.current[items.findIndex((item) => item.value === value)]
-      if (!root || !tab) return
-
-      const rootBox = root.getBoundingClientRect()
-      const tabBox = tab.getBoundingClientRect()
-      if (tabBox.left < rootBox.left) {
-        root.scrollLeft += tabBox.left - rootBox.left
-      } else if (tabBox.right > rootBox.right) {
-        root.scrollLeft += tabBox.right - rootBox.right
-      }
-    }
-
-    reveal()
-    window.addEventListener('resize', reveal)
-    return () => window.removeEventListener('resize', reveal)
-  }, [value, items.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  useRevealSelectedTab(
+    rootRef,
+    tabsRef,
+    items.findIndex((item) => item.value === value),
+    items.map((item) => item.value).join('|')
+  )
 
   useEffect(() => {
     if (!gamepadNavigation) return

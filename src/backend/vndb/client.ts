@@ -1,6 +1,7 @@
 import { app } from 'electron'
 import { VndbClient } from 'vndb-kana-api'
 import { GlobalConfig } from 'backend/config'
+import { DEFAULT_NETWORK_TIMEOUT_MS } from 'backend/utils/swr'
 import {
   decryptSecret,
   encryptSecret,
@@ -9,7 +10,8 @@ import {
 import { notifyVndbApiTokenChanged } from './tokenEvents'
 
 export const vndbClient = new VndbClient({
-  userAgent: `HeroicGamesLauncher/${app.getVersion()}`
+  userAgent: `HeroicGamesLauncher/${app.getVersion()}`,
+  timeout: DEFAULT_NETWORK_TIMEOUT_MS
 })
 
 function readStoredApiToken(): string {

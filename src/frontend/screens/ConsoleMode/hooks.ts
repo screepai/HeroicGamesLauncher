@@ -9,6 +9,7 @@ import {
 
 import { isControllerNavDisabled } from 'frontend/helpers/gamepad'
 import { detectControllerLayout, type ControllerLayout } from './controller'
+import { pollWhileGamepadConnected } from './gamepadPoll'
 
 function isPressed(btn: GamepadButton | undefined) {
   return !!btn && (btn.pressed || btn.value > 0.5)
@@ -37,7 +38,6 @@ export function useGamepadButtonPress(
     for (const gp of navigator.getGamepads()) {
       if (gp) prev.set(gp.index, isPressed(gp.buttons[buttonIndex]))
     }
-    let raf = 0
     const tick = () => {
       const inputEnabled = gamepadInputEnabled()
       for (const gp of navigator.getGamepads()) {
@@ -46,10 +46,8 @@ export function useGamepadButtonPress(
         if (pressed && !prev.get(gp.index) && inputEnabled) handlerRef.current()
         prev.set(gp.index, pressed)
       }
-      raf = requestAnimationFrame(tick)
     }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
+    return pollWhileGamepadConnected(tick)
   }, [buttonIndex, enabled])
 }
 
@@ -66,7 +64,6 @@ export function useGamepadButtonHold(
     let held = Array.from(navigator.getGamepads()).some(
       (gp) => gp && isPressed(gp.buttons[buttonIndex])
     )
-    let raf = 0
     const tick = () => {
       // Disabled controllers report nothing held
       let anyHeld = false
@@ -82,10 +79,8 @@ export function useGamepadButtonHold(
         held = anyHeld
         handlerRef.current(anyHeld)
       }
-      raf = requestAnimationFrame(tick)
     }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
+    return pollWhileGamepadConnected(tick)
   }, [buttonIndex, enabled])
 }
 
@@ -112,17 +107,14 @@ export function useGamepadComboHold(
       !isBlocked() &&
       Array.from(navigator.getGamepads()).some((gp) => gp && comboPressed(gp))
     let held = anyComboHeld()
-    let raf = 0
     const tick = () => {
       const anyHeld = anyComboHeld()
       if (anyHeld !== held) {
         held = anyHeld
         handlerRef.current(anyHeld)
       }
-      raf = requestAnimationFrame(tick)
     }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
+    return pollWhileGamepadConnected(tick)
   }, [comboKey, enabled, isBlocked])
 }
 

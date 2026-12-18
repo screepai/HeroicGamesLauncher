@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import AdmZip from 'adm-zip'
+import type AdmZip from 'adm-zip'
 import { net } from 'electron'
 import CacheStore from 'backend/cache'
 import { GlobalConfig } from 'backend/config'
@@ -557,6 +557,7 @@ async function runEnsureLocaleEmulator(
         }
       }
 
+      const { default: AdmZip } = await import('adm-zip')
       const zip = new AdmZip(zipBuf)
       const entries = zip.getEntries()
       const validatedFileEntries: Array<{

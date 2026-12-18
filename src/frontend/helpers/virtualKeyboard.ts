@@ -1,7 +1,8 @@
-import Keyboard from 'simple-keyboard'
-import 'simple-keyboard/build/css/index.css'
+import type Keyboard from 'simple-keyboard'
 
 let virtualKeyboard: Keyboard | null = null
+// The keyboard library and its CSS load on first use, not with the app.
+let keyboardLoading: Promise<void> | null = null
 let targetInput: HTMLInputElement | null = null
 let shiftActive = false
 let capsActive = false
@@ -102,11 +103,23 @@ export const VirtualKeyboardController = {
     targetInput = el
 
     if (!virtualKeyboard) {
-      virtualKeyboard = new Keyboard({
-        onKeyPress: (button: string) => typeInInput(button),
-        onRender: () => focusKeyboard()
-      })
-      makeKeyboardTopLayer()
+      if (keyboardLoading) return
+      keyboardLoading = Promise.all([
+        import('simple-keyboard'),
+        import('simple-keyboard/build/css/index.css')
+      ])
+        .then(([{ default: SimpleKeyboard }]) => {
+          if (virtualKeyboard) return
+          virtualKeyboard = new SimpleKeyboard({
+            onKeyPress: (button: string) => typeInInput(button),
+            onRender: () => focusKeyboard()
+          })
+          makeKeyboardTopLayer()
+        })
+        .catch((error) => console.error('Could not load the keyboard', error))
+        .finally(() => {
+          keyboardLoading = null
+        })
     } else {
       // the native <dialog> can be closed with Esc without going through
       // `destroy()`, so reopen it instead of leaving the pad without a keyboard

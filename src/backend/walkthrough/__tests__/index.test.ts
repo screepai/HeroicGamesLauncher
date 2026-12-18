@@ -23,7 +23,7 @@ jest.mock('backend/storeManagers', () => ({
   }
 }))
 
-import { enqueueForHost } from '../http'
+import { enqueueForHost, fetchHtml } from '../http'
 import {
   findWalkthroughForGame,
   INDEX_DAYS,
@@ -31,7 +31,8 @@ import {
   resetWalkthroughCaches,
   searchWalkthroughs,
   selectWalkthrough,
-  translateWalkthrough
+  translateWalkthrough,
+  WALKTHROUGH_LOOKUP_TTL_MS
 } from '../index'
 import { NOOK_API } from '../nook'
 import { SEIYA_INDEX_URL } from '../parse'
@@ -315,5 +316,71 @@ describe('backend/walkthrough/index', () => {
 
     const transRes = await translateWalkthrough(HAPPY_WEEKEND_URL)
     expect(transRes.ok).toBe(false)
+  })
+
+  it('deduplicates concurrent findWalkthroughForGame calls', async () => {
+    const fetchSpy = mockStandardNetwork()
+    mockGetGameInfo.mockReturnValue({ title: 'Harukuru' })
+
+    const [first, second] = await Promise.all([
+      findWalkthroughForGame('haru-dedup', 'sideload'),
+      findWalkthroughForGame('haru-dedup', 'sideload')
+    ])
+
+    expect(first).toEqual(second)
+    expect(first.ok).toBe(true)
+    // 1 nook index + 1 seiya index + 1 nook page = 3 total (not 6)
+    expect(fetchSpy).toHaveBeenCalledTimes(3)
+  })
+
+  it('uses 24 h stale-while-revalidate caching for findWalkthroughForGame lookups', async () => {
+    const fetchSpy = mockStandardNetwork()
+    mockGetGameInfo.mockReturnValue({ title: 'Harukuru' })
+    expect(WALKTHROUGH_LOOKUP_TTL_MS).toBe(24 * 60 * 60 * 1000)
+
+    const baseNow = Date.now()
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(baseNow)
+
+    const initial = await findWalkthroughForGame('haru-swr', 'sideload')
+    expect(initial.ok).toBe(true)
+    const callsAfterInitial = fetchSpy.mock.calls.length
+
+    // Within 24 h: served from lookup cache with zero extra fetches
+    nowSpy.mockReturnValue(baseNow + WALKTHROUGH_LOOKUP_TTL_MS - 1_000)
+    const fresh = await findWalkthroughForGame('haru-swr', 'sideload')
+    expect(fresh.ok).toBe(true)
+    expect(fetchSpy).toHaveBeenCalledTimes(callsAfterInitial)
+
+    // Beyond 24 h: stale value returned immediately and background refresh runs
+    nowSpy.mockReturnValue(baseNow + WALKTHROUGH_LOOKUP_TTL_MS + 60_000)
+    const stale = await findWalkthroughForGame('haru-swr', 'sideload')
+    expect(stale.ok).toBe(true)
+    expect(stale.selected?.url).toBe(HARUKURU_URL)
+    nowSpy.mockRestore()
+  })
+
+  it('enforces per-request AbortSignal.timeout in fetchHtml', async () => {
+    jest.spyOn(global, 'fetch').mockImplementation((_input, init) => {
+      return new Promise((_resolve, reject) => {
+        const signal = init?.signal
+        if (!signal) {
+          reject(new Error('missing signal'))
+          return
+        }
+        signal.addEventListener('abort', () => {
+          reject(
+            signal.reason instanceof Error
+              ? signal.reason
+              : new DOMException('Request timed out', 'TimeoutError')
+          )
+        })
+      })
+    })
+
+    const res = await fetchHtml(HAPPY_WEEKEND_URL, 'euc-jp', 30)
+    expect(res.ok).toBe(false)
+    if (!res.ok) {
+      expect(res.error).toBe('Request timed out')
+    }
   })
 })

@@ -296,6 +296,13 @@
   padding-top: var(--space-2xs);
 }
 
+.vnHub__loadingNote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
 .vnHub__empty {
   color: var(--text-neutral-muted);
   font-size: var(--text-md);

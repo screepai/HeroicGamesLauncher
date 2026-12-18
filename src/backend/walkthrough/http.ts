@@ -1,8 +1,9 @@
 // Adapted from Shiori (https://github.com/lennmoe/shiori), MIT License, Copyright (c) 2026 len.
 
 import { app } from 'electron'
+import { isTimeoutError } from 'backend/utils/swr'
 
-const DEFAULT_TIMEOUT_MS = 20_000
+const DEFAULT_TIMEOUT_MS = 15_000
 const MAX_REDIRECTS = 3
 
 const hostQueues = new Map<string, Promise<unknown>>()
@@ -93,10 +94,10 @@ export function resolveUrl(base: string, link: string): string {
 }
 
 function formatError(error: unknown): string {
+  if (isTimeoutError(error)) {
+    return 'Request timed out'
+  }
   if (error instanceof Error) {
-    if (error.name === 'AbortError') {
-      return 'Request timed out'
-    }
     return error.message
   }
   return String(error)
@@ -112,8 +113,6 @@ async function politeFetch(
   timeoutMs = DEFAULT_TIMEOUT_MS
 ): Promise<HttpResponseResult> {
   return enqueueForHost(url, async () => {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
       const headers = new Headers(init.headers)
       if (!headers.has('User-Agent')) {
@@ -122,13 +121,11 @@ async function politeFetch(
       const response = await fetch(url, {
         ...init,
         headers,
-        signal: controller.signal
+        signal: AbortSignal.timeout(timeoutMs)
       })
       return { ok: true as const, response }
     } catch (error) {
       return { ok: false as const, error: formatError(error) }
-    } finally {
-      clearTimeout(timer)
     }
   })
 }

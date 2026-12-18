@@ -25,6 +25,7 @@ import {
   getVndbPlatformsLabel
 } from 'frontend/helpers/vndb'
 import useSetting from 'frontend/hooks/useSetting'
+import { getLanguageLabel } from 'frontend/helpers/intlFormatters'
 
 interface Props {
   gameInfo: GameInfo
@@ -36,24 +37,6 @@ function getUniqueSortedValues(values: string[]): string[] {
   return [...new Set(values.filter(Boolean))].sort((left, right) =>
     left.localeCompare(right)
   )
-}
-
-function getLanguageLabel(language: string, locale: string): string {
-  if (language === 'unknown') {
-    return 'Unknown language'
-  }
-
-  try {
-    const normalizedLocale = locale.replace('_', '-')
-
-    return (
-      new Intl.DisplayNames([normalizedLocale, 'en'], {
-        type: 'language'
-      }).of(language) ?? language
-    )
-  } catch {
-    return language
-  }
 }
 
 function getLanguageList(languages: string[], locale: string): string {

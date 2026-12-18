@@ -211,3 +211,64 @@ describe('Tabs gamepad navigation', () => {
     expect(onChange).not.toHaveBeenCalled()
   })
 })
+
+describe('Tabs reveal', () => {
+  const originalObserver = globalThis.ResizeObserver
+  let report: () => void = () => undefined
+
+  beforeEach(() => {
+    jest
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((callback: FrameRequestCallback) => {
+        callback(0)
+        return 1
+      })
+    globalThis.ResizeObserver = class {
+      constructor(callback: () => void) {
+        report = callback
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    globalThis.ResizeObserver = originalObserver
+  })
+
+  const setWidths = (scrollWidth: number, clientWidth: number) => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', {
+      configurable: true,
+      get: () => scrollWidth
+    })
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get: () => clientWidth
+    })
+  }
+
+  it('does not read tab geometry on a tab change while the strip fits', () => {
+    setWidths(300, 300)
+    const rect = jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    const { rerender } = render(
+      <Tabs items={items} value="one" onChange={jest.fn()} />
+    )
+    act(() => report())
+    rerender(<Tabs items={items} value="two" onChange={jest.fn()} />)
+    expect(rect).not.toHaveBeenCalled()
+  })
+
+  it('scrolls the selected tab into view once the strip overflows', () => {
+    setWidths(600, 300)
+    const rect = jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    const { rerender } = render(
+      <Tabs items={items} value="one" onChange={jest.fn()} />
+    )
+    act(() => report())
+    rect.mockClear()
+    rerender(<Tabs items={items} value="three" onChange={jest.fn()} />)
+    expect(rect).toHaveBeenCalled()
+  })
+})

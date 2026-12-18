@@ -11,6 +11,7 @@ import { supportsCapability } from 'common/runnerCapabilities'
 import cx from 'classnames'
 import { useCardWindow } from './useCardWindow'
 import GameCard from '../GameCard'
+import { coverRequestWidth } from '../GameCard/coverWidth'
 import ContextProvider from 'frontend/state/ContextProvider'
 
 interface Props {
@@ -126,6 +127,11 @@ const GamesList = ({
   }, [activeController, listRef])
 
   const columns = range?.columns ?? 1
+  // Grid covers fill their card, so ask for a copy of that size.
+  const coverWidth =
+    grid && range
+      ? coverRequestWidth(range.width, window.devicePixelRatio)
+      : undefined
   const extra = wideFirst && columns > 1 ? 1 : 0
   const totalRows = Math.ceil((games.length + extra) / columns)
   const rows = new Set<number>()
@@ -189,6 +195,7 @@ const GamesList = ({
             updates.has(game.app_name)
           }
           forceCard={grid}
+          coverWidth={coverWidth}
           isRecent={isRecent}
           gameInfo={game}
           justPlayed={(isFavourite || isRecent) && index === 0}

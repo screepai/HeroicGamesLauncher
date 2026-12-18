@@ -1,9 +1,14 @@
-import React from 'react'
-import { Steps, StepsProps } from 'intro.js-react'
+import React, { Suspense, lazy, useRef } from 'react'
+import type { StepsProps } from 'intro.js-react'
 import 'intro.js/introjs.css'
 import './Tour.scss'
 import { useTranslation } from 'react-i18next'
 import { useTour } from '../../state/TourContext'
+
+// intro.js is only needed once a tour starts, so it stays out of the main bundle.
+const Steps = lazy(() =>
+  import('intro.js-react').then((module) => ({ default: module.Steps }))
+)
 
 export interface TourStep {
   intro: string
@@ -33,6 +38,8 @@ const Tour: React.FC<TourProps> = ({
   const { isTourActive, endTour } = useTour()
 
   const isActive = enabled || isTourActive(tourId)
+  const everActive = useRef(false)
+  if (isActive) everActive.current = true
 
   const defaultOptions = {
     nextLabel: t('tour.next', 'Next'),
@@ -61,19 +68,23 @@ const Tour: React.FC<TourProps> = ({
     onExit?.()
   }
 
+  if (!everActive.current) return null
+
   return (
-    <Steps
-      enabled={isActive}
-      steps={steps}
-      initialStep={0}
-      onExit={handleExit}
-      onComplete={handleComplete}
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
-      options={{
-        ...defaultOptions,
-        ...options
-      }}
-    />
+    <Suspense fallback={null}>
+      <Steps
+        enabled={isActive}
+        steps={steps}
+        initialStep={0}
+        onExit={handleExit}
+        onComplete={handleComplete}
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+        options={{
+          ...defaultOptions,
+          ...options
+        }}
+      />
+    </Suspense>
   )
 }
 

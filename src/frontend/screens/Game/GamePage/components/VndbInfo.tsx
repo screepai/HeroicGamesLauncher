@@ -31,6 +31,8 @@ import {
   ModalHeader
 } from 'frontend/components/UI/Modal'
 import { createNewWindow } from 'frontend/helpers'
+import Skeleton from 'frontend/components/UI/Skeleton'
+import { getLanguageLabel } from 'frontend/helpers/intlFormatters'
 import useAppSetting, {
   APP_SETTING_CHANGED_EVENT
 } from 'frontend/hooks/useAppSetting'
@@ -108,24 +110,6 @@ function getUniqueSortedValues(values: string[]): string[] {
   return [...new Set(values.filter(Boolean))].sort((left, right) =>
     left.localeCompare(right)
   )
-}
-
-function getLanguageLabel(language: string, locale: string): string {
-  if (language === 'unknown') {
-    return 'Unknown language'
-  }
-
-  try {
-    const normalizedLocale = locale.replace('_', '-')
-
-    return (
-      new Intl.DisplayNames([normalizedLocale, 'en'], {
-        type: 'language'
-      }).of(language) ?? language
-    )
-  } catch {
-    return language
-  }
 }
 
 function getLanguageList(languages: string[], locale: string): string {
@@ -772,9 +756,16 @@ function VndbUserOptionsSection({
       title={t('vndb.my-list', 'My VNDB list')}
     >
       {state.status === 'loading' && (
-        <span className="vndbInfoMuted">
-          {t('vndb.user-options-loading', 'Loading VNDB list options...')}
-        </span>
+        <div
+          className="vndbInfoMuted"
+          role="status"
+          aria-label={t(
+            'vndb.user-options-loading',
+            'Loading VNDB list options...'
+          )}
+        >
+          <Skeleton width="min(320px, 100%)" height="2.25em" radius="8px" />
+        </div>
       )}
 
       {state.status === 'error' && (

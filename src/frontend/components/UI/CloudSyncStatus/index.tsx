@@ -5,7 +5,7 @@ import type { SteamCloudSyncStatus } from 'common/types/steam'
 
 import useGlobalState from 'frontend/state/GlobalStateV2'
 import Tooltip from '../Tooltip'
-import { CLOUD_SYNC_ICONS, issueLevel, useCloudSyncStateLabels } from './state'
+import { CLOUD_SYNC_ICONS, issueLevel, useCloudSyncStateLabel } from './state'
 import './index.css'
 
 interface Props {
@@ -17,8 +17,8 @@ interface Props {
  * Steam Cloud sync indicator
  */
 export default function CloudSyncStatus({ gameInfo, className }: Props) {
-  const labels = useCloudSyncStateLabels()
   const [status, setStatus] = useState<SteamCloudSyncStatus | null>(null)
+  const label = useCloudSyncStateLabel(status?.state)
   const { openGameSettingsModal } = useGlobalState.keys('openGameSettingsModal')
 
   const { app_name: appName, runner } = gameInfo
@@ -62,13 +62,13 @@ export default function CloudSyncStatus({ gameInfo, className }: Props) {
   const level = issueLevel(status.state)
 
   return (
-    <Tooltip content={labels[status.state]} asChild>
+    <Tooltip content={label} asChild>
       <button
         type="button"
         className={`cloudSyncStatusButton state-${status.state}${
           className ? ` ${className}` : ''
         }`}
-        aria-label={labels[status.state]}
+        aria-label={label}
         onClick={openSettings}
       >
         <Icon />

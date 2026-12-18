@@ -1,16 +1,29 @@
 import { createHash } from 'crypto'
-import { existsSync, mkdirSync, writeFileSync } from 'graceful-fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'graceful-fs'
 import { join } from 'path'
-import { net } from 'electron'
+import { pathToFileURL } from 'url'
+import { nativeImage, net } from 'electron'
 import { appFolder } from '../constants/paths'
 import {
   clearImagesCache,
   getImageFromCache,
-  initImagesCache
+  initImagesCache,
+  removeImageFromCache
 } from '../images_cache'
+import { parseImageCacheUrl } from '../images_cache_resize'
 
 const imagesCachePath = join(appFolder, 'images-cache')
 const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46])
+const resizedJpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xdb, 0x00, 0x01])
+const pngBytes = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00
+])
+const resizedPngBytes = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01
+])
+const webpBytes = Buffer.from([
+  0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x00
+])
 
 function imageCacheUrl(url: string): string {
   return `imagecache://${encodeURIComponent(url)}`
@@ -20,8 +33,18 @@ function digestOf(url: string): string {
   return createHash('sha256').update(url).digest('hex')
 }
 
-async function flushMicrotasks(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 25))
+async function waitForFile(
+  filePath: string,
+  timeoutMs = 500
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (existsSync(filePath)) {
+      return true
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  return existsSync(filePath)
 }
 
 describe('images_cache', () => {
@@ -54,8 +77,7 @@ describe('images_cache', () => {
     expect(Buffer.from(await res.arrayBuffer())).toEqual(jpegBytes)
     expect(mockFetch).toHaveBeenCalledTimes(1)
 
-    await flushMicrotasks()
-    expect(existsSync(join(imagesCachePath, digestOf(url)))).toBe(true)
+    expect(await waitForFile(join(imagesCachePath, digestOf(url)))).toBe(true)
 
     // Second request serves straight from disk cache without another fetch
     const cachedRes = await getImageFromCache(imageCacheUrl(url))
@@ -88,7 +110,7 @@ describe('images_cache', () => {
 
     const res503 = await getImageFromCache(imageCacheUrl(transientUrl))
     expect(res503.status).toBe(404)
-    await flushMicrotasks()
+    await new Promise((resolve) => setTimeout(resolve, 40))
     expect(
       existsSync(`${join(imagesCachePath, digestOf(transientUrl))}.err`)
     ).toBe(false)
@@ -98,9 +120,8 @@ describe('images_cache', () => {
 
     const res404 = await getImageFromCache(imageCacheUrl(notFoundUrl))
     expect(res404.status).toBe(404)
-    await flushMicrotasks()
     expect(
-      existsSync(`${join(imagesCachePath, digestOf(notFoundUrl))}.err`)
+      await waitForFile(`${join(imagesCachePath, digestOf(notFoundUrl))}.err`)
     ).toBe(true)
   })
 
@@ -141,5 +162,180 @@ describe('images_cache', () => {
     const results = await Promise.all(activePromises)
     expect(results.every((r) => r.status === 200)).toBe(true)
     expect(mockFetch).toHaveBeenCalledTimes(16)
+  })
+
+  describe('width hint downscaling (?w=)', () => {
+    let createFromBufferMock: jest.Mock
+    const origCreateFromBuffer = (
+      nativeImage as unknown as { createFromBuffer?: unknown }
+    ).createFromBuffer
+
+    beforeEach(() => {
+      createFromBufferMock = jest.fn()
+      ;(
+        nativeImage as unknown as { createFromBuffer: jest.Mock }
+      ).createFromBuffer = createFromBufferMock
+    })
+
+    afterEach(() => {
+      ;(
+        nativeImage as unknown as { createFromBuffer?: unknown }
+      ).createFromBuffer = origCreateFromBuffer
+    })
+
+    it('parses ?w=<px> without mangling encoded query strings in target URLs', () => {
+      const target = 'https://example.com/cover.jpg?size=large&v=2'
+      expect(
+        parseImageCacheUrl(`imagecache://${encodeURIComponent(target)}?w=320`)
+      ).toEqual({ realUrl: target, width: 320 })
+
+      expect(
+        parseImageCacheUrl(`imagecache://${encodeURIComponent(target)}`)
+      ).toEqual({ realUrl: target, width: null })
+
+      expect(
+        parseImageCacheUrl(
+          `imagecache://${encodeURIComponent('file:///tmp/cover.png')}?w=480`
+        )
+      ).toEqual({ realUrl: 'file:///tmp/cover.png', width: 480 })
+    })
+
+    it('downscales JPEG on first ?w= request, caches .w<width> on disk, and serves from disk thereafter', async () => {
+      const url = 'https://t.vndb.org/sf/90/large-cover.jpg'
+      mockFetch.mockResolvedValueOnce(
+        new Response(new Uint8Array(jpegBytes), {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' }
+        })
+      )
+
+      const resizeMock = jest.fn().mockReturnValue({
+        isEmpty: () => false,
+        toJPEG: () => resizedJpegBytes,
+        toPNG: () => resizedPngBytes
+      })
+      createFromBufferMock.mockReturnValue({
+        isEmpty: () => false,
+        getSize: () => ({ width: 800, height: 1200 }),
+        resize: resizeMock
+      })
+
+      const res = await getImageFromCache(`${imageCacheUrl(url)}?w=320`)
+      expect(res.status).toBe(200)
+      expect(res.headers.get('content-type')).toBe('image/jpeg')
+      expect(Buffer.from(await res.arrayBuffer())).toEqual(resizedJpegBytes)
+      expect(resizeMock).toHaveBeenCalledWith({ width: 320, quality: 'good' })
+      expect(createFromBufferMock).toHaveBeenCalledTimes(1)
+
+      const resizedDiskPath = join(imagesCachePath, `${digestOf(url)}.w320`)
+      expect(await waitForFile(resizedDiskPath)).toBe(true)
+
+      // Second request serves directly from cached .w320 without re-decoding
+      const cachedRes = await getImageFromCache(`${imageCacheUrl(url)}?w=320`)
+      expect(cachedRes.status).toBe(200)
+      expect(Buffer.from(await cachedRes.arrayBuffer())).toEqual(
+        resizedJpegBytes
+      )
+      expect(createFromBufferMock).toHaveBeenCalledTimes(1)
+
+      // removeImageFromCache removes both original and resized variant
+      removeImageFromCache(url)
+      expect(existsSync(resizedDiskPath)).toBe(false)
+    })
+
+    it('never upscales when source width <= requested width', async () => {
+      const url = 'https://t.vndb.org/sf/90/small-cover.png'
+      mockFetch.mockResolvedValueOnce(
+        new Response(new Uint8Array(pngBytes), {
+          status: 200,
+          headers: { 'content-type': 'image/png' }
+        })
+      )
+
+      const resizeMock = jest.fn()
+      createFromBufferMock.mockReturnValue({
+        isEmpty: () => false,
+        getSize: () => ({ width: 200, height: 300 }),
+        resize: resizeMock
+      })
+
+      const res = await getImageFromCache(`${imageCacheUrl(url)}?w=320`)
+      expect(res.status).toBe(200)
+      expect(Buffer.from(await res.arrayBuffer())).toEqual(pngBytes)
+      expect(resizeMock).not.toHaveBeenCalled()
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      expect(existsSync(join(imagesCachePath, `${digestOf(url)}.w320`))).toBe(
+        false
+      )
+    })
+
+    it('detects WebP and falls back to original without calling nativeImage', async () => {
+      const url = 'https://t.vndb.org/sf/90/cover.webp'
+      mockFetch.mockResolvedValueOnce(
+        new Response(new Uint8Array(webpBytes), {
+          status: 200,
+          headers: { 'content-type': 'image/webp' }
+        })
+      )
+
+      const res = await getImageFromCache(`${imageCacheUrl(url)}?w=320`)
+      expect(res.status).toBe(200)
+      expect(res.headers.get('content-type')).toBe('image/webp')
+      expect(Buffer.from(await res.arrayBuffer())).toEqual(webpBytes)
+      expect(createFromBufferMock).not.toHaveBeenCalled()
+    })
+
+    it('falls back to original if nativeImage decode fails or throws', async () => {
+      const url = 'https://t.vndb.org/sf/90/corrupt-decode.jpg'
+      mockFetch.mockResolvedValueOnce(
+        new Response(new Uint8Array(jpegBytes), {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' }
+        })
+      )
+      createFromBufferMock.mockReturnValue({
+        isEmpty: () => true,
+        getSize: () => ({ width: 0, height: 0 })
+      })
+
+      const res = await getImageFromCache(`${imageCacheUrl(url)}?w=320`)
+      expect(res.status).toBe(200)
+      expect(Buffer.from(await res.arrayBuffer())).toEqual(jpegBytes)
+    })
+
+    it('downscales and caches local file:// PNG covers with ?w=', async () => {
+      const localFile = join(appFolder, 'test-local-cover.png')
+      writeFileSync(localFile, pngBytes)
+      try {
+        createFromBufferMock.mockReturnValue({
+          isEmpty: () => false,
+          getSize: () => ({ width: 600, height: 800 }),
+          resize: () => ({
+            isEmpty: () => false,
+            toPNG: () => resizedPngBytes,
+            toJPEG: () => resizedJpegBytes
+          })
+        })
+
+        const fileUrl = pathToFileURL(localFile).href
+        const reqUrl = `${imageCacheUrl(fileUrl)}?w=320`
+
+        const first = await getImageFromCache(reqUrl)
+        expect(first.status).toBe(200)
+        expect(first.headers.get('content-type')).toBe('image/png')
+        expect(Buffer.from(await first.arrayBuffer())).toEqual(resizedPngBytes)
+        expect(createFromBufferMock).toHaveBeenCalledTimes(1)
+
+        await new Promise((resolve) => setTimeout(resolve, 60))
+
+        // Second request serves from cached resized copy without re-decoding
+        const second = await getImageFromCache(reqUrl)
+        expect(second.status).toBe(200)
+        expect(Buffer.from(await second.arrayBuffer())).toEqual(resizedPngBytes)
+        expect(createFromBufferMock).toHaveBeenCalledTimes(1)
+      } finally {
+        rmSync(localFile, { force: true })
+      }
+    })
   })
 })

@@ -814,6 +814,9 @@ async function applyReadingLog(
     const { readingLogStore } =
       await import('backend/reading_log/electronStore')
     readingLogStore.set('sessions', incoming as never)
+    const { invalidateReadingSessionsCache } =
+      await import('backend/reading_log')
+    invalidateReadingSessionsCache()
   } else {
     const { importMergedReadingSessions } = await import('backend/reading_log')
     importMergedReadingSessions(incoming as never)

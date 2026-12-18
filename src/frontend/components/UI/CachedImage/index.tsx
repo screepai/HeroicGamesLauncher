@@ -9,6 +9,12 @@ interface CachedImageProps {
   onError?: (e: React.SyntheticEvent<HTMLImageElement, Event>) => void
   /** Called once src and fallback both failed */
   onFinalError?: () => void
+  /**
+   * Pixel width the image is shown at (including pixel ratio). Asks the cache
+   * for a copy that size instead of the original, so a grid of large covers
+   * does not keep every full bitmap decoded.
+   */
+  displayWidth?: number
 }
 
 type Props = React.ImgHTMLAttributes<HTMLImageElement> & CachedImageProps
@@ -27,7 +33,12 @@ const CachedImage = (props: Props) => {
   const loadNotifiedForRef = useRef<string | undefined>(undefined)
 
   let src = useFallback ? props.fallback : props.src
-  src = useCache && src ? `imagecache://${encodeURIComponent(src)}` : src
+  src =
+    useCache && src
+      ? `imagecache://${encodeURIComponent(src)}${
+          props.displayWidth ? `?w=${props.displayWidth}` : ''
+        }`
+      : src
 
   useEffect(() => {
     setUseFallback(false)
@@ -82,7 +93,7 @@ const CachedImage = (props: Props) => {
 
   // Not DOM attributes
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { onFinalError, fallback, ...imgProps } = props
+  const { onFinalError, fallback, displayWidth, ...imgProps } = props
 
   return (
     <img

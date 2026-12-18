@@ -1,5 +1,9 @@
 import CacheStore from 'backend/cache'
 import { logError, logInfo, LogPrefix } from 'backend/logger'
+import {
+  DEFAULT_NETWORK_TIMEOUT_MS,
+  withRequestTimeout
+} from 'backend/utils/swr'
 import type {
   VndbGameMatch,
   VndbGameMatchSuggestion,
@@ -331,9 +335,16 @@ const pendingHydrations = new Map<string, Promise<VndbGameMatch | null>>()
 // Matches (by key -> syncedAt) whose hydration found nothing new. They are not
 // fetched again until the stored match changes or the app restarts.
 const settledHydrations = new Map<string, string>()
+let hydrateTimeoutMs = DEFAULT_NETWORK_TIMEOUT_MS
 
 export const testingExportsMatches = {
-  clearSettledHydrations: () => settledHydrations.clear()
+  clearSettledHydrations: () => settledHydrations.clear(),
+  setHydrateTimeoutMs: (ms: number) => {
+    hydrateTimeoutMs = ms
+  },
+  resetHydrateTimeoutMs: () => {
+    hydrateTimeoutMs = DEFAULT_NETWORK_TIMEOUT_MS
+  }
 }
 
 /**
@@ -394,7 +405,24 @@ async function hydrateVndbMatchInternal(
     return match
   }
 
-  const [mainResult] = await searchVndbVisualNovels(mainVisualNovelId, 1)
+  let mainResult: VndbSearchResult | undefined
+  try {
+    ;[mainResult] = await withRequestTimeout(
+      () => searchVndbVisualNovels(mainVisualNovelId, 1),
+      hydrateTimeoutMs
+    )
+  } catch (error) {
+    logError(
+      [
+        'VNDB match hydration failed for',
+        mainVisualNovelId,
+        ':',
+        String(error)
+      ],
+      LogPrefix.Backend
+    )
+    return match
+  }
   if (
     mainResult?.source !== 'visualNovel' ||
     mainResult.id !== mainVisualNovelId ||

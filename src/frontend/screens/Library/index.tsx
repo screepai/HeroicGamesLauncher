@@ -1,6 +1,8 @@
 import './index.css'
 
 import React, {
+  Suspense,
+  lazy,
   useContext,
   useEffect,
   useMemo,
@@ -41,10 +43,13 @@ import { matchesItchioFilters } from './itchioFilters'
 import { Category, PlatformsFilters, StoresFilters } from 'frontend/types'
 import { hasHelp } from 'frontend/hooks/hasHelp'
 import EmptyLibraryMessage from './components/EmptyLibrary'
-import CategoriesManager from './components/CategoriesManager'
 import LibraryTour from './components/LibraryTour'
+
+// Drag and drop is only needed once the categories dialog opens.
+const CategoriesManager = lazy(() => import('./components/CategoriesManager'))
 import AlphabetFilter from './components/AlphabetFilter'
 import { openInstallGameModal } from 'frontend/state/InstallGameModal'
+import { vndbMatchesCache } from 'frontend/state/rendererCaches'
 import useAppSetting from 'frontend/hooks/useAppSetting'
 import { matchesLibrarySearch, normalizeTitle } from './helpers/librarySearch'
 import { groupGamesByCategory } from './helpers/categorySections'
@@ -372,11 +377,20 @@ export default React.memo(function Library(): JSX.Element {
   useLayoutEffect(() => {
     const scrollPosition = parseInt(storage?.getItem('scrollPosition') || '0')
 
-    const storeScrollPosition = () => {
+    const writeScrollPosition = () => {
       storage?.setItem(
         'scrollPosition',
         document.body.scrollTop.toString() || '0'
       )
+    }
+    // One localStorage write per frame instead of one per scroll event.
+    let storeFrame = 0
+    const storeScrollPosition = () => {
+      if (storeFrame) return
+      storeFrame = requestAnimationFrame(() => {
+        storeFrame = 0
+        writeScrollPosition()
+      })
     }
 
     document.body.addEventListener('scroll', storeScrollPosition)
@@ -387,6 +401,10 @@ export default React.memo(function Library(): JSX.Element {
 
     return () => {
       cancelAnimationFrame(restore)
+      if (storeFrame) {
+        cancelAnimationFrame(storeFrame)
+        writeScrollPosition()
+      }
       document.body.removeEventListener('scroll', storeScrollPosition)
     }
   }, [])
@@ -396,15 +414,27 @@ export default React.memo(function Library(): JSX.Element {
     const btn = document.getElementById('backToTopBtn')
     const topSpan = document.getElementById('top')
 
+    // Reading scrollTop forces layout, so check once per frame and only write
+    // the style when the button actually has to change.
+    let frame = 0
+    let shown: boolean | undefined
+    const update = () => {
+      frame = 0
+      if (!btn || !topSpan) return
+      const show = document.body.scrollTop > 450
+      if (show === shown) return
+      shown = show
+      btn.style.visibility = show ? 'visible' : 'hidden'
+    }
     const scrollCallback = () => {
-      if (btn && topSpan) {
-        btn.style.visibility =
-          document.body.scrollTop > 450 ? 'visible' : 'hidden'
-      }
+      if (!frame) frame = requestAnimationFrame(update)
     }
 
     document.body.addEventListener('scroll', scrollCallback)
-    return () => document.body.removeEventListener('scroll', scrollCallback)
+    return () => {
+      cancelAnimationFrame(frame)
+      document.body.removeEventListener('scroll', scrollCallback)
+    }
   }, [])
 
   const backToTop = () => {
@@ -422,8 +452,8 @@ export default React.memo(function Library(): JSX.Element {
 
     let isMounted = true
 
-    window.api.vndb
-      .getAllGameMatches()
+    vndbMatchesCache
+      .get()
       .then((matches) => {
         if (isMounted) {
           setVndbMatches(matches)
@@ -1044,10 +1074,12 @@ export default React.memo(function Library(): JSX.Element {
       </Tooltip>
 
       {showCategories && (
-        <CategoriesManager
-          games={bulkCategoryGames ?? undefined}
-          onClose={closeCategories}
-        />
+        <Suspense fallback={null}>
+          <CategoriesManager
+            games={bulkCategoryGames ?? undefined}
+            onClose={closeCategories}
+          />
+        </Suspense>
       )}
     </LibraryContext.Provider>
   )

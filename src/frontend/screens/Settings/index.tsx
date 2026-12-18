@@ -125,8 +125,8 @@ function Settings() {
       )
     }
 
-    update()
-
+    // No synchronous update(): observing fires once before the first paint,
+    // and reading layout here forced a full layout pass on every open.
     const observer = new ResizeObserver(update)
     if (header) observer.observe(header)
     if (sidebar) observer.observe(sidebar)

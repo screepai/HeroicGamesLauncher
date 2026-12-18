@@ -26,7 +26,7 @@ addHandler('getWineImportProgress', () =>
 addHandler('exportHeroicBackup', (_e, options) => exportHeroicBackup(options))
 
 addHandler('validateHeroicBackup', (_e, sourcePath) =>
-  Promise.resolve(validateHeroicBackup(sourcePath))
+  validateHeroicBackup(sourcePath)
 )
 
 addHandler('applyHeroicBackup', (_e, options) => applyHeroicBackup(options))

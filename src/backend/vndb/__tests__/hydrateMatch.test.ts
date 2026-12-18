@@ -239,4 +239,24 @@ describe('hydrateVndbMatch', () => {
     ])
     expect(mockVndbMatchesStoreSet).toHaveBeenCalledTimes(1)
   })
+
+  it('returns the stored match gracefully when hydration times out without settling', async () => {
+    testingExportsMatches.setHydrateTimeoutMs(30)
+    try {
+      storeMatches(incompleteMatch)
+      mockSearchVndbVisualNovels.mockImplementationOnce(
+        () => new Promise(() => undefined)
+      )
+
+      const timedOut = await hydrateVndbMatch('game', 'sideload')
+      expect(timedOut).toEqual(incompleteMatch)
+
+      // Subsequent call can still retry and succeed once VNDB responds
+      mockSearchVndbVisualNovels.mockResolvedValueOnce([mainResult])
+      const hydrated = await hydrateVndbMatch('game', 'sideload')
+      expect(hydrated?.rating).toBe(80)
+    } finally {
+      testingExportsMatches.resetHydrateTimeoutMs()
+    }
+  })
 })
