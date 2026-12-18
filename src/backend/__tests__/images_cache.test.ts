@@ -104,6 +104,30 @@ describe('images_cache', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1)
   })
 
+  it('does not cache a download that ended before its Content-Length', async () => {
+    const url = 'https://t.vndb.org/cv/31/79031.jpg'
+    const respond = (length: number) =>
+      new Response(new Uint8Array(jpegBytes), {
+        status: 200,
+        headers: {
+          'content-type': 'image/jpeg',
+          'content-length': String(length)
+        }
+      })
+    mockFetch.mockResolvedValueOnce(respond(jpegBytes.length + 1))
+
+    const cut = await getImageFromCache(imageCacheUrl(url))
+    expect(cut.status).toBe(404)
+    expect(await waitForFile(join(imagesCachePath, digestOf(url)), 100)).toBe(
+      false
+    )
+
+    removeImageFromCache(url) // forget the one-minute retry delay
+    mockFetch.mockResolvedValueOnce(respond(jpegBytes.length))
+    const full = await getImageFromCache(imageCacheUrl(url))
+    expect(full.status).toBe(200)
+  })
+
   it('does not write permanent .err disk markers for transient 503/network errors, but does for 404', async () => {
     const transientUrl = 'https://t.vndb.org/sf/90/transient.jpg'
     mockFetch.mockResolvedValueOnce(new Response(null, { status: 503 }))

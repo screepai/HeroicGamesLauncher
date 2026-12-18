@@ -307,7 +307,13 @@ async function fetchAndCacheImage(
     }
     const data = Buffer.from(await response.arrayBuffer())
     if (signal.aborted) return null
-    if (data.length === 0) {
+    // A dropped connection can end the body early without an error. Caching
+    // that would show a half-drawn cover for good. (Content-Length counts
+    // compressed bytes when there is a Content-Encoding.)
+    const expectedLength = response.headers.get('content-encoding')
+      ? 0
+      : Number(response.headers.get('content-length'))
+    if (data.length === 0 || data.length < expectedLength) {
       markTransientFailed(digest)
       return null
     }
