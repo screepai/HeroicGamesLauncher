@@ -93,11 +93,27 @@ Heroic is built with Web Technologies:
 
 **VN Hub (Reading Tracker, VN Wrapped, Lists & Recommendations)**
 
-- Dedicated **VN Hub** screen in the sidebar with reading session logging, current & longest streaks, a 26-week daily activity heatmap, and VNDB length progress estimates on game pages
+- Dedicated **VN Hub** screen in the sidebar with reading session logging, current & longest streaks, a 26-week daily activity heatmap, and reading progress estimated from your playtime and the VNDB length
+- **Now Reading** bar while a visual novel is running; click it to jump to the game
 - **VN Wrapped**: shareable Week / Month / Year / All-Time recap cards with 1-click **Copy PNG for Discord** and **Download PNG**
 - **My VNDB Lists**: browse your Wishlist, Playing, Finished, and custom VNDB lists directly in Heroic
+- **On your Shorekeeper**: visual novels from your VNDB lists that are on your server, ready to install
 - **Pick random VN**: roulette picker with length filters (`<10h`, `10–30h`, `30h+`) for both VNDB lists and your local/Shorekeeper library
-- **For You**: personalized VNDB recommendations built from your matched library's tags, developers, and ratings
+- **For You**: personalized VNDB recommendations built from your votes and your library's tags, developers, writers, and voice actors, without titles you've already played
+
+**Walkthroughs**
+
+- **Walkthrough** tab on the game page with guides from seiya-saiga and NookGaming, including translation
+- Follows the route you're on in the game, or stays on the one you pick; finished steps can be ticked off
+- Open the guide on your phone with a QR code; ticks and the live route stay in sync (needs Shorekeeper)
+
+**Engine detection, files & setup**
+
+- Detects 23 engines (KiriKiri, Ren'Py, SiglusEngine, BGI, CatSystem2, Unity, ...), marks visual novels automatically, and turns on the Japanese locale where it's needed
+- Per-game Visual Novel flag and Japanese locale: locale flags on Linux, and Locale Emulator on Windows, which Heroic can install for you
+- VNWiki compatibility notes on the game page, with guided Wine prefix, codec, and Japanese font setup for the detected engine
+- **Files** tab: add patches, move, rename, and undo changes in the game folder, on this PC or in the Shorekeeper copy
+- Automatic cover search from VNDB, with SteamGridDB as an option
 
 **Discord Rich Presence Builder**
 
@@ -114,26 +130,21 @@ Heroic is built with Web Technologies:
 
 - Lightweight zero-dependency Node.js companion server ([`server/shorekeeper/`](server/shorekeeper/README.md)) for Linux (Docker or systemd) serving visual novels to Linux and Windows clients
 - Remote visual novels appear directly in the main Heroic Library with source badges (`Cached`, `NAS`, `Shorekeeper`)
-- Supports both on-demand resumable HTTP download & local caching (with archive extraction) and direct zero-copy play over an SMB/NFS mount
-- **2-Way Upload & Extract on NAS**: stream archives (`.zip`, `.7z`, `.rar`, `.tar.gz`, `.tar.xz`) straight to Shorekeeper and extract server-side, OR push an already-extracted local VN folder from Demiurge/Kagari up to Shorekeeper (incremental/resumable) with optional local cleanup to keep cached, switch to direct NAS play, or offload as Remote
-- Bidirectional sync of VNDB matches, metadata overrides, playtime, reading logs, custom categories, and optional screenshots
-- Per-VN save sync with save-folder auto-detection, automatic local safety backup zips before overwriting, and dual-sided conflict resolution (`409 Conflict`)
-
-**Visual novel tools**
-
-- Per-game Visual Novel flag and Japanese locale (Locale Emulator on Windows, locale flags on Linux)
-- VNWiki compatibility notes on the game page, with guided Wine prefix and codec setup
-- Automatic cover search from VNDB, with SteamGridDB as an option
+- Install over HTTP with resumable downloads (archives are extracted for you), or play directly from an SMB/NFS mount
+- **Upload**: send archives (`.zip`, `.7z`, `.rar`, `.tar.gz`, `.tar.xz`) and extract them on the server, or upload an installed visual novel folder. Interrupted uploads resume, and several games can be uploaded at once
+- **Free up space**: moves finished or long-unplayed visual novels to the server. Local files are deleted only after the server copy is checked and saves are synced. It refuses folders on a network drive and folders shared with another game
+- **Save sync** per visual novel, with save folder detection, a local backup before anything is overwritten, a choice when both sides changed, and the last 10 versions kept on the server
+- Sync of VNDB matches, metadata overrides, playtime, reading logs, custom categories, library backups, and optional screenshots
 
 **Local library & Library management**
 
 - Folder watcher that offers newly added games, with exclusion rules
-- Archive extraction: pick contents, password-protected and multipart archives, optional cleanup
+- Archive extraction: pick contents, multipart archives, correct Japanese file names, a free-space check, optional cleanup, and saved passwords that are tried automatically
 - Backup and restore of your local library metadata, including across operating systems
 - Library grouped by category, in your own drag-and-drop order
 - Type-to-search, including VNDB titles and aliases
 - Bulk actions: categories, Visual Novel and locale settings, migrate to another folder, uninstall
-- Safe uninstall: never deletes a drive, user folder or library root
+- Safe uninstall: never deletes a drive, user folder, library root, or a folder another game uses, and with Shorekeeper on, nothing on a network drive
 - Import/Export also covers VNDB matches, metadata overrides, category order and (opt-in) API keys
 - Settings to turn off VNDB, VNDB account writes, card actions, folder watching, archive detection, and Shorekeeper sync
 
@@ -144,7 +155,8 @@ Run the included companion daemon on your Linux NAS/server to share your visual 
 ```bash
 # Quick start with Docker Compose
 cd server/shorekeeper
-# Edit docker-compose.yml to mount your VN library directory
+# Edit docker-compose.yml to mount your VN library directory.
+# Remove ":ro" from that line if you want to upload or extract games on the server.
 docker compose up -d
 ```
 
@@ -218,6 +230,9 @@ Thanks to the community, Heroic was translated to almost 40 different languages 
 ### Help with Translations [Here](https://hosted.weblate.org/projects/heroic-games-launcher)
 
 ## Installation
+
+> [!NOTE]
+> The packages below are the official Heroic releases and don't include this fork's features. To use the fork, [build it yourself](#development-environment) from `https://github.com/screepai/HeroicGamesLauncher.git`.
 
 ### Linux
 
@@ -315,7 +330,7 @@ Otherwise, download the file ending in .dmg from the [latest release](https://gi
 
 This part will walk you through setting up a development environment so you can build Heroic binaries yourself or make changes to the code.
 
-1. Make sure Git, NodeJS, and pnpm 10 are installed  
+1. Make sure Git, NodeJS 22 or newer, and pnpm 12 are installed  
    **NOTE**: On Windows, due to an issue with electron-builder, you'll need the standalone version of pnpm (`@pnpm/exe`)
    to build packages
 2. Clone the repo and enter the cloned folder, for example with these commands:
@@ -404,7 +419,7 @@ Thanks [Signpath](https://signpath.io/?utm_source=foundation&utm_medium=github&u
 
 - URL: https://thoseawesomeguys.com/prompts/
 
-### Shiori: Visual novel RPC & hub inspiration and icon (MIT)
+### Shiori: Visual novel features, inspiration and icon (MIT)
 
 - URL: https://github.com/lennmoe/shiori
 
