@@ -126,6 +126,10 @@ import {
   onActiveSessionChange
 } from './reading_log/sessionTracker'
 import {
+  initNowPlayingSync,
+  reportNowPlayingRoute
+} from './shorekeeper/walkthroughHub'
+import {
   configPath,
   fixAsarPath,
   gamesConfigPath,
@@ -666,6 +670,10 @@ export async function getSteamLibraries(): Promise<string[]> {
   return [...libraries].filter((path) => existsSync(path))
 }
 
+queueMicrotask(() => {
+  initNowPlayingSync()
+})
+
 function constructAndUpdateRPC(gameInfo: GameInfo): RpcClient {
   gameInfo = attachOverrides(gameInfo)
   if (gameInfo.overrides?.discordPrivacy === 'hidden') {
@@ -836,6 +844,7 @@ function constructAndUpdateRPC(gameInfo: GameInfo): RpcClient {
     if (!mergedConfig.enableWindowTitleParsing) {
       if (detectedRoute !== null) {
         detectedRoute = null
+        void reportNowPlayingRoute(gameInfo.app_name, gameInfo.runner, null)
         await updateActivity()
       }
       return
@@ -872,6 +881,11 @@ function constructAndUpdateRPC(gameInfo: GameInfo): RpcClient {
 
     if (parsedRoute && parsedRoute !== detectedRoute) {
       detectedRoute = parsedRoute
+      void reportNowPlayingRoute(
+        gameInfo.app_name,
+        gameInfo.runner,
+        detectedRoute
+      )
       await updateActivity()
     }
   }

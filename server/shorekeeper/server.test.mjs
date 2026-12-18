@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
@@ -8,7 +9,7 @@ import path from 'node:path'
 import { detectFolderEngine } from './engine.mjs'
 import { createShorekeeperServer, ensureToken } from './server.mjs'
 
-async function startTestServer() {
+async function startTestServer(extraOptions = {}) {
   const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'shorekeeper-test-'))
   const libraryDir = path.join(tmpRoot, 'vns')
   const dataDir = path.join(tmpRoot, 'data')
@@ -36,7 +37,8 @@ async function startTestServer() {
     dataDir,
     token,
     hostName: 'shorekeeper-test',
-    smbShareHint: '//shorekeeper/vns'
+    smbShareHint: '//shorekeeper/vns',
+    ...extraOptions
   })
 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -48,7 +50,9 @@ async function startTestServer() {
     token,
     libraryDir,
     dataDir,
+    tmpRoot,
     close: async () => {
+      server.closeAllConnections?.()
       await new Promise((resolve) => server.close(resolve))
       await rm(tmpRoot, { recursive: true, force: true })
     }
@@ -849,6 +853,676 @@ test('metadata customCategories LWW: move A->B beats older membership, tombstone
       'Backlog'
     ])
   } finally {
+    await ctx.close()
+  }
+})
+
+function sha1(value) {
+  return createHash('sha1').update(value).digest('hex')
+}
+
+test('walkthrough hub auth scopes: phone token restricted to phone routes; bearer reaches all; /m cookie & 404 when missing', async () => {
+  const missingPhoneDir = await mkdtemp(
+    path.join(os.tmpdir(), 'shorekeeper-empty-phone-')
+  )
+  const ctx = await startTestServer({ phoneDir: missingPhoneDir })
+  const bearerHeaders = { Authorization: `Bearer ${ctx.token}` }
+
+  try {
+    // Bearer gets /api/phone/link using request Host header
+    const linkRes = await fetch(`${ctx.baseUrl}/api/phone/link`, {
+      headers: bearerHeaders
+    })
+    assert.equal(linkRes.status, 200)
+    const { url: phoneUrl } = await linkRes.json()
+    const parsedPhoneUrl = new URL(phoneUrl)
+    assert.equal(parsedPhoneUrl.origin, ctx.baseUrl)
+    assert.equal(parsedPhoneUrl.pathname, '/m')
+    const phoneToken = parsedPhoneUrl.searchParams.get('t')
+    assert.ok(phoneToken && phoneToken.length >= 40)
+    assert.equal(existsSync(path.join(ctx.dataDir, 'phone-token')), true)
+
+    // Unauthenticated requests to phone routes -> 401
+    assert.equal((await fetch(`${ctx.baseUrl}/m`)).status, 401)
+    assert.equal((await fetch(`${ctx.baseUrl}/api/phone/state`)).status, 401)
+    assert.equal(
+      (await fetch(`${ctx.baseUrl}/api/phone/state?t=wrong`)).status,
+      401
+    )
+
+    // Phone token CANNOT reach non-phone /api routes (query, cookie, or Bearer)
+    const restrictedPaths = [
+      '/api/health',
+      '/api/catalog',
+      '/api/phone/link',
+      '/api/now-playing',
+      `/api/walkthroughs/${sha1('https://seiya-saiga.com/test.html')}`,
+      '/api/walkthrough-progress/sideload:test'
+    ]
+    for (const p of restrictedPaths) {
+      const viaQuery = await fetch(
+        `${ctx.baseUrl}${p}?t=${encodeURIComponent(phoneToken)}`
+      )
+      assert.equal(viaQuery.status, 401, `query phone token blocked on ${p}`)
+
+      const viaCookie = await fetch(`${ctx.baseUrl}${p}`, {
+        headers: { Cookie: `sk_phone=${phoneToken}` }
+      })
+      assert.equal(viaCookie.status, 401, `cookie phone token blocked on ${p}`)
+
+      const viaBearer = await fetch(`${ctx.baseUrl}${p}`, {
+        headers: { Authorization: `Bearer ${phoneToken}` }
+      })
+      assert.equal(viaBearer.status, 401, `bearer phone token blocked on ${p}`)
+    }
+
+    // Phone token CAN reach /api/phone/state and bearer can too
+    const stateByQuery = await fetch(
+      `${ctx.baseUrl}/api/phone/state?t=${encodeURIComponent(phoneToken)}`
+    )
+    assert.equal(stateByQuery.status, 200)
+    const stateByBearer = await fetch(`${ctx.baseUrl}/api/phone/state`, {
+      headers: bearerHeaders
+    })
+    assert.equal(stateByBearer.status, 200)
+
+    // When phone static files do not exist yet, /m, /m/app.js, /m/app.css return 404 (when authenticated)
+    assert.equal(
+      (await fetch(`${ctx.baseUrl}/m?t=${encodeURIComponent(phoneToken)}`))
+        .status,
+      404
+    )
+    assert.equal(
+      (
+        await fetch(
+          `${ctx.baseUrl}/m/app.js?t=${encodeURIComponent(phoneToken)}`
+        )
+      ).status,
+      404
+    )
+    assert.equal(
+      (
+        await fetch(
+          `${ctx.baseUrl}/m/app.css?t=${encodeURIComponent(phoneToken)}`
+        )
+      ).status,
+      404
+    )
+
+    // Once phone static files exist, /m serves index.html + sets HttpOnly SameSite=Strict cookie sk_phone
+    await writeFile(
+      path.join(missingPhoneDir, 'index.html'),
+      '<!doctype html><title>Phone</title>'
+    )
+    await writeFile(path.join(missingPhoneDir, 'app.js'), 'console.log("ok")')
+    await writeFile(path.join(missingPhoneDir, 'app.css'), 'body{}')
+
+    const mRes = await fetch(
+      `${ctx.baseUrl}/m?t=${encodeURIComponent(phoneToken)}`
+    )
+    assert.equal(mRes.status, 200)
+    assert.match(mRes.headers.get('content-type') || '', /text\/html/)
+    const setCookie = mRes.headers.get('set-cookie') || ''
+    assert.match(setCookie, new RegExp(`sk_phone=${phoneToken}`))
+    assert.match(setCookie, /HttpOnly/i)
+    assert.match(setCookie, /SameSite=Strict/i)
+
+    // Cookie authenticates /m/app.js, /m/app.css, and /api/phone/state without ?t=
+    const cookieHeader = { Cookie: `sk_phone=${phoneToken}` }
+    const jsRes = await fetch(`${ctx.baseUrl}/m/app.js`, {
+      headers: cookieHeader
+    })
+    assert.equal(jsRes.status, 200)
+    assert.equal(await jsRes.text(), 'console.log("ok")')
+
+    const cssRes = await fetch(`${ctx.baseUrl}/m/app.css`, {
+      headers: cookieHeader
+    })
+    assert.equal(cssRes.status, 200)
+    assert.equal(await cssRes.text(), 'body{}')
+
+    const stateByCookie = await fetch(`${ctx.baseUrl}/api/phone/state`, {
+      headers: cookieHeader
+    })
+    assert.equal(stateByCookie.status, 200)
+
+    // Rotating phone token by deleting phone-token invalidates old token
+    await rm(path.join(ctx.dataDir, 'phone-token'))
+    const rotatedLinkRes = await fetch(`${ctx.baseUrl}/api/phone/link`, {
+      headers: bearerHeaders
+    })
+    const { url: rotatedUrl } = await rotatedLinkRes.json()
+    const rotatedToken = new URL(rotatedUrl).searchParams.get('t')
+    assert.ok(rotatedToken && rotatedToken !== phoneToken)
+    assert.equal(
+      (
+        await fetch(
+          `${ctx.baseUrl}/api/phone/state?t=${encodeURIComponent(phoneToken)}`
+        )
+      ).status,
+      401
+    )
+    assert.equal(
+      (
+        await fetch(
+          `${ctx.baseUrl}/api/phone/state?t=${encodeURIComponent(rotatedToken)}`
+        )
+      ).status,
+      200
+    )
+  } finally {
+    await rm(missingPhoneDir, { recursive: true, force: true })
+    await ctx.close()
+  }
+})
+
+test('walkthrough hub cache: english-map merge (union, incoming wins), 404, 5MB limit, and key validation', async () => {
+  const ctx = await startTestServer()
+  const headers = {
+    Authorization: `Bearer ${ctx.token}`,
+    'Content-Type': 'application/json'
+  }
+  const url = 'https://seiya-saiga.com/game/hook/happyweekend.html'
+  const key = sha1(url)
+
+  try {
+    // Missing -> 404
+    assert.equal(
+      (await fetch(`${ctx.baseUrl}/api/walkthroughs/${key}`, { headers }))
+        .status,
+      404
+    )
+
+    // Key validation: reject uppercase, short, non-hex, traversal
+    for (const badKey of [
+      key.toUpperCase(),
+      'abc123',
+      'z'.repeat(40),
+      encodeURIComponent('../evil')
+    ]) {
+      const res = await fetch(`${ctx.baseUrl}/api/walkthroughs/${badKey}`, {
+        headers
+      })
+      assert.equal(
+        res.status,
+        400,
+        `expected 400 for walkthrough key ${badKey}`
+      )
+    }
+
+    // PUT #1
+    const baseWt = {
+      source: 'seiya-saiga',
+      title: 'Happy Weekend',
+      url,
+      routes: [
+        {
+          name: 'Yuki',
+          image: '',
+          steps: [
+            {
+              kind: 'choice',
+              text: 'Talk to Yuki',
+              hint: '',
+              image: '',
+              spoiler: false
+            }
+          ]
+        }
+      ],
+      translated: true,
+      english: { 椎名雪: 'Yuki (old)', 陽向: 'Hinata' }
+    }
+    const put1 = await fetch(`${ctx.baseUrl}/api/walkthroughs/${key}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(baseWt)
+    })
+    assert.equal(put1.status, 204)
+
+    // PUT #2 from another device: incoming wins on overlapping key, union preserves others
+    const put2 = await fetch(`${ctx.baseUrl}/api/walkthroughs/${key}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        ...baseWt,
+        english: { 椎名雪: 'Shiina Yuki', 一緒に帰る: 'Walk home together' }
+      })
+    })
+    assert.equal(put2.status, 204)
+
+    const gotRes = await fetch(`${ctx.baseUrl}/api/walkthroughs/${key}`, {
+      headers
+    })
+    assert.equal(gotRes.status, 200)
+    const got = await gotRes.json()
+    assert.deepEqual(got.english, {
+      椎名雪: 'Shiina Yuki',
+      陽向: 'Hinata',
+      一緒に帰る: 'Walk home together'
+    })
+
+    // Oversized body (> 5 MB) rejected with 413
+    const huge = JSON.stringify({
+      ...baseWt,
+      title: 'x'.repeat(5 * 1024 * 1024 + 1024)
+    })
+    const tooBig = await fetch(`${ctx.baseUrl}/api/walkthroughs/${key}`, {
+      method: 'PUT',
+      headers,
+      body: huge
+    })
+    assert.equal(tooBig.status, 413)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('walkthrough hub progress LWW, phone mutations, and gameKey validation', async () => {
+  const ctx = await startTestServer()
+  const bearerHeaders = {
+    Authorization: `Bearer ${ctx.token}`,
+    'Content-Type': 'application/json'
+  }
+  const url = 'https://seiya-saiga.com/game/hook/happyweekend.html'
+
+  try {
+    // Reject bad game keys
+    for (const badGameKey of [
+      encodeURIComponent('../evil'),
+      encodeURIComponent('.hidden'),
+      encodeURIComponent('a/b'),
+      encodeURIComponent('foo..bar')
+    ]) {
+      const res = await fetch(
+        `${ctx.baseUrl}/api/walkthrough-progress/${badGameKey}`,
+        { headers: bearerHeaders }
+      )
+      assert.equal(res.status, 400, `expected 400 for gameKey ${badGameKey}`)
+    }
+
+    // Valid colon & dotted gameKey works safely on disk
+    const gameKey = 'sideload:my.dotted.app'
+    const encodedKey = encodeURIComponent(gameKey)
+    assert.equal(
+      (
+        await fetch(`${ctx.baseUrl}/api/walkthrough-progress/${encodedKey}`, {
+          headers: bearerHeaders
+        })
+      ).status,
+      404
+    )
+
+    // Initial PUT at T2
+    const putT2 = await fetch(
+      `${ctx.baseUrl}/api/walkthrough-progress/${encodedKey}`,
+      {
+        method: 'PUT',
+        headers: bearerHeaders,
+        body: JSON.stringify({
+          url,
+          checked: ['0:0:deadbeef'],
+          currentRoute: 0,
+          updatedAt: '2026-06-01T12:00:00.000Z'
+        })
+      }
+    )
+    assert.equal(putT2.status, 200)
+    const bodyT2 = await putT2.json()
+    assert.deepEqual(bodyT2.checked, ['0:0:deadbeef'])
+    assert.equal(bodyT2.currentRoute, 0)
+
+    // Stale PUT at T1 loses LWW and returns T2
+    const putT1 = await fetch(
+      `${ctx.baseUrl}/api/walkthrough-progress/${encodedKey}`,
+      {
+        method: 'PUT',
+        headers: bearerHeaders,
+        body: JSON.stringify({
+          url,
+          checked: ['0:9:11111111'],
+          currentRoute: 2,
+          updatedAt: '2026-06-01T11:00:00.000Z'
+        })
+      }
+    )
+    assert.equal(putT1.status, 200)
+    const bodyT1 = await putT1.json()
+    assert.deepEqual(bodyT1.checked, ['0:0:deadbeef'])
+    assert.equal(bodyT1.updatedAt, '2026-06-01T12:00:00.000Z')
+
+    // Newer PUT at T3 wins LWW
+    const putT3 = await fetch(
+      `${ctx.baseUrl}/api/walkthrough-progress/${encodedKey}`,
+      {
+        method: 'PUT',
+        headers: bearerHeaders,
+        body: JSON.stringify({
+          url,
+          checked: ['0:0:deadbeef', '0:1:cafebabe'],
+          currentRoute: 1,
+          updatedAt: '2026-06-01T13:00:00.000Z'
+        })
+      }
+    )
+    assert.equal(putT3.status, 200)
+    const bodyT3 = await putT3.json()
+    assert.deepEqual(bodyT3.checked, ['0:0:deadbeef', '0:1:cafebabe'])
+    assert.equal(bodyT3.currentRoute, 1)
+
+    // Phone progress & route mutations via phone token
+    const { url: phoneUrl } = await (
+      await fetch(`${ctx.baseUrl}/api/phone/link`, { headers: bearerHeaders })
+    ).json()
+    const phoneToken = new URL(phoneUrl).searchParams.get('t')
+
+    const phoneCheck = await fetch(
+      `${ctx.baseUrl}/api/phone/progress?t=${encodeURIComponent(phoneToken)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          gameKey,
+          url,
+          stepId: '1:0:abcdef01',
+          checked: true
+        })
+      }
+    )
+    assert.equal(phoneCheck.status, 200)
+    const afterPhoneCheck = await phoneCheck.json()
+    assert.deepEqual(afterPhoneCheck.checked, [
+      '0:0:deadbeef',
+      '0:1:cafebabe',
+      '1:0:abcdef01'
+    ])
+    assert.equal(afterPhoneCheck.currentRoute, 1)
+
+    const phoneUncheck = await fetch(
+      `${ctx.baseUrl}/api/phone/progress?t=${encodeURIComponent(phoneToken)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          gameKey,
+          url,
+          stepId: '0:0:deadbeef',
+          checked: false
+        })
+      }
+    )
+    assert.equal(phoneUncheck.status, 200)
+    assert.deepEqual((await phoneUncheck.json()).checked, [
+      '0:1:cafebabe',
+      '1:0:abcdef01'
+    ])
+
+    const phoneRoute = await fetch(
+      `${ctx.baseUrl}/api/phone/route?t=${encodeURIComponent(phoneToken)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gameKey, url, currentRoute: 2 })
+      }
+    )
+    assert.equal(phoneRoute.status, 200)
+    const afterRoute = await phoneRoute.json()
+    assert.equal(afterRoute.currentRoute, 2)
+    assert.deepEqual(afterRoute.checked, ['0:1:cafebabe', '1:0:abcdef01'])
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('walkthrough hub now-playing: newest device wins, DELETE falls back, recent capped at 8, phone state resolves active and ?gameKey=', async () => {
+  const ctx = await startTestServer()
+  const headers = {
+    Authorization: `Bearer ${ctx.token}`,
+    'Content-Type': 'application/json'
+  }
+  const wtUrl = 'https://seiya-saiga.com/game/key/clannad.html'
+  const wtKey = sha1(wtUrl)
+
+  try {
+    // Store a walkthrough and progress for game-1
+    await fetch(`${ctx.baseUrl}/api/walkthroughs/${wtKey}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        source: 'seiya-saiga',
+        title: 'CLANNAD',
+        url: wtUrl,
+        routes: [{ name: 'Nagisa', image: '', steps: [] }]
+      })
+    })
+    await fetch(`${ctx.baseUrl}/api/walkthrough-progress/sk-clannad-0001`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        url: wtUrl,
+        checked: ['0:0:12345678'],
+        currentRoute: 0,
+        updatedAt: '2026-06-01T10:00:00.000Z'
+      })
+    })
+
+    // Device A starts earlier
+    const putA = await fetch(`${ctx.baseUrl}/api/now-playing`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        gameKey: 'sk-clannad-0001',
+        title: 'CLANNAD',
+        coverUrl: 'https://t.vndb.org/cv/clannad.jpg',
+        walkthroughKey: wtKey,
+        routeText: 'Nagisa',
+        routeIndex: 0,
+        device: 'demiurge',
+        startedAt: '2026-06-01T10:00:00.000Z'
+      })
+    })
+    assert.equal(putA.status, 204)
+
+    // Device B starts newer -> Device B wins active
+    const putB = await fetch(`${ctx.baseUrl}/api/now-playing`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        gameKey: 'sideload:saya',
+        title: 'Saya no Uta',
+        walkthroughKey: null,
+        routeText: null,
+        routeIndex: null,
+        device: 'kagari',
+        startedAt: '2026-06-01T11:00:00.000Z'
+      })
+    })
+    assert.equal(putB.status, 204)
+
+    const np1 = await (
+      await fetch(`${ctx.baseUrl}/api/now-playing`, { headers })
+    ).json()
+    assert.equal(np1.active.device, 'kagari')
+    assert.equal(np1.active.gameKey, 'sideload:saya')
+    assert.equal(np1.recent.length, 2)
+    assert.equal(np1.recent[0].gameKey, 'sideload:saya')
+
+    // Phone state with ?gameKey=sk-clannad-0001 browses recent game's walkthrough + progress
+    const { url: phoneUrl } = await (
+      await fetch(`${ctx.baseUrl}/api/phone/link`, { headers })
+    ).json()
+    const phoneToken = new URL(phoneUrl).searchParams.get('t')
+
+    const browseState = await (
+      await fetch(
+        `${ctx.baseUrl}/api/phone/state?t=${encodeURIComponent(phoneToken)}&gameKey=sk-clannad-0001`
+      )
+    ).json()
+    assert.equal(browseState.active.gameKey, 'sideload:saya')
+    assert.equal(browseState.walkthrough.title, 'CLANNAD')
+    assert.deepEqual(browseState.progress.checked, ['0:0:12345678'])
+
+    // DELETE kagari -> active falls back to demiurge
+    const delB = await fetch(`${ctx.baseUrl}/api/now-playing?device=kagari`, {
+      method: 'DELETE',
+      headers
+    })
+    assert.equal(delB.status, 204)
+
+    const activeState = await (
+      await fetch(
+        `${ctx.baseUrl}/api/phone/state?t=${encodeURIComponent(phoneToken)}`
+      )
+    ).json()
+    assert.equal(activeState.active.device, 'demiurge')
+    assert.equal(activeState.walkthrough.title, 'CLANNAD')
+    assert.deepEqual(activeState.progress.checked, ['0:0:12345678'])
+
+    // Push 10 distinct games -> recent list capped at 8
+    for (let i = 1; i <= 10; i += 1) {
+      await fetch(`${ctx.baseUrl}/api/now-playing`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          gameKey: `sideload:game-${i}`,
+          title: `Game ${i}`,
+          device: 'demiurge',
+          startedAt: `2026-06-01T12:${String(i).padStart(2, '0')}:00.000Z`
+        })
+      })
+    }
+    const npRecent = await (
+      await fetch(`${ctx.baseUrl}/api/now-playing`, { headers })
+    ).json()
+    assert.equal(npRecent.recent.length, 8)
+    assert.equal(npRecent.recent[0].gameKey, 'sideload:game-10')
+    assert.equal(npRecent.recent[7].gameKey, 'sideload:game-3')
+
+    // Stop last session -> active becomes null
+    await fetch(`${ctx.baseUrl}/api/now-playing?device=demiurge`, {
+      method: 'DELETE',
+      headers
+    })
+    const npEmpty = await (
+      await fetch(`${ctx.baseUrl}/api/now-playing`, { headers })
+    ).json()
+    assert.equal(npEmpty.active, null)
+    assert.equal(npEmpty.recent.length, 8)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('walkthrough hub SSE emits initial state, updates on progress change, and cleans up on disconnect', async () => {
+  const ctx = await startTestServer({ ssePingMs: 60_000 })
+  const headers = {
+    Authorization: `Bearer ${ctx.token}`,
+    'Content-Type': 'application/json'
+  }
+  const gameKey = 'sk-sse-game'
+  const wtUrl = 'https://seiya-saiga.com/game/test/sse.html'
+  const wtKey = sha1(wtUrl)
+
+  const controller = new AbortController()
+  try {
+    await fetch(`${ctx.baseUrl}/api/now-playing`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        gameKey,
+        title: 'SSE Game',
+        walkthroughKey: wtKey,
+        device: 'demiurge',
+        startedAt: '2026-06-01T10:00:00.000Z'
+      })
+    })
+
+    const { url: phoneUrl } = await (
+      await fetch(`${ctx.baseUrl}/api/phone/link`, { headers })
+    ).json()
+    const phoneToken = new URL(phoneUrl).searchParams.get('t')
+
+    const sseRes = await fetch(
+      `${ctx.baseUrl}/api/phone/events?t=${encodeURIComponent(phoneToken)}`,
+      { signal: controller.signal }
+    )
+    assert.equal(sseRes.status, 200)
+    assert.match(sseRes.headers.get('content-type') || '', /text\/event-stream/)
+
+    const reader = sseRes.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+
+    async function nextEvent() {
+      while (true) {
+        const idx = buffer.indexOf('\n\n')
+        if (idx !== -1) {
+          const block = buffer.slice(0, idx)
+          buffer = buffer.slice(idx + 2)
+          let event = 'message'
+          let data = ''
+          for (const line of block.split('\n')) {
+            if (line.startsWith('event:')) event = line.slice(6).trim()
+            if (line.startsWith('data:')) data += line.slice(5).trim()
+          }
+          return { event, data: data ? JSON.parse(data) : null }
+        }
+        const { value, done } = await reader.read()
+        if (done) throw new Error('SSE stream ended unexpectedly')
+        buffer += decoder.decode(value, { stream: true })
+      }
+    }
+
+    // 1) Initial state event on connect
+    const ev1 = await nextEvent()
+    assert.equal(ev1.event, 'state')
+    assert.equal(ev1.data.active.gameKey, gameKey)
+    assert.equal(ev1.data.progress, null)
+
+    // 2) Update progress -> SSE emits updated state
+    await fetch(`${ctx.baseUrl}/api/walkthrough-progress/${gameKey}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        url: wtUrl,
+        checked: ['0:0:aabbccdd'],
+        currentRoute: 0,
+        updatedAt: '2026-06-01T10:05:00.000Z'
+      })
+    })
+
+    const ev2 = await nextEvent()
+    assert.equal(ev2.event, 'state')
+    assert.deepEqual(ev2.data.progress.checked, ['0:0:aabbccdd'])
+    assert.equal(ev2.data.progress.currentRoute, 0)
+
+    // 3) Phone progress POST -> SSE emits updated state
+    await fetch(
+      `${ctx.baseUrl}/api/phone/progress?t=${encodeURIComponent(phoneToken)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          gameKey,
+          url: wtUrl,
+          stepId: '0:1:11223344',
+          checked: true
+        })
+      }
+    )
+
+    const ev3 = await nextEvent()
+    assert.equal(ev3.event, 'state')
+    assert.deepEqual(ev3.data.progress.checked, [
+      '0:0:aabbccdd',
+      '0:1:11223344'
+    ])
+
+    // Disconnect client cleanly
+    controller.abort()
+    await reader.cancel().catch(() => {})
+  } finally {
+    controller.abort()
     await ctx.close()
   }
 })

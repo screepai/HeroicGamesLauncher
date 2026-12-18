@@ -32,6 +32,19 @@
   flex-wrap: wrap;
 }
 
+/* In the narrow side column a long label ("Sync local files to Shorekeeper")
+   must wrap inside the panel instead of running past its edge. */
+.shorekeeperPanel__actions > .Button {
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  text-align: start;
+  height: auto;
+  min-height: 36px;
+  padding-block: var(--space-2xs);
+  line-height: 1.2;
+}
+
 .shorekeeperPanel__extractBox {
   display: flex;
   flex-direction: column;
@@ -83,4 +96,51 @@
 /* Keep the always-mounted live region from adding an empty flex gap. */
 .shorekeeperPanel__meta:empty {
   margin-top: calc(var(--space-md) * -1);
+}
+
+/* Status lines: last played, save sync and save folder */
+
+.shorekeeperPanel__info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3xs);
+  min-width: 0;
+}
+
+.shorekeeperPanel__infoLine {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--text-neutral-muted);
+  overflow-wrap: anywhere;
+}
+
+.shorekeeperPanel__saves {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3xs) var(--space-xs);
+}
+
+.shorekeeperPanel__savesLabel {
+  color: var(--text-neutral-muted);
+}
+
+.shorekeeperPanel__path {
+  min-width: 0;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--text-xs);
+  color: var(--text-neutral);
+  overflow-wrap: anywhere;
+}
+
+.shorekeeperPanel__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

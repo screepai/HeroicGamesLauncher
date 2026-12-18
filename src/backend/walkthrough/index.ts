@@ -21,6 +21,11 @@ import type {
   WalkthroughSelectResult,
   WalkthroughSource
 } from 'common/types/walkthrough'
+import {
+  fetchWalkthroughFromHub,
+  notifyNowPlayingWalkthroughChanged,
+  pushWalkthroughToHub
+} from 'backend/shorekeeper/walkthroughHub'
 import { fetchHtml } from './http'
 import { fetchNookIndex, fetchNookPage, isNookUrl } from './nook'
 import {
@@ -289,6 +294,24 @@ export async function loadWalkthrough(
       return { ok: true, walkthrough: toWalkthrough(previous) }
     }
 
+    if (!options.refresh) {
+      const fromHub = await fetchWalkthroughFromHub(trimmedUrl)
+      if (fromHub) {
+        const hubSaved: CachedWalkthrough = {
+          url: trimmedUrl,
+          source: fromHub.source,
+          title: fromHub.title || options.title || trimmedUrl,
+          fetchedAt: Date.now(),
+          routes: fromHub.routes,
+          english: fromHub.english ? { ...fromHub.english } : {},
+          translated:
+            fromHub.source === 'nookgaming' ? true : Boolean(fromHub.translated)
+        }
+        store.set(key, hubSaved)
+        return { ok: true, walkthrough: toWalkthrough(hubSaved) }
+      }
+    }
+
     const source = sourceOfUrl(trimmedUrl)
     const indexedEntry = findEntryInCachedIndexes(trimmedUrl)
     let title = options.title ?? indexedEntry?.title ?? previous?.title
@@ -326,7 +349,9 @@ export async function loadWalkthrough(
     }
     store.set(key, saved)
 
-    return { ok: true, walkthrough: toWalkthrough(saved) }
+    const walkthrough = toWalkthrough(saved)
+    void pushWalkthroughToHub(walkthrough)
+    return { ok: true, walkthrough }
   } catch (error) {
     return {
       ok: false,
@@ -375,6 +400,7 @@ export async function selectWalkthrough(
 
     if (url === null) {
       store.delete(key)
+      notifyNowPlayingWalkthroughChanged(appName, runner, null)
       return { ok: true, selected: null }
     }
 
@@ -390,6 +416,7 @@ export async function selectWalkthrough(
       url: trimmedUrl
     }
     store.set(key, selected)
+    notifyNowPlayingWalkthroughChanged(appName, runner, trimmedUrl)
 
     const loaded = await loadWalkthrough(trimmedUrl, {
       title: indexed?.title
@@ -529,7 +556,9 @@ async function runTranslation(url: string): Promise<WalkthroughResult> {
   }
   store.set(key, updated)
 
-  return { ok: true, walkthrough: toWalkthrough(updated, true) }
+  const walkthrough = toWalkthrough(updated, true)
+  void pushWalkthroughToHub(walkthrough)
+  return { ok: true, walkthrough }
 }
 
 export async function translateWalkthrough(

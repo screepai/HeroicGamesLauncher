@@ -283,6 +283,7 @@
         "dlcs": "DLC's",
         "downloadSize": "Download Size",
         "extra_info": "Extra",
+        "files": "Files",
         "firstPlayed": "First played",
         "getting-download-size": "Getting download size",
         "getting-install-size": "Getting install size",
@@ -312,6 +313,112 @@
     "gamecard": {
         "moving": "Moving",
         "repairing": "Repairing"
+    },
+    "gameFiles": {
+        "applied": "Applied to this PC too. {{what}}",
+        "applying": "Copying the same files to this PC…",
+        "applyToLocal": "Apply to this PC too",
+        "backToTop": "Back to the top",
+        "cancel": "Cancel",
+        "col": {
+            "actions": "Actions",
+            "modified": "Modified",
+            "name": "Name",
+            "size": "Size"
+        },
+        "copied": {
+            "replaced_one": "Copied {{count}} file · replaced {{replaced}}",
+            "replaced_other": "Copied {{count}} files · replaced {{replaced}}"
+        },
+        "copied_one": "Copied {{count}} file",
+        "copied_other": "Copied {{count}} files",
+        "copying": "Copying into “{{folder}}”…",
+        "copyProgress": "Copy progress",
+        "created": "Created folder “{{name}}”",
+        "crumbs": "Folder path",
+        "dismiss": "Dismiss",
+        "drop": {
+            "inFolder": "Folder: {{folder}}",
+            "local": "Drop to copy into “{{folder}}”",
+            "nas": "Drop to copy into the Shorekeeper copy — future installs get it too"
+        },
+        "dropUnreadable": "Couldn’t read what was dropped. Try dragging files from a folder.",
+        "empty": {
+            "description": "Drag patch files here to copy them in.",
+            "title": "This folder is empty"
+        },
+        "history": {
+            "count_one": "{{count}} changes",
+            "count_other": "{{count}} changes"
+        },
+        "list": {
+            "label": "Files"
+        },
+        "menu": {
+            "label": "File actions",
+            "move": "Move to…",
+            "moveMany_one": "Move {{count}} items to…",
+            "moveMany_other": "Move {{count}} items to…",
+            "open": "Open",
+            "rename": "Rename",
+            "show": "Show in file manager"
+        },
+        "move": {
+            "alreadyHere": "It’s already in this folder. Pick another one.",
+            "folders": "Folders",
+            "here": "Move here",
+            "into": "Move into “{{name}}”",
+            "noFolders": "No folders in here.",
+            "titleMany_one": "Move {{count}} items to…",
+            "titleMany_other": "Move {{count}} items to…",
+            "titleOne": "Move “{{name}}” to…",
+            "up": "Up one folder"
+        },
+        "moved": {
+            "many_one": "Moved {{count}} item into “{{dest}}”",
+            "many_other": "Moved {{count}} items into “{{dest}}”",
+            "one": "Moved “{{name}}” into “{{dest}}”"
+        },
+        "name": {
+            "dots": "“.” and “..” can’t be used as names.",
+            "empty": "Type a name.",
+            "exists": "Something with that name is already here.",
+            "invalid": "Names can’t contain / or \\.",
+            "tooLong": "That name is too long."
+        },
+        "newFolder": "New folder",
+        "openFileManager": "Open in file manager",
+        "progress": "{{done}} of {{total}}",
+        "reason": {
+            "nasChecking": "Checking Shorekeeper…",
+            "nasUnreachable": "Shorekeeper isn’t reachable",
+            "notInstalled": "Not installed"
+        },
+        "rename": {
+            "label": "New name for {{name}}"
+        },
+        "renamed": "Renamed “{{from}}” to “{{to}}”",
+        "retry": "Try again",
+        "root": {
+            "local": "Game folder",
+            "nas": "Shorekeeper copy"
+        },
+        "row": {
+            "menu": "Actions for {{name}}"
+        },
+        "runningNotice": "Close the game to change its files",
+        "source": {
+            "label": "Which copy to show",
+            "local": "This PC",
+            "nas": "Shorekeeper"
+        },
+        "title": "Game files",
+        "truncated": "Showing the first 5000 items",
+        "unavailable": {
+            "title": "This copy isn’t available"
+        },
+        "undo": "Undo",
+        "undone": "Undone. Everything is back as it was."
     },
     "generic": {
         "error": "Unknown error",
@@ -958,15 +1065,42 @@
             "generic": "Something went wrong. Try again.",
             "title": "Could not load the guide"
         },
+        "follow-game": "Follow game",
+        "following": "Following the game",
         "loading": "Looking for a walkthrough…",
+        "mark-done": "Mark as done",
+        "next": "Next",
         "no-routes": "This guide has no routes to show.",
         "none-selected": "No guide is set for this game. Search below to pick one.",
         "not-found": "We couldn't find a walkthrough for this game. Try searching for it by title.",
         "open-original": "Open original page",
+        "phone": {
+            "copied": "Copied",
+            "copy": "Copy",
+            "copy-failed": "Could not copy automatically. The link is selected, press Ctrl+C.",
+            "hint": "Your phone must reach Shorekeeper (same Wi-Fi or Tailscale).",
+            "link-label": "Link",
+            "open": "Open on phone",
+            "qr-title": "QR code for the Shorekeeper phone page",
+            "title": "Open on your phone"
+        },
+        "progress": "{{done}} / {{total}} done",
+        "progress-label": "Route progress",
+        "progress-load-failed": "Couldn't load your saved progress. Ticks may not be saved.",
         "refresh": "Refresh",
+        "reset": "Reset progress",
+        "reset-body": "This clears every ticked step in this guide, on all routes and on your phone. It cannot be undone.",
+        "reset-cancel": "Cancel",
+        "reset-confirm": "Reset progress",
+        "reset-failed": "Couldn't reset your progress. Nothing was changed.",
+        "reset-title": "Reset progress?",
         "retry": "Retry",
         "reveal-spoiler": "Reveal spoiler",
         "reveal-spoiler-title": "Click to reveal",
+        "route-pinned": "Route pinned",
+        "route-save-failed": "Couldn't change the route. It was undone, try again.",
+        "routes": "Routes",
+        "save-failed": "Couldn't save that change. It was undone, try again.",
         "search": {
             "label": "Search for a guide",
             "no-results": "No guides found.",

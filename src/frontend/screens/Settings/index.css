@@ -514,6 +514,22 @@ a {
   grid-template-columns: minmax(0, 1fr) minmax(0, 120px);
 }
 
+/* In a narrow window the label column collapses next to a 200px+ select,
+   so stack the label (and description) above the control instead. */
+@container main-content (max-width: 720px) {
+  .SettingsCard .selectFieldWrapper,
+  .SettingsCard .selectFieldWrapper.small,
+  .SettingsCard .selectFieldWrapper.smaller {
+    grid-template-areas: 'label' 'select';
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-2xs);
+  }
+
+  .SettingsCard .selectFieldWrapper:has(.selectFieldWrapper__description) {
+    grid-template-areas: 'label' 'description' 'select';
+  }
+}
+
 .SettingsCard .Field > label:not(.SettingRow__label),
 .SettingsCard .textInputFieldWrapper > label {
   display: flex;

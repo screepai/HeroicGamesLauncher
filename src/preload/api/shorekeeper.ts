@@ -23,6 +23,8 @@ export const shorekeeper = {
   deleteBackup: makeHandlerInvoker('shorekeeper.deleteBackup'),
   getGameStatus: makeHandlerInvoker('shorekeeper.getGameStatus'),
   getOffloadCandidates: makeHandlerInvoker('shorekeeper.getOffloadCandidates'),
+  getSaveFolderInfo: makeHandlerInvoker('shorekeeper.getSaveFolderInfo'),
+  getPhoneLink: makeHandlerInvoker('shorekeeper.getPhoneLink'),
   offloadGame: makeHandlerInvoker('shorekeeper.offloadGame'),
   onOffloadProgress: frontendListenerSlot('shorekeeper.offloadProgress'),
   getVndbListAvailability: makeHandlerInvoker('shorekeeper.getVndbListAvailability'),

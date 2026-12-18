@@ -3,6 +3,11 @@
 import { join } from 'node:path'
 import Store from 'electron-store'
 import { userDataPath } from 'backend/constants/paths'
+import {
+  compareHubTimestamps,
+  fetchProgressFromHub,
+  pushProgressToHub
+} from 'backend/shorekeeper/walkthroughHub'
 import type { Runner } from 'common/types'
 import { getVndbMatchKey } from 'common/vndb'
 import type { WalkthroughProgress } from 'common/walkthroughProgress'
@@ -84,7 +89,7 @@ function writeAllEntries(entries: ProgressEntries): void {
   getProgressStore().set('entries', entries)
 }
 
-export function getWalkthroughProgress(
+function readLocalWalkthroughProgress(
   appName: string,
   runner: Runner,
   url: string
@@ -98,6 +103,66 @@ export function getWalkthroughProgress(
   return cloneProgress(entries[gameKey]?.[trimmedUrl])
 }
 
+function writeLocalWalkthroughProgress(
+  appName: string,
+  runner: Runner,
+  trimmedUrl: string,
+  progress: WalkthroughProgress
+): void {
+  const gameKey = getVndbMatchKey({ appName, runner })
+  const entries = readAllEntries()
+  const gameEntries = { ...(entries[gameKey] ?? {}) }
+  gameEntries[trimmedUrl] = cloneProgress(progress)
+  writeAllEntries({ ...entries, [gameKey]: gameEntries })
+}
+
+export async function getWalkthroughProgress(
+  appName: string,
+  runner: Runner,
+  url: string
+): Promise<WalkthroughProgress> {
+  const trimmedUrl = url.trim()
+  if (!trimmedUrl) {
+    return emptyProgress()
+  }
+
+  const local = readLocalWalkthroughProgress(appName, runner, trimmedUrl)
+  const remoteResult = await fetchProgressFromHub(appName, runner)
+
+  if (remoteResult.status === 'unavailable') {
+    return local
+  }
+
+  if (remoteResult.status === 'not_found') {
+    if (local.updatedAt) {
+      void pushProgressToHub(appName, runner, trimmedUrl, local)
+    }
+    return local
+  }
+
+  const remote = remoteResult.progress
+  if (remote.url === trimmedUrl) {
+    const cmp = compareHubTimestamps(remote.updatedAt, local.updatedAt)
+    if (cmp > 0) {
+      const merged = cloneProgress(remote)
+      writeLocalWalkthroughProgress(appName, runner, trimmedUrl, merged)
+      return cloneProgress(merged)
+    }
+    if (cmp < 0) {
+      void pushProgressToHub(appName, runner, trimmedUrl, local)
+    }
+    return local
+  }
+
+  if (
+    local.updatedAt &&
+    compareHubTimestamps(local.updatedAt, remote.updatedAt) > 0
+  ) {
+    void pushProgressToHub(appName, runner, trimmedUrl, local)
+  }
+  return local
+}
+
 export function setWalkthroughStepChecked(
   appName: string,
   runner: Runner,
@@ -108,7 +173,7 @@ export function setWalkthroughStepChecked(
   const trimmedUrl = url.trim()
   const trimmedId = id.trim()
   if (!trimmedUrl || !trimmedId) {
-    return getWalkthroughProgress(appName, runner, url)
+    return readLocalWalkthroughProgress(appName, runner, url)
   }
 
   const gameKey = getVndbMatchKey({ appName, runner })
@@ -131,6 +196,7 @@ export function setWalkthroughStepChecked(
 
   gameEntries[trimmedUrl] = updated
   writeAllEntries({ ...entries, [gameKey]: gameEntries })
+  void pushProgressToHub(appName, runner, trimmedUrl, updated)
   return cloneProgress(updated)
 }
 
@@ -165,6 +231,7 @@ export function setWalkthroughCurrentRoute(
 
   gameEntries[trimmedUrl] = updated
   writeAllEntries({ ...entries, [gameKey]: gameEntries })
+  void pushProgressToHub(appName, runner, trimmedUrl, updated)
   return cloneProgress(updated)
 }
 
@@ -193,5 +260,7 @@ export function resetWalkthroughProgress(
     writeAllEntries(nextEntries)
   }
 
-  return emptyProgress(new Date().toISOString())
+  const cleared = emptyProgress(new Date().toISOString())
+  void pushProgressToHub(appName, runner, trimmedUrl, cleared)
+  return cleared
 }

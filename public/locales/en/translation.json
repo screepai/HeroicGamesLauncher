@@ -1817,8 +1817,29 @@
         "local-library-sync-path": "Watched local library folder",
         "local-library-sync-path-help": "New top-level folders will prompt you to add a game. Existing folders are ignored.",
         "local-library-sync-path-placeholder": "Select a folder to watch for new games...",
+        "locale-emulator-hint-official": "Heroic will download the official release and share it with your other devices through Shorekeeper.",
         "locale-emulator-path": "Locale Emulator executable",
         "locale-emulator-path-placeholder": "Select Locale Emulator executable...",
+        "locale-emulator-progress": "Locale Emulator setup progress",
+        "locale-emulator-progress-detail": "{{done}} of {{total}} · {{current}}",
+        "locale-emulator-progress-start": "Looking for Locale Emulator…",
+        "locale-emulator-ready": "Locale Emulator is ready: {{path}}",
+        "locale-emulator-set-up": "Set up automatically",
+        "locale-emulator-setting-up": "Setting up…",
+        "locale-emulator-status": {
+            "checking": "Checking…",
+            "existing": "{{name}} · your own copy",
+            "name": "Locale Emulator {{version}}",
+            "nameNoVersion": "Locale Emulator",
+            "notSetUp": "Not set up",
+            "official": "{{name}} · downloaded from the official release",
+            "shorekeeper": "{{name}} · set up from Shorekeeper"
+        },
+        "locale-emulator-unavailable": {
+            "noCopy": "Shorekeeper does not have a copy of Locale Emulator yet.",
+            "notConfigured": "Shorekeeper is not set up, so there is no shared copy to use.",
+            "notWindows": "Locale Emulator is only available on Windows."
+        },
         "log": {
             "descriptiveNames": {
                 "game-log": "Game log of {{gameTitle}}",
@@ -2355,6 +2376,9 @@
             "unauthorized": "Shorekeeper rejected the bearer token. Paste the current token from the server in Settings.",
             "unreachable": "Could not reach the Shorekeeper server. Check that it is running and that the server URL in Settings is correct."
         },
+        "install": {
+            "failed": "The download did not complete."
+        },
         "mode": {
             "cached": "Cached locally",
             "nasDirect": "Direct play (NAS)",
@@ -2365,6 +2389,65 @@
             "saveAutoDetected": "Auto-detected save folder and synced to Shorekeeper: {{path}}",
             "saveConflict": "Save conflict with Shorekeeper. Open the game page to choose local or server saves.",
             "saveError": "Shorekeeper save sync failed (local save is safe): {{error}}"
+        },
+        "offload": {
+            "button": "Free up space",
+            "buttonHint": "Move finished visual novels to Shorekeeper to free disk space",
+            "confirmClose": "A game is being moved right now. It will finish safely, but the rest will be skipped if you stop.",
+            "empty": "Nothing to free up — no finished VNs installed locally.",
+            "errorAt": "Stopped {{where}}: {{reason}}",
+            "failed": "Failed",
+            "failedAt": {
+                "backingUp": "while backing up saves",
+                "removing": "while removing local files",
+                "syncingSaves": "while syncing saves",
+                "uploading": "while uploading",
+                "verifying": "while verifying the copy"
+            },
+            "free": "Free {{size}}",
+            "freed": "Freed {{size}}",
+            "intro": "Move finished VNs to Shorekeeper. They stay in your library and reinstall in one click.",
+            "keepGoing": "Keep going",
+            "lastPlayed": "Last played {{date}}",
+            "loadError": "Could not check which VNs can be moved. Make sure Shorekeeper is reachable and try again.",
+            "move": "Move to Shorekeeper",
+            "neverPlayed": "Never played",
+            "nothingDeleted": "Nothing was deleted from this PC.",
+            "notOnNas": "Uploaded first",
+            "progressLine": "Moving {{done}} of {{total}}{{step}}",
+            "reason": {
+                "finished": "Finished on VNDB",
+                "stale": "Not played in a while"
+            },
+            "safety": "Before anything is deleted, Heroic uploads and verifies the copy on your NAS, syncs your saves and makes a safety backup.",
+            "saveUnknown": "Save location unknown",
+            "select": "Move {{title}}",
+            "selectAll": "Select all",
+            "selectedCount": "{{selected}} of {{total}} selected",
+            "selectNone": "Select none",
+            "skipped": "Skipped",
+            "step": {
+                "backingUp": "Backing up saves…",
+                "done": "Done",
+                "error": "Failed",
+                "preflight": "Getting ready…",
+                "removing": "Removing local files…",
+                "syncingSaves": "Syncing saves…",
+                "uploading": "Uploading…",
+                "uploadingPercent": "Uploading {{percent}}%",
+                "verifying": "Verifying copy…"
+            },
+            "stopAfter": "Stop after this game",
+            "stopping": "Finishing the current game, then stopping…",
+            "summary": "Freed {{size}}",
+            "summaryDone": "Moved games stay in your library. Install them again from their page whenever you like.",
+            "summaryFailed_one": "Freed {{size}} · {{count}} failed",
+            "summaryFailed_other": "Freed {{size}} · {{count}} failed",
+            "summaryFailedHint": "Check the reason shown on each game that failed. You can try it again later.",
+            "summarySkipped_one": "{{count}} skipped because you stopped early.",
+            "summarySkipped_other": "{{count}} skipped because you stopped early.",
+            "title": "Free up space",
+            "waiting": "Waiting"
         },
         "panel": {
             "autoDetectSaves": "Auto-detect save folder",
@@ -2407,6 +2490,28 @@
             "uploadLocalToServer": "Upload to Shorekeeper",
             "useNas": "Play directly from NAS",
             "useRemote": "Download Shorekeeper copy (backs up local)"
+        },
+        "saves": {
+            "engine-fallback": "Engine",
+            "label": "Saves:",
+            "not-found": "Save folder not found yet — it's detected after you play",
+            "source": {
+                "confirmed": "Confirmed after play",
+                "engine": "Usual {{engine}} folder",
+                "engine-exact": "{{engine}} save rule",
+                "generic": "Common save folder",
+                "profile-scan": "Found in AppData",
+                "user": "Set by you"
+            }
+        },
+        "status": {
+            "engine": "Engine: {{engine}}",
+            "last-played": "Last played on {{device}} · {{time}}",
+            "last-played-device": "Last played on {{device}}",
+            "last-played-time": "Last played {{time}}",
+            "saves-not-synced": "Saves not synced yet",
+            "saves-synced": "Saves synced {{time}}",
+            "this-pc": "this PC"
         },
         "transfer": {
             "cancel": "Cancel transfer",
@@ -2691,6 +2796,29 @@
             "error": "Could not load your reading data."
         },
         "retry": "Retry",
+        "shorekeeper": {
+            "archive": "Archive",
+            "empty": "Everything on your list that's on Shorekeeper is installed.",
+            "error": "Could not check Shorekeeper. Make sure it is reachable and try again.",
+            "install": "Install",
+            "installed": "Installed",
+            "installing": "Installing…",
+            "installingPercent": "Installing {{percent}}%",
+            "installProgress": "Install progress",
+            "installTitle": "Install {{title}}",
+            "label": {
+                "dropped": "Dropped",
+                "finished": "Finished",
+                "other": "Other",
+                "playing": "Playing",
+                "stalled": "Stalled",
+                "wishlist": "Wishlist"
+            },
+            "notLinked": "Link your VNDB account to see which VNs on your list are on Shorekeeper.",
+            "openVndbSettings": "Open VNDB settings",
+            "title": "On your Shorekeeper",
+            "updated": "Updated {{when}}"
+        },
         "sidebar": "VN Hub",
         "stats": {
             "currentStreak": "Current streak",
@@ -2712,8 +2840,11 @@
         "title": "Visual Novel Hub",
         "wrapped": {
             "activeDays": "Active days",
+            "activity": "Activity",
+            "activityChartLabel": "Reading activity chart",
             "all": "All time",
             "bestStreak": "Best streak",
+            "blurNsfw": "Blur NSFW covers",
             "copied": "Copied PNG recap card to clipboard — ready to paste in Discord!",
             "copyDiscord": "Copy PNG for Discord",
             "copyFailed": "Could not copy image to clipboard.",
@@ -2723,14 +2854,16 @@
             "empty": "No reading sessions logged in this period yet.",
             "eyebrow": "Visual Novel Wrapped",
             "month": "This month",
+            "nsfwTag": "NSFW",
             "peakDay": "Peak day: {{date}} ({{duration}})",
+            "perDay": "Per day",
             "periodLabel": "Recap period",
+            "perMonth": "Per month",
             "sessionsCount_one": "{{count}} session logged",
             "sessionsCount_other": "{{count}} sessions logged",
             "streakDays_one": "{{count}}d",
             "streakDays_other": "{{count}}d",
             "timeRead": "Time read",
-            "topVns": "Top Visual Novels",
             "vnsRead": "Visual novels",
             "week": "This week",
             "year": "This year"

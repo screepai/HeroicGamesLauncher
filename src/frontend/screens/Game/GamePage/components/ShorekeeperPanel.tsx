@@ -32,6 +32,7 @@ import {
   useShorekeeperTransfers
 } from 'frontend/state/ShorekeeperTransfers'
 import { describeShorekeeperError } from 'frontend/helpers/shorekeeperErrors'
+import ShorekeeperStatusLines from './ShorekeeperStatusLines'
 import './ShorekeeperPanel.css'
 
 interface Props {
@@ -52,6 +53,7 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
   const [showPushBox, setShowPushBox] = useState(false)
   const [removeLocalAfterPush, setRemoveLocalAfterPush] = useState(false)
   const [cancelPending, setCancelPending] = useState(false)
+  const [statusRefresh, setStatusRefresh] = useState(0)
 
   const appName = gameInfo.app_name
   const progress = useShorekeeperTransfers((state) => state.progress[appName])
@@ -275,6 +277,8 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
       }
     } catch (error) {
       showFailure(error)
+    } finally {
+      setStatusRefresh((count) => count + 1)
     }
   }
 
@@ -323,6 +327,8 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
       }
     } catch (error) {
       showFailure(error)
+    } finally {
+      setStatusRefresh((count) => count + 1)
     }
   }
 
@@ -343,6 +349,13 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
           </Badge>
         )}
       </div>
+
+      {shorekeeperEnabled && (
+        <ShorekeeperStatusLines
+          gameInfo={gameInfo}
+          refreshKey={`${statusRefresh}|${savePath}`}
+        />
+      )}
 
       {(sk || (shorekeeperEnabled && gameInfo.is_installed)) && (
         <div className="shorekeeperPanel__actions">

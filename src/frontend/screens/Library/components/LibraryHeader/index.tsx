@@ -14,6 +14,7 @@ import VndbSyncButton from './VndbSyncButton'
 import BulkGameOptionsDialog from './BulkGameOptionsDialog'
 import BulkGameMigrationDialog from './BulkGameMigrationDialog'
 import BulkShorekeeperSyncDialog from './BulkShorekeeperSyncDialog'
+import OffloadDialog from './OffloadDialog'
 import BulkUninstallDialog, {
   type BulkUninstallAction
 } from './BulkUninstallDialog'
@@ -22,6 +23,7 @@ import {
   CloudUpload,
   FolderOpen,
   CircleMinus,
+  HardDriveUpload,
   SlidersHorizontal,
   Tags,
   Trash2,
@@ -43,6 +45,7 @@ export default memo(function LibraryHeader({
   const enableVndbIntegration = useAppSetting('enableVndbIntegration', true)
   const shorekeeperEnabled = useAppSetting('shorekeeperEnabled', false)
   const [showShorekeeperUpload, setShowShorekeeperUpload] = useState(false)
+  const [showOffload, setShowOffload] = useState(false)
   const {
     selectedGames,
     isSelectingGames,
@@ -86,6 +89,20 @@ export default memo(function LibraryHeader({
               {t('shorekeeper.upload.button', 'Upload to NAS')}
             </Button>
           )}
+          {shorekeeperEnabled && (
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<HardDriveUpload size={16} />}
+              onClick={() => setShowOffload(true)}
+              title={t(
+                'shorekeeper.offload.buttonHint',
+                'Move finished visual novels to Shorekeeper to free disk space'
+              )}
+            >
+              {t('shorekeeper.offload.button', 'Free up space')}
+            </Button>
+          )}
           <ConsoleModeButton data-tour="library-console-mode" />
           <AddGameButton data-tour="library-add-game" />
         </div>
@@ -95,6 +112,7 @@ export default memo(function LibraryHeader({
           onClose={() => setShowShorekeeperUpload(false)}
         />
       )}
+      {showOffload && <OffloadDialog onClose={() => setShowOffload(false)} />}
       {isSelectingGames && (
         <div className="libraryHeaderActions">
           <div className="libraryBulkSelection">

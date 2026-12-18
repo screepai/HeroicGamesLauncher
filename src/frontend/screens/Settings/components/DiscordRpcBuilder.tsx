@@ -640,7 +640,7 @@ export default function DiscordRpcBuilder() {
                     value={button.label}
                     disabled={disabled}
                     maxLength={64}
-                    placeholder="Read on VNDB"
+                    placeholder="Button text"
                     onChange={(value) => updateButton(index, { label: value })}
                   />
                 </div>
@@ -658,7 +658,7 @@ export default function DiscordRpcBuilder() {
                     )}
                     value={button.url}
                     disabled={disabled}
-                    placeholder="{vndb}"
+                    placeholder="https://…"
                     onChange={(value) => updateButton(index, { url: value })}
                   />
                 </div>

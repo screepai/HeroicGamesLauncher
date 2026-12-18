@@ -22,6 +22,11 @@ import VndbInfo from './components/VndbInfo'
 import VnCompatibilityInfo from './components/VnCompatibilityInfo'
 import WalkthroughTab from './components/WalkthroughTab'
 import ShorekeeperPanel from './components/ShorekeeperPanel'
+import GameFilesTab from './components/GameFiles'
+import {
+  shouldShowFilesTab,
+  useGameFilesSources
+} from './components/GameFiles/useGameFilesSources'
 import ScreenshotGallery from 'frontend/components/UI/ScreenshotGallery'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
@@ -103,6 +108,7 @@ type GameTab =
   | 'vndb'
   | 'walkthrough'
   | 'linuxCompatibility'
+  | 'files'
   | 'screenshots'
   | 'requirements'
 
@@ -241,6 +247,12 @@ export default React.memo(function GamePage(): JSX.Element | null {
   const storage: Storage = window.localStorage
 
   const [currentTab, setCurrentTab] = useState<GameTab>('overview')
+  const filesSources = useGameFilesSources(
+    appName,
+    runner,
+    gameInfo.is_installed
+  )
+  const showFilesTab = shouldShowFilesTab(filesSources, gameInfo.is_installed)
 
   // Hide a background that never loads
   const [backgroundFailed, setBackgroundFailed] = useState(false)
@@ -697,6 +709,10 @@ export default React.memo(function GamePage(): JSX.Element | null {
       })
     }
 
+    if (showFilesTab) {
+      tabs.push({ value: 'files', label: t('game.files', 'Files') })
+    }
+
     if (gameInfo.is_installed) {
       tabs.push({
         value: 'screenshots',
@@ -945,6 +961,21 @@ export default React.memo(function GamePage(): JSX.Element | null {
                       <VnCompatibilityInfo
                         gameInfo={gameInfo}
                         vndbMatch={vndbMatch}
+                      />
+                    </TabPanel>
+                  )}
+
+                  {showFilesTab && (
+                    <TabPanel
+                      value={activeTab}
+                      index="files"
+                      className="filesTab"
+                    >
+                      <GameFilesTab
+                        key={`${runner}-${appName}`}
+                        gameInfo={gameInfo}
+                        sourcesState={filesSources}
+                        gameRunning={isPlaying || isLaunching}
                       />
                     </TabPanel>
                   )}

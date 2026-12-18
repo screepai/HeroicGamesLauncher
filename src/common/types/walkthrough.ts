@@ -70,3 +70,12 @@ export interface WalkthroughGameRef {
   appName: string
   runner: Runner
 }
+
+/** The route the running game's window currently shows (read from its title). */
+export interface WalkthroughLiveRoute {
+  appName: string
+  runner: Runner
+  routeText: string | null
+  /** Index into the selected walkthrough's routes, or null when no route matches. */
+  routeIndex: number | null
+}

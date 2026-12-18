@@ -13,8 +13,11 @@ import * as Shorekeeper from './shorekeeper'
 import * as VnCompatibility from './vnCompatibility'
 import * as VnEngine from './vnEngine'
 import * as Walkthrough from './walkthrough'
+import * as GameFiles from './gameFiles'
+import * as LocaleEmulator from './localeEmulator'
 import * as ImportExport from './importExport'
 import * as Steam from './steam'
+import * as ShareImage from './shareImage'
 
 export default {
   ...Misc,
@@ -31,7 +34,10 @@ export default {
   ...Shorekeeper,
   ...VnCompatibility,
   ...VnEngine,
+  ...GameFiles,
+  ...LocaleEmulator,
   ...Walkthrough,
   ...ImportExport,
-  ...Steam
+  ...Steam,
+  ...ShareImage
 }

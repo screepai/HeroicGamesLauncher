@@ -1,4 +1,4 @@
-import { makeHandlerInvoker } from '../ipc'
+import { frontendListenerSlot, makeHandlerInvoker } from '../ipc'
 
 export const walkthrough = {
   findForGame: makeHandlerInvoker('walkthrough.findForGame'),
@@ -10,5 +10,7 @@ export const walkthrough = {
   getProgress: makeHandlerInvoker('walkthrough.getProgress'),
   setStepChecked: makeHandlerInvoker('walkthrough.setStepChecked'),
   setCurrentRoute: makeHandlerInvoker('walkthrough.setCurrentRoute'),
-  resetProgress: makeHandlerInvoker('walkthrough.resetProgress')
+  resetProgress: makeHandlerInvoker('walkthrough.resetProgress'),
+  getLiveRoute: makeHandlerInvoker('walkthrough.getLiveRoute'),
+  onLiveRouteChanged: frontendListenerSlot('walkthrough.liveRouteChanged')
 }

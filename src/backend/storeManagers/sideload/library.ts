@@ -6,17 +6,17 @@ import { logWarning, LogPrefix } from 'backend/logger'
 import { getMigratedExecutablePath } from 'backend/utils'
 import { addShortcuts } from 'backend/shortcuts/shortcuts/shortcuts'
 import { sendFrontendMessage } from 'backend/ipc'
-import { isMac } from 'backend/constants/environment'
+import { isMac, isWindows } from 'backend/constants/environment'
 import { gamesConfigPath } from 'backend/constants/paths'
 import { GameConfig } from 'backend/game_config'
 import { GlobalConfig } from 'backend/config'
-import { isWindows } from 'backend/constants/environment'
 import { LibraryManager, RunnerBackupPaths } from 'common/types/game_manager'
 import { BACKUP_PATHS } from 'backend/importExport/constants'
 import { sideloadLibraryPath } from './constants'
 import SideloadGame from './games'
 import { getExecutableDir } from './pathStyle'
 import { getVnEngineForGame, isJapaneseEngine } from 'backend/vn_engine/detect'
+import { ensureLocaleEmulator } from 'backend/localeEmulator/provision'
 import {
   backupMetadata,
   inspectMetadataBackup,
@@ -51,14 +51,17 @@ function hasExplicitJpLocale(appName: string): boolean {
   }
 }
 
-async function applyDefaultJpLocale(appName: string): Promise<void> {
+export async function applyDefaultJpLocale(appName: string): Promise<void> {
   if (!gamesConfigPath || hasExplicitJpLocale(appName)) {
     return
   }
   // On Windows the JP locale launches through Locale Emulator; without its
-  // path configured the launch is refused, so don't turn it on by default.
+  // path configured the launch is refused, so try provisioning it first.
   if (isWindows && !GlobalConfig.get().getSettings().localeEmulatorPath) {
-    return
+    const result = await ensureLocaleEmulator({ interactive: false })
+    if (result.status !== 'ready') {
+      return
+    }
   }
   const gameConfig = GameConfig.get(appName)
   if (!gameConfig.config) {

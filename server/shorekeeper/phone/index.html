@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%231becde%22/%3E%3Cpath d=%22M10 8h12v17l-6-4-6 4z%22 fill=%22%23121212%22/%3E%3C/svg%3E"
+    />
+    <meta name="color-scheme" content="dark light" />
+    <meta
+      name="theme-color"
+      content="#13100a"
+      media="(prefers-color-scheme: dark)"
+    />
+    <meta
+      name="theme-color"
+      content="#f1eee8"
+      media="(prefers-color-scheme: light)"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <title>Shorekeeper guide</title>
+    <link rel="stylesheet" href="/m/app.css" />
+  </head>
+  <body>
+    <header class="top" id="top">
+      <div class="bar">
+        <img id="cover" class="cover" alt="" hidden />
+        <div class="who">
+          <h1 class="title" id="title">Shorekeeper</h1>
+          <p class="status">
+            <span class="dot" id="dot" aria-hidden="true"></span
+            ><span id="statusText">Connecting&hellip;</span>
+          </p>
+        </div>
+        <div class="tools">
+          <div
+            class="seg"
+            id="lang"
+            role="group"
+            aria-label="Guide language"
+            hidden
+          >
+            <button type="button" data-lang="en" aria-pressed="true">EN</button>
+            <button
+              type="button"
+              data-lang="orig"
+              aria-pressed="false"
+              lang="ja"
+            >
+              原文
+            </button>
+          </div>
+          <button
+            type="button"
+            class="icon-btn"
+            id="wake"
+            aria-pressed="false"
+            aria-label="Keep screen on"
+            title="Keep screen on"
+            hidden
+          ></button>
+        </div>
+      </div>
+      <nav class="chips" id="chips" aria-label="Routes" hidden></nav>
+    </header>
+    <main id="main"><p class="muted pad">Loading&hellip;</p></main>
+    <footer class="credit" id="credit"></footer>
+    <div class="net" id="net" role="status" aria-live="polite" hidden>
+      Reconnecting&hellip;
+    </div>
+    <div class="toasts" id="toasts" aria-live="polite"></div>
+    <noscript><p class="pad">This page needs JavaScript.</p></noscript>
+    <script src="/m/app.js"></script>
+  </body>
+</html>

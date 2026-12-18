@@ -77,11 +77,11 @@ describe('backend/walkthrough/progress', () => {
     rmSync(tempDir, { recursive: true, force: true })
   })
 
-  it('persists checked steps, currentRoute, and resets cleanly in a temp store', () => {
+  it('persists checked steps, currentRoute, and resets cleanly in a temp store', async () => {
     const appName = 'my.dotted.app'
     const runner = 'sideload' as const
 
-    expect(getWalkthroughProgress(appName, runner, URL_A)).toEqual({
+    expect(await getWalkthroughProgress(appName, runner, URL_A)).toEqual({
       checked: [],
       updatedAt: ''
     })
@@ -134,7 +134,7 @@ describe('backend/walkthrough/progress', () => {
 
     // Re-open fresh store instance from disk to verify true round-trip
     setWalkthroughProgressStore(openTempStore())
-    const reloadedA = getWalkthroughProgress(appName, runner, URL_A)
+    const reloadedA = await getWalkthroughProgress(appName, runner, URL_A)
     expect(reloadedA.checked).toEqual([s1])
     expect(reloadedA.currentRoute).toBe(1)
     expect(Date.parse(reloadedA.updatedAt)).not.toBeNaN()
@@ -170,12 +170,12 @@ describe('backend/walkthrough/progress', () => {
     const afterReset = resetWalkthroughProgress(appName, runner, URL_A)
     expect(afterReset.checked).toEqual([])
     expect(afterReset.currentRoute).toBeUndefined()
-    expect(getWalkthroughProgress(appName, runner, URL_A)).toEqual({
+    expect(await getWalkthroughProgress(appName, runner, URL_A)).toEqual({
       checked: [],
       updatedAt: ''
     })
-    expect(getWalkthroughProgress(appName, runner, URL_B).checked).toEqual([
-      otherStep
-    ])
+    expect(
+      (await getWalkthroughProgress(appName, runner, URL_B)).checked
+    ).toEqual([otherStep])
   })
 })

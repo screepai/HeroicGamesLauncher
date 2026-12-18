@@ -22,6 +22,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { detectFolderEngine } from './engine.mjs'
+import { createGameFilesRoutes } from './gameFiles.mjs'
+import { createWalkthroughHub, ensurePhoneToken } from './hub.mjs'
+import { createToolsRoutes } from './tools.mjs'
+
+export { ensurePhoneToken }
 
 const ARCHIVE_EXTENSIONS = ['.zip', '.7z', '.rar', '.tar.gz', '.tar.xz']
 const EXECUTABLE_EXTENSIONS = ['.exe', '.appimage', '.sh']
@@ -1078,6 +1083,19 @@ export function createShorekeeperServer(options) {
 
   const detectEngineFn = options.detectEngine ?? detectFolderEngine
   const catalog = createCatalog(libraryDir, detectEngineFn)
+  const hub = createWalkthroughHub({
+    dataDir,
+    phoneToken: options.phoneToken,
+    phoneDir: options.phoneDir,
+    ssePingMs: options.ssePingMs
+  })
+  // Mounted after the bearer check below; token is passed as a second guard.
+  const handleToolsRequest = createToolsRoutes({ dataDir, token })
+  const handleGameFilesRequest = createGameFilesRoutes({
+    dataDir,
+    libraryDir,
+    catalog
+  })
   async function extract(extractOptions) {
     try {
       return await extractArchiveOnServer({
@@ -1103,11 +1121,30 @@ export function createShorekeeperServer(options) {
       const bearer = authHeader.startsWith('Bearer ')
         ? authHeader.slice(7).trim()
         : ''
-      if (!bearer || !tokensEqual(bearer, token)) {
+      const hasBearer = Boolean(bearer && tokensEqual(bearer, token))
+
+      if (hub.isPhoneScopedPath(pathname)) {
+        await hub.handlePhoneScopedRequest(req, res, url, hasBearer)
+        return
+      }
+
+      if (!hasBearer) {
         return sendJson(res, 401, { error: 'Unauthorized' })
       }
 
       const deviceName = String(req.headers['x-heroic-device'] || 'unknown')
+
+      if (await hub.handleBearerRequest(req, res, url, deviceName)) {
+        return
+      }
+
+      if (await handleToolsRequest(req, res, pathname, method)) {
+        return
+      }
+
+      if (await handleGameFilesRequest(req, res, url, method)) {
+        return
+      }
 
       if (pathname === '/api/health' && method === 'GET') {
         const { items } = await catalog.read()
@@ -1641,6 +1678,10 @@ export function createShorekeeperServer(options) {
   server.setTimeout(0)
   server.headersTimeout = 60_000
   server.keepAliveTimeout = 65_000
+
+  server.on('close', () => {
+    hub.closeAllSseClients()
+  })
 
   return server
 }

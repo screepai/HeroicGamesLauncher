@@ -170,6 +170,18 @@ export interface VnWrappedTopEntry {
   percent: number
 }
 
+export interface VnWrappedActivityBar {
+  /** `YYYY-MM-DD` for day buckets, `YYYY-MM` for month buckets. */
+  key: string
+  /** First day of the bucket (`YYYY-MM-DD`), handy for label formatting. */
+  startDateKey: string
+  minutes: number
+  /** True for today's bar (day buckets) or the current month (month buckets). */
+  isCurrent: boolean
+}
+
+export type VnWrappedActivityGranularity = 'day' | 'month'
+
 export interface VnWrappedSummary {
   period: VnWrappedPeriod
   periodLabel: string
@@ -180,6 +192,75 @@ export interface VnWrappedSummary {
   longestStreak: number
   busiestDay: { dateKey: string; minutes: number } | null
   topVns: VnWrappedTopEntry[]
+  /** Bars for the period chart: 7 days, the days of the month, 12 months of the year, or the last 12 months. */
+  activity: VnWrappedActivityBar[]
+  activityGranularity: VnWrappedActivityGranularity
+}
+
+function addDaysToDateKey(dateKey: string, days: number): string {
+  const [year, month, day] = dateKey.split('-').map(Number)
+  return formatLocalDateKey(new Date(year, (month || 1) - 1, (day || 1) + days))
+}
+
+/**
+ * Builds the activity-chart series for a wrapped period from per-day minutes.
+ * - week: the 7 days ending today
+ * - month: one bar per day of the current month
+ * - year: 12 month bars (Jan-Dec) of the current year
+ * - all: the last 12 months ending with the current month
+ */
+export function buildVnWrappedActivity(
+  dailyMinutes: Record<string, number>,
+  period: VnWrappedPeriod,
+  todayDateKey: string = formatLocalDateKey(new Date())
+): { bars: VnWrappedActivityBar[]; granularity: VnWrappedActivityGranularity } {
+  const [yr, mo] = todayDateKey.split('-').map(Number)
+
+  if (period === 'week' || period === 'month') {
+    const keys: string[] = []
+    if (period === 'week') {
+      for (let offset = 6; offset >= 0; offset -= 1) {
+        keys.push(addDaysToDateKey(todayDateKey, -offset))
+      }
+    } else {
+      const daysInMonth = new Date(yr, mo, 0).getDate()
+      const monthPrefix = todayDateKey.slice(0, 7)
+      for (let day = 1; day <= daysInMonth; day += 1) {
+        keys.push(`${monthPrefix}-${String(day).padStart(2, '0')}`)
+      }
+    }
+    return {
+      granularity: 'day',
+      bars: keys.map((key) => ({
+        key,
+        startDateKey: key,
+        minutes: dailyMinutes[key] ?? 0,
+        isCurrent: key === todayDateKey
+      }))
+    }
+  }
+
+  const monthTotals = new Map<string, number>()
+  for (const [dateKey, minutes] of Object.entries(dailyMinutes)) {
+    const monthKey = dateKey.slice(0, 7)
+    monthTotals.set(monthKey, (monthTotals.get(monthKey) ?? 0) + minutes)
+  }
+
+  const bars: VnWrappedActivityBar[] = []
+  const currentMonthKey = todayDateKey.slice(0, 7)
+  for (let index = 0; index < 12; index += 1) {
+    // year: Jan..Dec of this year; all: 11 months back..current month
+    const monthIndex = period === 'year' ? index : (mo || 1) - 1 - (11 - index)
+    const date = new Date(yr, monthIndex, 1)
+    const monthKey = formatLocalDateKey(date).slice(0, 7)
+    bars.push({
+      key: monthKey,
+      startDateKey: `${monthKey}-01`,
+      minutes: monthTotals.get(monthKey) ?? 0,
+      isCurrent: monthKey === currentMonthKey
+    })
+  }
+  return { bars, granularity: 'month' }
 }
 
 export function buildVnWrappedSummary(
@@ -225,6 +306,12 @@ export function buildVnWrappedSummary(
           : 0
     }))
 
+  const activity = buildVnWrappedActivity(
+    summary.dailyMinutes,
+    period,
+    todayDateKey
+  )
+
   const [yr, mo] = todayDateKey.split('-').map(Number)
   const monthLabel = new Date(yr, (mo || 1) - 1, 1).toLocaleDateString(
     'en-US',
@@ -248,6 +335,8 @@ export function buildVnWrappedSummary(
     uniqueVns: summary.byGame.length,
     longestStreak: summary.longestStreak,
     busiestDay,
-    topVns
+    topVns,
+    activity: activity.bars,
+    activityGranularity: activity.granularity
   }
 }

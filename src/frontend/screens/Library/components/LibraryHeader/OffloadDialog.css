@@ -1,0 +1,220 @@
+.offload {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.offload__intro,
+.offload__safety,
+.offload__progressLine {
+  margin: 0;
+}
+
+.offload__intro {
+  font-size: var(--text-md);
+  color: var(--text-default);
+}
+
+.offload__safety {
+  font-size: var(--text-sm);
+  color: var(--text-neutral-muted);
+}
+
+.offload__progressLine {
+  font-size: var(--text-sm);
+  font-weight: var(--medium);
+  color: var(--text-default);
+}
+
+.offload__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  font-size: var(--text-sm);
+  color: var(--text-neutral-muted);
+}
+
+.offload__toolbarActions {
+  display: inline-flex;
+  gap: var(--space-2xs);
+}
+
+.offload__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.offloadRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-height: 72px;
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-raised);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.offloadRow--run,
+.offloadRow--skeleton {
+  cursor: default;
+}
+
+.offloadRow[data-checked='true'] {
+  border-color: color-mix(in oklab, var(--accent) 55%, var(--border-subtle));
+}
+
+.offloadRow:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.offloadRow__cover {
+  width: 40px;
+  height: 56px;
+  flex-shrink: 0;
+  border-radius: var(--radius-xs);
+  object-fit: cover;
+  background: var(--bg-surface);
+}
+
+.offloadRow__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+  flex: 1;
+  min-width: 0;
+}
+
+.offloadRow__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.offloadRow__title {
+  font-size: var(--text-sm);
+  font-weight: var(--medium);
+  color: var(--text-default);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.offloadRow__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-sm);
+  font-size: var(--text-xs);
+  color: var(--text-neutral-muted);
+}
+
+.offloadRow__badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2xs);
+}
+
+.offloadRow__error {
+  font-size: var(--text-xs);
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+/* Five-stage track: upload, verify, sync saves, back up saves, remove. */
+.offloadSteps {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+
+.offloadSteps__seg {
+  position: relative;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  background: color-mix(in oklab, var(--on-panel) 14%, transparent);
+}
+
+.offloadSteps__seg::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+  transform: scaleX(var(--offload-fill, 0));
+  background: var(--bg-brand);
+  transition: transform 150ms ease;
+}
+
+.offloadSteps__seg--pulse::after {
+  animation: offload-pulse 1.2s ease-in-out infinite;
+  transform: scaleX(1);
+}
+
+@keyframes offload-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 0.8;
+  }
+}
+
+.offload__footer.Modal__footer {
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--space-md);
+}
+
+.offload__total {
+  font-size: var(--text-md);
+  font-weight: var(--semibold);
+  color: var(--text-default);
+}
+
+.offload__footerActions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  margin-inline-start: auto;
+}
+
+@media (max-width: 480px) {
+  .offload__footer.Modal__footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .offload__footerActions {
+    margin-inline-start: 0;
+  }
+
+  .offload__footerActions .Button {
+    flex: 1 1 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .offloadSteps__seg::after {
+    transition: none;
+  }
+
+  .offloadSteps__seg--pulse::after {
+    animation: none;
+    opacity: 0.6;
+  }
+}

@@ -30,6 +30,7 @@ import ScreenshotGallery from 'frontend/components/UI/ScreenshotGallery'
 import ContextProvider from 'frontend/state/ContextProvider'
 import fallbackImage from 'frontend/assets/heroic_card.jpg'
 import VnWrappedCard from './VnWrappedCard'
+import ShorekeeperInstallList from './ShorekeeperInstallList'
 import { getRecommendationReasons } from './recommendationReasons'
 
 type HubTab = 'reading' | 'wrapped' | 'lists' | 'for-you' | 'screenshots'
@@ -176,6 +177,24 @@ export default function VnHub() {
     }
     return byVndbId
   }, [allGamesByKey, matches])
+
+  const shorekeeperListCovers = useMemo(
+    () =>
+      new Map(
+        (userLists?.entries ?? []).map((entry) => [
+          entry.id,
+          { imageUrl: entry.imageUrl }
+        ])
+      ),
+    [userLists]
+  )
+  const customLabelNames = useMemo(
+    () =>
+      new Map(
+        (userLists?.labels ?? []).map((label) => [label.id, label.label])
+      ),
+    [userLists]
+  )
 
   const filteredListEntries = useMemo(() => {
     const entries = userLists?.entries ?? []
@@ -562,10 +581,21 @@ export default function VnHub() {
         </TabPanel>
 
         <TabPanel value={tab} index="wrapped">
-          <VnWrappedCard sessions={sessions} matches={matches} />
+          <VnWrappedCard
+            sessions={sessions}
+            matches={matches}
+            gamesByKey={allGamesByKey}
+          />
         </TabPanel>
 
         <TabPanel value={tab} index="lists">
+          <ShorekeeperInstallList
+            vndbLinked={
+              userLists ? userLists.hasToken : listsError ? true : null
+            }
+            covers={shorekeeperListCovers}
+            customLabelNames={customLabelNames}
+          />
           {listsError && !userLists ? (
             <div className="vnHub__error" role="alert">
               <p className="vnHub__empty">

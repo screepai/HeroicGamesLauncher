@@ -129,12 +129,28 @@ import type {
 } from './vnCompatibility'
 import type {
   WalkthroughFindResult,
+  WalkthroughLiveRoute,
   WalkthroughLoadOptions,
   WalkthroughResult,
   WalkthroughSearchResult,
   WalkthroughSelectResult
 } from './walkthrough'
 import type { WalkthroughProgress } from '../walkthroughProgress'
+import type { SaveFolderInfo } from 'backend/shorekeeper/saveLocations'
+import type {
+  GameFilesHistoryResponse,
+  GameFilesListResponse,
+  GameFilesOpResponse,
+  GameFilesOpenResponse,
+  GameFilesProgress,
+  GameFilesSource,
+  GameFilesSourcesResponse
+} from './gameFiles'
+import type {
+  EnsureLocaleEmulatorResult,
+  LocaleEmulatorProgress,
+  LocaleEmulatorStatus
+} from 'backend/localeEmulator/provision'
 import type { GetLogFileArgs } from 'backend/logger/paths'
 import type { VndbShorekeeperAvailabilityItem } from 'backend/shorekeeper/vndbAvailability'
 import type {
@@ -796,6 +812,10 @@ interface AsyncIPCFunctions {
   'screenshots.copyToClipboard': (dataUrl: string) => Promise<boolean>
   'screenshots.delete': (id: string) => Promise<boolean>
   'screenshots.openFolder': (appName?: string) => Promise<void>
+  'shareImage.coverDataUrl': (
+    url: string,
+    maxWidth: number
+  ) => Promise<string | null>
   'shorekeeper.hasToken': () => Promise<boolean>
   'shorekeeper.setToken': (token: string) => Promise<void>
   'shorekeeper.testConnection': (override?: {
@@ -836,6 +856,69 @@ interface AsyncIPCFunctions {
     args: ShorekeeperPushGameOptions
   ) => Promise<ShorekeeperPushGameResult>
   'shorekeeper.openSaveBackupsFolder': (appName?: string) => Promise<string>
+  'gameFiles.sources': (
+    appName: string,
+    runner: Runner
+  ) => Promise<GameFilesSourcesResponse>
+  /** Copy the files a NAS copy-in op wrote into the local install, as a new local op. */
+  'gameFiles.applyToLocal': (
+    appName: string,
+    runner: Runner,
+    nasOpId: string
+  ) => Promise<GameFilesOpResponse>
+  'gameFiles.list': (
+    appName: string,
+    runner: Runner,
+    relDir: string,
+    source?: GameFilesSource
+  ) => Promise<GameFilesListResponse>
+  'gameFiles.copyIn': (
+    appName: string,
+    runner: Runner,
+    sources: string[],
+    destRelDir: string,
+    source?: GameFilesSource
+  ) => Promise<GameFilesOpResponse>
+  'gameFiles.move': (
+    appName: string,
+    runner: Runner,
+    fromRel: string,
+    toRelDir: string,
+    source?: GameFilesSource
+  ) => Promise<GameFilesOpResponse>
+  'gameFiles.rename': (
+    appName: string,
+    runner: Runner,
+    rel: string,
+    newName: string,
+    source?: GameFilesSource
+  ) => Promise<GameFilesOpResponse>
+  'gameFiles.createFolder': (
+    appName: string,
+    runner: Runner,
+    relDir: string,
+    name: string,
+    source?: GameFilesSource
+  ) => Promise<GameFilesOpResponse>
+  'gameFiles.undo': (
+    appName: string,
+    runner: Runner,
+    opId: string,
+    source?: GameFilesSource
+  ) => Promise<GameFilesOpResponse>
+  'gameFiles.history': (
+    appName: string,
+    runner: Runner,
+    source?: GameFilesSource
+  ) => Promise<GameFilesHistoryResponse>
+  'gameFiles.openInFileManager': (
+    appName: string,
+    runner: Runner,
+    relPath: string,
+    source?: GameFilesSource
+  ) => Promise<GameFilesOpenResponse>
+  'localeEmulator.ensure': () => Promise<EnsureLocaleEmulatorResult>
+  'localeEmulator.status': () => Promise<LocaleEmulatorStatus>
   'vnEngine.detectForGame': (
     appName: string,
     runner: Runner
@@ -859,6 +942,7 @@ interface AsyncIPCFunctions {
     url: string | null
   ) => Promise<WalkthroughSelectResult>
   'walkthrough.translate': (url: string) => Promise<WalkthroughResult>
+  'walkthrough.getLiveRoute': () => Promise<WalkthroughLiveRoute | null>
   'walkthrough.matchRoute': (
     appName: string,
     runner: Runner,
@@ -896,9 +980,11 @@ interface AsyncIPCFunctions {
     fileName: string
   ) => Promise<ShorekeeperBackupDownloadResult>
   'shorekeeper.deleteBackup': (fileName: string) => Promise<boolean>
-  'shorekeeper.getVndbListAvailability': () => Promise<
-    VndbShorekeeperAvailabilityItem[]
-  >
+  'shorekeeper.getVndbListAvailability': (
+    forceRefresh?: boolean
+  ) => Promise<VndbShorekeeperAvailabilityItem[]>
+  'shorekeeper.getSaveFolderInfo': (appName: string) => Promise<SaveFolderInfo>
+  'shorekeeper.getPhoneLink': () => Promise<{ url: string } | null>
   'shorekeeper.getOffloadCandidates': () => Promise<
     ShorekeeperOffloadCandidate[]
   >
@@ -976,6 +1062,9 @@ interface AsyncIPCFunctions {
 
 interface FrontendMessages {
   'shorekeeper.offloadProgress': (progress: ShorekeeperOffloadProgress) => void
+  'gameFiles.progress': (progress: GameFilesProgress) => void
+  'walkthrough.liveRouteChanged': (route: WalkthroughLiveRoute | null) => void
+  'localeEmulator.progress': (progress: LocaleEmulatorProgress) => void
   gameStatusUpdate: (status: GameStatus) => void
   'vnCompatibility.codecProgress': (
     progress: VnCompatibilityCodecProgress

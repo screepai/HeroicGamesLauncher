@@ -1,43 +1,33 @@
 import './WalkthroughTab.css'
 
-import {
-  KeyboardEvent,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState
-} from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import classNames from 'classnames'
 import {
   Check,
-  ChevronRight,
-  CornerDownRight,
   ExternalLink,
   Languages,
   LoaderCircle,
   RefreshCw,
-  Save,
   Search,
-  Shuffle
+  Shuffle,
+  Smartphone
 } from 'lucide-react'
 import type { GameInfo, Runner } from 'common/types'
 import type {
   Entry,
-  Route,
-  Step,
   Walkthrough,
   WalkthroughSource
 } from 'common/types/walkthrough'
 import {
   Alert,
-  Badge,
   Button,
   Icon,
   Panel,
   TextInputField
 } from 'frontend/components/UI'
+import PhoneLinkDialog from './walkthrough/PhoneLinkDialog'
+import WalkthroughRoutes from './walkthrough/WalkthroughRoutes'
 
 interface Props {
   gameInfo: GameInfo
@@ -51,10 +41,6 @@ const MIN_SEARCH_LENGTH = 2
 const SOURCE_SITES: Record<WalkthroughSource, string> = {
   'seiya-saiga': 'seiya-saiga.com',
   nookgaming: 'nookgaming.com'
-}
-
-function getRouteKey(routeIndex: number): string {
-  return `route-${routeIndex}`
 }
 
 function WalkthroughTab({ gameInfo }: Props) {
@@ -73,8 +59,9 @@ function WalkthroughTab({ gameInfo }: Props) {
   const [translateError, setTranslateError] = useState('')
   const [showOriginal, setShowOriginal] = useState(false)
   const [changeOpen, setChangeOpen] = useState(false)
-  const [openRoutes, setOpenRoutes] = useState<Set<string>>(new Set())
   const [revealed, setRevealed] = useState<Set<string>>(new Set())
+  const [phoneUrl, setPhoneUrl] = useState<string | null>(null)
+  const [phoneOpen, setPhoneOpen] = useState(false)
 
   const requestId = useRef(0)
 
@@ -83,9 +70,6 @@ function WalkthroughTab({ gameInfo }: Props) {
     setShowOriginal(false)
     setTranslateError('')
     setRevealed(new Set())
-    setOpenRoutes(
-      next && next.routes.length === 1 ? new Set([getRouteKey(0)]) : new Set()
-    )
   }, [])
 
   const load = useCallback(
@@ -137,6 +121,19 @@ function WalkthroughTab({ gameInfo }: Props) {
     }
   }, [load])
 
+  useEffect(() => {
+    let active = true
+    window.api.shorekeeper
+      .getPhoneLink()
+      .then((link) => {
+        if (active) setPhoneUrl(link?.url ?? null)
+      })
+      .catch((err: unknown) => console.error(err))
+    return () => {
+      active = false
+    }
+  }, [])
+
   const translate = useCallback(async () => {
     if (!walkthrough || translating) return
     setTranslating(true)
@@ -173,15 +170,6 @@ function WalkthroughTab({ gameInfo }: Props) {
     },
     [applyWalkthrough]
   )
-
-  const toggleRoute = (key: string) => {
-    setOpenRoutes((prev) => {
-      const next = new Set(prev)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
-    })
-  }
 
   const reveal = (key: string) => {
     setRevealed((prev) => new Set(prev).add(key))
@@ -290,6 +278,17 @@ function WalkthroughTab({ gameInfo }: Props) {
           >
             {t('walkthrough.open-original', 'Open original page')}
           </Button>
+          {phoneUrl && (
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<Smartphone size={14} />}
+              aria-haspopup="dialog"
+              onClick={() => setPhoneOpen(true)}
+            >
+              {t('walkthrough.phone.open', 'Open on phone')}
+            </Button>
+          )}
           <Button
             size="sm"
             variant="secondary"
@@ -369,6 +368,10 @@ function WalkthroughTab({ gameInfo }: Props) {
 
       {changeOpen && changePanel}
 
+      {phoneOpen && phoneUrl && (
+        <PhoneLinkDialog url={phoneUrl} onClose={() => setPhoneOpen(false)} />
+      )}
+
       {error && (
         <Alert
           variant="error"
@@ -401,173 +404,17 @@ function WalkthroughTab({ gameInfo }: Props) {
           {t('walkthrough.no-routes', 'This guide has no routes to show.')}
         </p>
       ) : (
-        <div className="walkthrough__routes">
-          {walkthrough.routes.map((route, routeIndex) => (
-            <RouteSection
-              key={getRouteKey(routeIndex)}
-              route={route}
-              routeKey={getRouteKey(routeIndex)}
-              open={openRoutes.has(getRouteKey(routeIndex))}
-              onToggle={toggleRoute}
-              revealed={revealed}
-              onReveal={reveal}
-              display={display}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  )
-}
-
-interface RouteSectionProps {
-  route: Route
-  routeKey: string
-  open: boolean
-  onToggle: (key: string) => void
-  revealed: Set<string>
-  onReveal: (key: string) => void
-  display: (text: string) => string
-}
-
-function RouteSection({
-  route,
-  routeKey,
-  open,
-  onToggle,
-  revealed,
-  onReveal,
-  display
-}: RouteSectionProps) {
-  const { t } = useTranslation('gamepage')
-  const contentId = `${routeKey}-steps`
-  const stepCount = route.steps.filter(
-    (step) => step.kind !== 'heading' && step.kind !== 'note'
-  ).length
-
-  return (
-    <section className={classNames('walkthroughRoute', { 'is-open': open })}>
-      <h4 className="walkthroughRoute__heading">
-        <button
-          type="button"
-          className="walkthroughRoute__toggle"
-          aria-expanded={open}
-          aria-controls={contentId}
-          onClick={() => onToggle(routeKey)}
-        >
-          <Icon
-            glyph={ChevronRight}
-            size="sm"
-            className="walkthroughRoute__chevron"
-          />
-          <span className="walkthroughRoute__name">
-            {display(route.name) ||
-              t('walkthrough.unnamed-route', 'Untitled route')}
-          </span>
-          <span className="walkthroughRoute__count">
-            {t('walkthrough.step-count', {
-              count: stepCount,
-              defaultValue_one: '{{count}} step',
-              defaultValue_other: '{{count}} steps'
-            })}
-          </span>
-        </button>
-      </h4>
-      {open && (
-        <ol id={contentId} className="walkthroughRoute__steps">
-          {route.steps.map((step, stepIndex) => (
-            <StepItem
-              key={`${routeKey}-${stepIndex}`}
-              step={step}
-              stepKey={`${routeKey}:${stepIndex}`}
-              revealed={revealed}
-              onReveal={onReveal}
-              display={display}
-            />
-          ))}
-        </ol>
-      )}
-    </section>
-  )
-}
-
-interface StepItemProps {
-  step: Step
-  stepKey: string
-  revealed: Set<string>
-  onReveal: (key: string) => void
-  display: (text: string) => string
-}
-
-function StepItem({
-  step,
-  stepKey,
-  revealed,
-  onReveal,
-  display
-}: StepItemProps) {
-  const { t } = useTranslation('gamepage')
-  const hidden =
-    (step.spoiler || step.kind === 'ending') && !revealed.has(stepKey)
-  const text = display(step.text)
-  const hint = step.hint ? display(step.hint) : ''
-
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault()
-      onReveal(stepKey)
-    }
-  }
-
-  const body = (
-    <>
-      <span className="walkthroughStep__text">
-        {step.kind === 'ending' && (
-          <Badge variant="accent">{t('walkthrough.ending', 'Ending')}</Badge>
-        )}
-        {step.kind === 'choice' && (
-          <Icon
-            glyph={CornerDownRight}
-            size="xs"
-            className="walkthroughStep__glyph"
-          />
-        )}
-        {step.kind === 'save' && (
-          <Icon glyph={Save} size="xs" className="walkthroughStep__glyph" />
-        )}
-        <span>{text}</span>
-      </span>
-      {hint && <span className="walkthroughStep__hint">{hint}</span>}
-      {step.image && (
-        <img
-          className="walkthroughStep__image"
-          src={step.image}
-          alt=""
-          loading="lazy"
-          decoding="async"
+        <WalkthroughRoutes
+          key={walkthrough.url}
+          appName={appName}
+          runner={runner}
+          walkthrough={walkthrough}
+          revealed={revealed}
+          onReveal={reveal}
+          display={display}
         />
       )}
-    </>
-  )
-
-  return (
-    <li className={`walkthroughStep walkthroughStep--${step.kind}`}>
-      {hidden ? (
-        <div
-          className="walkthroughStep__content is-spoiler"
-          role="button"
-          tabIndex={0}
-          aria-label={t('walkthrough.reveal-spoiler', 'Reveal spoiler')}
-          title={t('walkthrough.reveal-spoiler-title', 'Click to reveal')}
-          onClick={() => onReveal(stepKey)}
-          onKeyDown={onKeyDown}
-        >
-          {body}
-        </div>
-      ) : (
-        <div className="walkthroughStep__content">{body}</div>
-      )}
-    </li>
+    </div>
   )
 }
 

@@ -30,6 +30,7 @@ import {
 } from '../../utils/aborthandler/aborthandler'
 import { BrowserWindow, dialog, Menu, shell } from 'electron'
 import { sendGameStatusUpdate } from 'backend/utils'
+import { ensureLocaleEmulator } from 'backend/localeEmulator/provision'
 import { isLinux, isMac, isWindows } from 'backend/constants/environment'
 import { windowIcon } from 'backend/constants/paths'
 
@@ -242,21 +243,35 @@ export async function launchGame(
   const useLocaleEmulator = isWindows && jpLocale && Boolean(gameExecutable)
 
   if (useLocaleEmulator) {
-    const { localeEmulatorPath } = GlobalConfig.get().getSettings()
+    let { localeEmulatorPath } = GlobalConfig.get().getSettings()
 
     if (!localeEmulatorPath) {
-      showDialogBoxModalAuto({
-        title: translate(
-          'box.error.locale-emulator-path.title',
-          'Locale Emulator path is missing'
-        ),
-        message: translate(
+      const provisionResult = await ensureLocaleEmulator({ interactive: true })
+      if (provisionResult.status === 'ready') {
+        localeEmulatorPath = provisionResult.path
+      } else {
+        const baseMessage = translate(
           'box.error.locale-emulator-path.message',
           'Set the Locale Emulator executable path in General Settings before launching this game.'
-        ),
-        type: 'ERROR'
-      })
-      return false
+        )
+        const message =
+          provisionResult.status === 'unavailable' &&
+          provisionResult.reason === 'shorekeeper-no-copy'
+            ? `${baseMessage} ${translate(
+                'box.error.locale-emulator-path.shorekeeper-hint',
+                "Put Locale Emulator in Shorekeeper's tools/locale-emulator folder to set it up automatically."
+              )}`
+            : baseMessage
+        showDialogBoxModalAuto({
+          title: translate(
+            'box.error.locale-emulator-path.title',
+            'Locale Emulator path is missing'
+          ),
+          message,
+          type: 'ERROR'
+        })
+        return false
+      }
     }
 
     executable = localeEmulatorPath

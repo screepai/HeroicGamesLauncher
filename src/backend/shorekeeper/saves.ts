@@ -2,17 +2,16 @@ import AdmZip from 'adm-zip'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'graceful-fs'
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
-import os from 'node:os'
 import { join, relative, sep } from 'node:path'
 import type {
   ShorekeeperRemoteSaveMeta,
   ShorekeeperSaveSyncResult
 } from 'common/types/shorekeeper'
-import { isWindows } from 'backend/constants/environment'
 import { appFolder } from 'backend/constants/paths'
 import { GameConfig } from 'backend/game_config'
 import { logError, logInfo, LogPrefix } from 'backend/logger'
 import { libraryStore as sideloadLibraryStore } from 'backend/storeManagers/sideload/electronStores'
+import { getVnEngineForGame } from 'backend/vn_engine/detect'
 import { getVndbGameMatch } from 'backend/vndb'
 import {
   downloadShorekeeperSaveZip,
@@ -22,18 +21,18 @@ import {
   uploadShorekeeperSaveZip,
   type ShorekeeperConnectionOverride
 } from './client'
+import {
+  getConfirmedSaveLocation,
+  getEngineSaveCandidates,
+  getProfileSearchRoots,
+  isExistingDirectory,
+  isPathInsideInstall,
+  setConfirmedSaveLocation,
+  type SaveFolderInfo,
+  type SaveFolderSource
+} from './saveLocations'
 
-const COMMON_VN_SAVE_SUBDIRS = [
-  'savedata',
-  'save',
-  'saves',
-  'UserData',
-  'userdata',
-  'data/save',
-  'data/savedata',
-  'game/saves',
-  'SaveData'
-]
+export type { SaveFolderInfo, SaveFolderSource } from './saveLocations'
 
 const IGNORED_PROFILE_DIRS = new Set([
   'microsoft',
@@ -101,51 +100,6 @@ function normalizeMatchToken(value: string): string {
   return value
     .toLowerCase()
     .replace(/[\s_\-.:!?'’"()[\]【】「」『』・~～]+/g, '')
-}
-
-function getProfileSearchRoots(winePrefix?: string): string[] {
-  const roots: string[] = []
-  if (isWindows) {
-    const home = os.homedir()
-    const appData = process.env.APPDATA || join(home, 'AppData', 'Roaming')
-    const localAppData =
-      process.env.LOCALAPPDATA || join(home, 'AppData', 'Local')
-    roots.push(
-      appData,
-      localAppData,
-      join(home, 'AppData', 'LocalLow'),
-      join(home, 'Documents'),
-      join(home, 'Saved Games')
-    )
-  } else if (winePrefix) {
-    const driveCCandidates = [
-      join(winePrefix, 'drive_c'),
-      join(winePrefix, 'pfx', 'drive_c')
-    ]
-    for (const driveC of driveCCandidates) {
-      const usersDir = join(driveC, 'users')
-      if (!existsSync(usersDir)) continue
-      let userNames: string[] = []
-      try {
-        userNames = ['steamuser', os.userInfo().username, 'Public', 'Default']
-      } catch {
-        userNames = ['steamuser', 'Public', 'Default']
-      }
-      for (const user of new Set(userNames)) {
-        const userRoot = join(usersDir, user)
-        if (!existsSync(userRoot)) continue
-        roots.push(
-          join(userRoot, 'AppData', 'Roaming'),
-          join(userRoot, 'AppData', 'Local'),
-          join(userRoot, 'AppData', 'LocalLow'),
-          join(userRoot, 'Documents'),
-          join(userRoot, 'My Documents'),
-          join(userRoot, 'Saved Games')
-        )
-      }
-    }
-  }
-  return Array.from(new Set(roots)).filter((dir) => existsSync(dir))
 }
 
 async function searchProfileSaveFolder(
@@ -303,26 +257,73 @@ export async function getRecordedSaveSyncStatus(
   }
 }
 
-export async function detectVnSaveFolder(
+export async function getSaveFolderInfo(
   appName: string
-): Promise<string | null> {
+): Promise<SaveFolderInfo> {
   const settings = await GameConfig.get(appName).getSettings()
+  const games = sideloadLibraryStore.get('games', [])
+  const game = games.find((g) => g.app_name === appName)
+  const gameRoot = game?.install?.install_path || game?.folder_name
+
+  let engine: string | null = null
+  if (game || gameRoot) {
+    try {
+      const engineInput =
+        game && game.install?.install_path
+          ? game
+          : gameRoot
+            ? {
+                install: {
+                  ...(game?.install ?? { is_dlc: false }),
+                  install_path: gameRoot
+                }
+              }
+            : game
+      const detected = await getVnEngineForGame(engineInput)
+      engine = detected.engine
+    } catch {
+      engine = null
+    }
+  }
+
+  const buildResult = (
+    path: string | null,
+    source: SaveFolderSource
+  ): SaveFolderInfo => ({
+    path,
+    source,
+    engine,
+    insideInstall: isPathInsideInstall(path, gameRoot)
+  })
+
   if (
     settings?.shorekeeperSavePath &&
     existsSync(settings.shorekeeperSavePath)
   ) {
-    return settings.shorekeeperSavePath
+    return buildResult(settings.shorekeeperSavePath, 'user')
   }
 
-  const games = sideloadLibraryStore.get('games', [])
-  const game = games.find((g) => g.app_name === appName)
-  const gameRoot = game?.install.install_path || game?.folder_name
+  const confirmed = getConfirmedSaveLocation(appName)
+  if (confirmed && (await isExistingDirectory(confirmed.path))) {
+    return buildResult(confirmed.path, 'confirmed')
+  }
+
+  const profileRoots = getProfileSearchRoots(settings?.winePrefix)
   if (gameRoot && existsSync(gameRoot)) {
-    for (const sub of COMMON_VN_SAVE_SUBDIRS) {
-      const candidate = join(gameRoot, ...sub.split('/'))
-      if (existsSync(candidate)) {
-        return candidate
-      }
+    const candidates = await getEngineSaveCandidates(
+      gameRoot,
+      engine,
+      profileRoots
+    )
+    if (candidates.length > 0) {
+      const best = candidates[0]
+      const source: SaveFolderSource =
+        best.confidence === 'exact'
+          ? 'engine-exact'
+          : best.confidence === 'engine'
+            ? 'engine'
+            : 'generic'
+      return buildResult(best.path, source)
     }
   }
 
@@ -351,17 +352,27 @@ export async function detectVnSaveFolder(
         .filter((d) => d.length >= 3)
     )
   )
-  const profileRoots = getProfileSearchRoots(settings?.winePrefix)
   const profileMatch = await searchProfileSaveFolder(
     profileRoots,
     titleTokens,
     devTokens
   )
   if (profileMatch) {
-    return profileMatch
+    return buildResult(profileMatch, 'profile-scan')
   }
 
-  return settings?.shorekeeperSavePath || null
+  if (settings?.shorekeeperSavePath) {
+    return buildResult(settings.shorekeeperSavePath, 'user')
+  }
+
+  return buildResult(null, null)
+}
+
+export async function detectVnSaveFolder(
+  appName: string
+): Promise<string | null> {
+  const info = await getSaveFolderInfo(appName)
+  return info.path
 }
 
 async function inspectSaveCandidateDir(
@@ -488,6 +499,10 @@ export async function discoverModifiedSaveFolder(
     }
   }
 
+  if (best?.path) {
+    setConfirmedSaveLocation(appName, best.path, 'discovered')
+  }
+
   return best?.path ?? null
 }
 
@@ -564,8 +579,10 @@ export async function syncShorekeeperSaves(
 ): Promise<ShorekeeperSaveSyncResult> {
   try {
     let discoveredSavePath: string | undefined
-    let saveDir =
-      options?.saveFolderOverride || (await detectVnSaveFolder(appName))
+    const detectedInfo = options?.saveFolderOverride
+      ? null
+      : await getSaveFolderInfo(appName)
+    let saveDir = options?.saveFolderOverride || detectedInfo?.path || null
     if (!saveDir && typeof options?.sessionStartedAt === 'number') {
       const discovered = await discoverModifiedSaveFolder(
         appName,
@@ -574,11 +591,6 @@ export async function syncShorekeeperSaves(
       if (discovered) {
         saveDir = discovered
         discoveredSavePath = discovered
-        try {
-          GameConfig.get(appName).setSetting('shorekeeperSavePath', discovered)
-        } catch {
-          // best-effort persist
-        }
         logInfo(
           `Auto-discovered Shorekeeper save folder for ${appName}: ${discovered}`,
           LogPrefix.Backend
@@ -678,6 +690,16 @@ export async function syncShorekeeperSaves(
           syncedAt: uploadedMeta.updatedAt || new Date().toISOString(),
           inSync: true
         })
+        if (
+          localChanged &&
+          !options?.saveFolderOverride &&
+          !discoveredSavePath &&
+          detectedInfo?.source !== 'user' &&
+          (typeof options?.sessionStartedAt === 'number' ||
+            Boolean(lastLocalHash))
+        ) {
+          setConfirmedSaveLocation(appName, saveDir, 'sync')
+        }
         logInfo(`Uploaded Shorekeeper saves for ${appName}`, LogPrefix.Backend)
         return {
           status: 'uploaded',

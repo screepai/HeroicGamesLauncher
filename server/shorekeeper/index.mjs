@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 import os from 'node:os'
 import path from 'node:path'
-import { createShorekeeperServer, ensureToken } from './server.mjs'
+import {
+  createShorekeeperServer,
+  ensurePhoneToken,
+  ensureToken
+} from './server.mjs'
 
 const libraryDir = process.env.SHOREKEEPER_LIBRARY_DIR || path.resolve('./vns')
 const dataDir = process.env.SHOREKEEPER_DATA_DIR || path.resolve('./data')
@@ -12,6 +16,7 @@ const smbShareHint = process.env.SHOREKEEPER_SMB_HINT || ''
 const autoExtract = process.env.SHOREKEEPER_AUTO_EXTRACT === '1'
 
 const token = await ensureToken(dataDir, process.env.SHOREKEEPER_TOKEN)
+await ensurePhoneToken(dataDir)
 
 const server = createShorekeeperServer({
   libraryDir,

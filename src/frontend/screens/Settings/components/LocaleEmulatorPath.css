@@ -1,0 +1,50 @@
+.localeEmulatorStatus {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  margin-top: var(--space-xs);
+  min-width: 0;
+}
+
+.localeEmulatorStatus__row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-sm);
+  /* Reserve the button's height so the row doesn't jump once status loads. */
+  min-height: 36px;
+}
+
+.localeEmulatorStatus__text {
+  font-size: var(--text-sm);
+  color: var(--text-neutral-muted);
+  overflow-wrap: anywhere;
+}
+
+.localeEmulatorStatus__text[data-state='ready'] {
+  color: var(--text-default);
+}
+
+.localeEmulatorStatus__hint {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-neutral-muted);
+  text-align: start;
+}
+
+.localeEmulatorStatus__progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+}
+
+.localeEmulatorStatus__current {
+  font-size: var(--text-xs);
+  color: var(--text-neutral-muted);
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.localeEmulatorStatus .Alert {
+  text-align: start;
+}
