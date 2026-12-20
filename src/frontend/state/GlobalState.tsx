@@ -1496,6 +1496,17 @@ class GlobalState extends PureComponent<Props> {
     })
 
     window.api.handleRefreshLibrary((e, runner) => {
+      if (runner === 'sideload') {
+        // The backend already committed this change. Reload just these games
+        // even when a different store is still refreshing.
+        this.setState({
+          sideloadedLibrary: applyGameOverrides(
+            sideloadLibrary.get('games', [])
+          )
+        })
+        invalidateGameAvailability()
+        return
+      }
       this.refreshLibrary({
         checkForUpdates: false,
         runInBackground: true,

@@ -527,10 +527,16 @@ if (!gotTheLock) {
       void mainWindow.webContents.setVisualZoomLevelLimits(1, 1)
     }, 200)
 
-    // Non-blocking background Shorekeeper sync so startup stays instant
+    // Keep watching even if Shorekeeper is first enabled after startup.
+    const catalogWatcher = new AbortController()
+    app.once('will-quit', () => catalogWatcher.abort())
     setTimeout(() => {
       void (async () => {
         try {
+          const { watchShorekeeperCatalog } =
+            await import('./shorekeeper/catalogEvents')
+          if (catalogWatcher.signal.aborted) return
+          watchShorekeeperCatalog(catalogWatcher.signal)
           const { getShorekeeperConfig, hasStoredShorekeeperToken } =
             await import('./shorekeeper/client')
           const cfg = getShorekeeperConfig()
@@ -1103,6 +1109,11 @@ addHandler('refreshLibrary', async (e, library?) => {
     await libraryManagerMap[library].refresh()
   } else {
     const allRefreshPromises = []
+    allRefreshPromises.push(
+      import('./shorekeeper/sync').then(({ refreshLiveCatalog }) =>
+        refreshLiveCatalog(AbortSignal.timeout(5000))
+      )
+    )
     for (const manager of Object.values(libraryManagerMap)) {
       allRefreshPromises.push(manager.refresh())
     }

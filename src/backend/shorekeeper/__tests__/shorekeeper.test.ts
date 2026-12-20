@@ -173,7 +173,13 @@ import {
   discoverModifiedSaveFolder,
   syncShorekeeperSaves
 } from '../saves'
-import { runFullShorekeeperSync, syncShorekeeperCatalog } from '../sync'
+import { sendFrontendMessage } from 'backend/ipc'
+import { watchShorekeeperCatalog } from '../catalogEvents'
+import {
+  refreshLiveCatalog,
+  runFullShorekeeperSync,
+  syncShorekeeperCatalog
+} from '../sync'
 
 async function spawnShorekeeperDaemon(
   libraryDir: string,
@@ -298,6 +304,65 @@ describe('Shorekeeper hybrid client + daemon integration', () => {
     const result = await uploadArchiveToShorekeeper({ archivePath })
     expect(result.status).toBe('error')
     expect(result.error).toContain('missing part 1')
+  })
+
+  it('pushes server changes into an open library until shutdown', async () => {
+    const controller = new AbortController()
+    const waitForCount = async (count: number) => {
+      const deadline = Date.now() + 4000
+      while (mockGames.length !== count && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      expect(mockGames).toHaveLength(count)
+    }
+    mockSmbPath = serverLibraryDir
+    try {
+      watchShorekeeperCatalog(controller.signal)
+      await waitForCount(1)
+      const folder = join(serverLibraryDir, 'Pushed')
+      await mkdir(folder)
+      await writeFile(join(folder, 'game.exe'), 'game')
+      await waitForCount(2)
+      await writeFile(
+        join(serverDataDir, 'catalog-launchers.json'),
+        JSON.stringify({ Pushed: [] })
+      )
+      await waitForCount(1)
+      expect(mockGames[0].title).toBe('White Album 2')
+    } finally {
+      controller.abort()
+    }
+  }, 15000)
+
+  it('notifies an open library only on catalog changes and keeps local games', async () => {
+    const refresh = () => refreshLiveCatalog(AbortSignal.timeout(5000))
+    mockSmbPath = serverLibraryDir
+    await refresh()
+    const original = mockGames[0]
+    const local = { ...original, app_name: 'local', shorekeeper: undefined }
+    mockGames.push(local)
+    jest.mocked(sendFrontendMessage).mockClear()
+    await refresh()
+    expect(sendFrontendMessage).not.toHaveBeenCalled()
+    expect(mockGames[0]).toBe(original)
+
+    const folder = join(serverLibraryDir, 'Second')
+    await mkdir(folder)
+    await writeFile(join(folder, 'Game.exe'), 'game')
+    await refresh()
+    expect(mockGames).toHaveLength(3)
+    expect(sendFrontendMessage).toHaveBeenCalledWith(
+      'refreshLibrary',
+      'sideload'
+    )
+    await rm(folder, { recursive: true })
+    await refresh()
+    expect(mockGames.map((g) => g.app_name)).toEqual([
+      original.app_name,
+      'local'
+    ])
+    expect(sendFrontendMessage).toHaveBeenCalledTimes(2)
+    expect(existsSync(join(serverDataDir, 'metadata.json'))).toBe(false)
   })
 
   it('prefers the local cache over NAS and drops removed direct entries', async () => {

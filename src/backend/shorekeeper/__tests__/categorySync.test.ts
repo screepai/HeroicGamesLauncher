@@ -120,7 +120,11 @@ import {
   diffCategoriesAgainstSnapshot,
   saveCategorySyncSnapshot
 } from '../categorySync'
-import { clearShorekeeperMetadataCache, syncShorekeeperMetadata } from '../sync'
+import {
+  clearShorekeeperMetadataCache,
+  refreshLiveCatalog,
+  syncShorekeeperMetadata
+} from '../sync'
 
 function makeAliasedGame(localAppName: string, skId: string): GameInfo {
   return {
@@ -188,6 +192,29 @@ describe('Shorekeeper category & setting sync', () => {
     global.fetch = originalFetch
     clearShorekeeperMetadataCache()
     clearCategorySyncSnapshot()
+  })
+
+  it('maps pushed categories to local IDs and protects pending edits', async () => {
+    mockGames = [makeAliasedGame('local', 'sk-1')]
+    saveCategorySyncSnapshot({ categories: {}, order: [] })
+    const incoming = {
+      items: [],
+      customCategories: { Playing: ['sk-1_sideload'] },
+      customCategoriesOrder: ['Playing']
+    }
+    global.fetch = jest.fn(async () => Response.json(incoming))
+    await refreshLiveCatalog(AbortSignal.timeout(3000))
+    expect(mockCustomCategories).toEqual({ Playing: ['local_sideload'] })
+    expect(mockSendFrontendMessage).toHaveBeenCalledWith(
+      'customCategoriesChanged',
+      {
+        customCategories: mockCustomCategories,
+        customCategoriesOrder: ['Playing']
+      }
+    )
+    mockCustomCategories.Playing = []
+    await refreshLiveCatalog(AbortSignal.timeout(3000))
+    expect(mockCustomCategories.Playing).toEqual([])
   })
 
   it('first sync stamps existing memberships as oldest so recorded changes win', () => {

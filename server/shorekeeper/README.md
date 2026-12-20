@@ -29,6 +29,41 @@ On first run, if `SHOREKEEPER_TOKEN` is not set, a random 48-character bearer to
 
 Without `SHOREKEEPER_TOKEN`, the generated token is also printed to the log on every start, so treat the log as private.
 
+## Live library updates
+
+Heroic subscribes to the authenticated `GET /api/catalog/events` stream.
+Shorekeeper sends a `catalog` event on connect, on top-level library changes,
+after server file operations and when the launcher list or metadata changes.
+Clients fetch `GET /api/catalog?live=1` with the previous ETag and refresh
+the open library. Pending local category edits wait for a full sync. Save
+files and screenshots are never transferred by this stream.
+
+Allow long-lived HTTP responses through any reverse proxy and disable
+response buffering for the event stream. When copying games directly, move
+the finished folders into the library so the server sees a complete game.
+
+## Pinning game launchers
+
+To keep the catalog from guessing which executable to launch, create
+`catalog-launchers.json` in the server data directory.
+Use exact folder names and paths relative to each game folder.
+
+```json
+{
+  "Example": [
+    { "title": "Example JP", "executable": "game.exe" },
+    { "title": "Example EN", "executable": "en/game.exe" }
+  ],
+  "Incomplete download": []
+}
+```
+
+The first launcher keeps the folder's original catalog ID. Additional launchers
+get separate IDs based on their paths for playtime and saves. Keep the first
+entry in place once saves have synced. Editions still share the same files.
+Set different save folders in Heroic when needed. Missing executables are
+skipped. An empty list hides the folder without changing any files.
+
 ## Docker Compose
 
 Edit the library volume path in `docker-compose.yml`. It is mounted read-only (`:ro`) by default, which is enough to install and play. Remove `:ro` to upload, extract, edit game files, or use "Free up space". Then run:

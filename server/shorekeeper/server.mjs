@@ -4,7 +4,7 @@ import {
   randomUUID,
   timingSafeEqual
 } from 'node:crypto'
-import { createReadStream, createWriteStream, existsSync } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, watch } from 'node:fs'
 import {
   copyFile,
   lstat,
@@ -219,7 +219,8 @@ async function buildFolderCatalogItem(
   libraryDir,
   folderName,
   previousItem,
-  detectEngineFn = detectFolderEngine
+  detectEngineFn = detectFolderEngine,
+  executables
 ) {
   const fullPath = path.join(libraryDir, folderName)
   let dirMtimeNs = 0n
@@ -239,6 +240,7 @@ async function buildFolderCatalogItem(
     sizeBytes += file.size
     latestMtime = Math.max(latestMtime, file.mtimeMs)
     const score = executableScore(file.relativePath)
+    if (Number.isFinite(score)) executables?.add(file.relativePath)
     if (score > bestScore) {
       bestScore = score
       executableRelPath = file.relativePath
@@ -559,7 +561,8 @@ function executableScore(relativePath) {
 async function scanLibrary(
   libraryDir,
   previousById,
-  detectEngineFn = detectFolderEngine
+  detectEngineFn = detectFolderEngine,
+  launchers = {}
 ) {
   if (!existsSync(libraryDir)) {
     return []
@@ -574,14 +577,42 @@ async function scanLibrary(
     }
     if (entry.isDirectory()) {
       const id = makeStableGameId(entry.name)
-      items.push(
-        await buildFolderCatalogItem(
-          libraryDir,
-          entry.name,
-          previousById?.get(id),
-          detectEngineFn
-        )
+      const pins = Object.hasOwn(launchers, entry.name)
+        ? launchers[entry.name]
+        : undefined
+      if (Array.isArray(pins) && !pins.length) continue
+      const executables = new Set()
+      const item = await buildFolderCatalogItem(
+        libraryDir,
+        entry.name,
+        previousById?.get(id),
+        detectEngineFn,
+        pins ? executables : undefined
       )
+      if (!Array.isArray(pins)) {
+        items.push(item)
+        continue
+      }
+      // Only publish files actually found in this folder. Never substitute
+      // another edition's launcher or save ID if a pinned file disappears.
+      for (const [index, pin] of pins.entries()) {
+        if (!executables.delete(pin?.executable)) continue
+        const detected =
+          pin.executable === item.executableRelPath
+            ? item
+            : await detectEngineFn(
+                path.join(libraryDir, entry.name),
+                pin.executable
+              )
+        items.push({
+          ...item,
+          id: index ? makeStableGameId(entry.name + '/' + pin.executable) : id,
+          title: pin.title || item.title,
+          engine: detected.engine,
+          isVnEngine: detected.isVnEngine,
+          executableRelPath: pin.executable
+        })
+      }
     } else if (entry.isFile() && isArchiveName(entry.name)) {
       const part = archivePart(entry.name)
       const group = part && groups.get(part.signature)
@@ -594,30 +625,114 @@ async function scanLibrary(
   return items.sort((a, b) => a.title.localeCompare(b.title))
 }
 
+async function modificationTime(file) {
+  try {
+    return (await stat(file, { bigint: true })).mtimeNs
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+}
+
+// Share one pair of directory watchers across all signed-in desktop clients.
+// A reconnect always starts with a refresh, including changes made offline.
+function createCatalogEvents(libraryDir, dataDir) {
+  const clients = new Set()
+  const watchers = []
+  let pending
+  let heartbeat
+  function broadcast(message) {
+    for (const res of clients) {
+      if (!res.write(message)) res.destroy()
+    }
+  }
+  const update = 'event: catalog\ndata: {}\n\n'
+  function changed() {
+    if (!clients.size || pending) return
+    pending = setTimeout(() => {
+      pending = undefined
+      broadcast(update)
+    }, 350)
+  }
+  function stop() {
+    clearTimeout(pending)
+    pending = undefined
+    clearInterval(heartbeat)
+    for (const watcher of watchers.splice(0)) watcher.close()
+    for (const res of clients) res.end()
+    clients.clear()
+  }
+  function subscribe(res) {
+    if (!clients.size) {
+      try {
+        watchers.push(watch(libraryDir, changed))
+        watchers.push(
+          watch(dataDir, (_, name) => {
+            if (
+              !name ||
+              name === 'catalog-launchers.json' ||
+              name === 'metadata.json'
+            )
+              changed()
+          })
+        )
+        for (const watcher of watchers) watcher.on('error', stop)
+      } catch (error) {
+        stop()
+        throw error
+      }
+      heartbeat = setInterval(() => broadcast(': keepalive\n\n'), 20000)
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-store',
+      'X-Accel-Buffering': 'no'
+    })
+    clients.add(res)
+    res.once('close', () => {
+      clients.delete(res)
+      if (!clients.size) stop()
+    })
+    res.write(update)
+  }
+  return { subscribe, changed, stop }
+}
+
 // One snapshot per server. Concurrent readers share the walk, and a write
 // detaches any in-flight scan so it cannot republish an obsolete snapshot.
-function createCatalog(libraryDir, detectEngineFn = detectFolderEngine) {
+function createCatalog(libraryDir, detectEngineFn, dataDir, onChange) {
+  const launchersPath = path.join(dataDir, 'catalog-launchers.json')
   let cached
   let lastById
   let pending
   function invalidate() {
     cached = undefined
     pending = undefined
+    onChange()
   }
   function read() {
     if (pending) return pending
     const request = (async () => {
-      let stamp
-      try {
-        stamp = (await stat(libraryDir, { bigint: true })).mtimeNs
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error
-      }
-      if (cached && cached.stamp === stamp) return cached
-      const items = await scanLibrary(libraryDir, lastById, detectEngineFn)
+      const stamp = await modificationTime(libraryDir)
+      const pinsStamp = await modificationTime(launchersPath)
+      if (cached && cached.stamp === stamp && cached.pinsStamp === pinsStamp)
+        return cached
+      const launchers =
+        pinsStamp !== undefined
+          ? JSON.parse(await readFile(launchersPath, 'utf8'))
+          : {}
+      const items = await scanLibrary(
+        libraryDir,
+        lastById,
+        detectEngineFn,
+        launchers
+      )
       const byId = new Map(items.map((item) => [item.id, item]))
       const snapshot = {
         stamp,
+        pinsStamp,
+        revision: createHash('sha256')
+          .update(JSON.stringify(items))
+          .digest('hex'),
         items,
         byId
       }
@@ -1169,7 +1284,13 @@ export function createShorekeeperServer(options) {
 
   const detectEngineFn = options.detectEngine ?? detectFolderEngine
   const extractorFn = options.runArchiveExtractor ?? runArchiveExtractor
-  const catalog = createCatalog(libraryDir, detectEngineFn)
+  const events = createCatalogEvents(libraryDir, dataDir)
+  const catalog = createCatalog(
+    libraryDir,
+    detectEngineFn,
+    dataDir,
+    events.changed
+  )
   const hub = createWalkthroughHub({
     dataDir,
     phoneToken: options.phoneToken,
@@ -1248,8 +1369,33 @@ export function createShorekeeperServer(options) {
         })
       }
 
+      if (pathname === '/api/catalog/events' && method === 'GET') {
+        return events.subscribe(res)
+      }
       if (pathname === '/api/catalog' && method === 'GET') {
-        const { items } = await catalog.read()
+        const { items, revision, stamp } = await catalog.read()
+        // Duplicate notifications skip both the directory walk and the metadata file.
+        if (url.searchParams.get('live') === '1') {
+          if (stamp === undefined)
+            return sendJson(res, 503, { error: 'Library unavailable' })
+          const metaStamp = await modificationTime(metadataPath)
+          const etag = `"${revision}-${metaStamp ?? 'none'}"`
+          res.setHeader('ETag', etag)
+          res.setHeader('Cache-Control', 'private, no-cache')
+          if (req.headers['if-none-match'] === etag) {
+            res.writeHead(304)
+            return res.end()
+          }
+          const { customCategories, customCategoriesOrder } =
+            metaStamp === undefined
+              ? {}
+              : JSON.parse(await readFile(metadataPath, 'utf8'))
+          return sendJson(res, 200, {
+            items,
+            customCategories,
+            customCategoriesOrder
+          })
+        }
         const meta = await readJsonFile(metadataPath, {})
         return sendJson(res, 200, {
           hostName,
@@ -1535,6 +1681,7 @@ export function createShorekeeperServer(options) {
         const merged = mergeMetadataPayload(current, incoming, deviceName)
         await mkdir(dataDir, { recursive: true })
         await writeFile(metadataPath, JSON.stringify(merged, null, 2), 'utf8')
+        events.changed()
         return sendJson(res, 200, merged)
       }
 
@@ -1874,6 +2021,7 @@ export function createShorekeeperServer(options) {
   server.keepAliveTimeout = 65_000
 
   server.on('close', () => {
+    events.stop()
     hub.closeAllSseClients()
   })
 

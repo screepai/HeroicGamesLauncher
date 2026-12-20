@@ -38,6 +38,7 @@ import {
   fetchShorekeeperMetadata,
   getShorekeeperConfig,
   getShorekeeperDeviceName,
+  hasStoredShorekeeperToken,
   normalizeShorekeeperUrl,
   postShorekeeperMetadata,
   shorekeeperFetch,
@@ -298,16 +299,144 @@ export function updateTransferredGame(
   sendFrontendMessage('refreshLibrary', 'sideload')
 }
 
-export async function syncShorekeeperCatalog(
+function getAliasedPairs() {
+  const localGames = sideloadLibraryStore.get('games', [])
+  return localGames
+    .filter(
+      (
+        g
+      ): g is GameInfo & {
+        shorekeeper: NonNullable<GameInfo['shorekeeper']>
+      } => Boolean(g.shorekeeper?.id && g.shorekeeper.id !== g.app_name)
+    )
+    .map((g) => ({ localAppName: g.app_name, skId: g.shorekeeper.id }))
+}
+
+// A live read must never turn pending local edits into deletions on the next
+// full sync. Leave reconciliation to the existing two-way merge in that case.
+function applyLiveCategories({
+  customCategories,
+  customCategoriesOrder
+}: Partial<ShorekeeperCustomCategoriesChangedPayload>) {
+  if (!customCategories || !Array.isArray(customCategoriesOrder)) return
+  const snapshot = getCategorySyncSnapshot()
+  if (!snapshot) return
+  const { localToCanonical, canonicalToLocal } =
+    buildCategoryAliasMaps(getAliasedPairs())
+  const local = configStore.get('games.customCategories', {})
+  const order = configStore.get('games.customCategoriesOrder', [])
+  const pending = diffCategoriesAgainstSnapshot({
+    localCategories: mapCategoriesKeys(local, localToCanonical),
+    localOrder: order,
+    snapshot,
+    now: new Date().toISOString(),
+    device: getShorekeeperDeviceName()
+  })
+  if (
+    pending.orderChanged ||
+    Object.keys(pending.categoryMembership).length ||
+    Object.keys(pending.categoryTombstones).length
+  )
+    return
+  const mapped = mapCategoriesKeys(customCategories, canonicalToLocal)
+  if (
+    JSON.stringify([mapped, customCategoriesOrder]) ===
+    JSON.stringify([local, order])
+  )
+    return
+  configStore.set('games.customCategories', mapped)
+  configStore.set('games.customCategoriesOrder', customCategoriesOrder)
+  saveCategorySyncSnapshot({
+    ...snapshot,
+    categories: mapCategoriesKeys(mapped, localToCanonical),
+    order: customCategoriesOrder
+  })
+  sendCustomCategoriesChangedMessage('customCategoriesChanged', {
+    customCategories: mapped,
+    customCategoriesOrder
+  })
+}
+
+// Serialize manual syncs, uploads and notifications. An event arriving
+// during path discovery must run afterwards, never overwrite a newer result.
+let catalogQueue = Promise.resolve()
+function queueCatalog<T>(work: () => Promise<T>) {
+  const result = catalogQueue.then(work)
+  catalogQueue = result.then(
+    () => undefined,
+    () => undefined
+  )
+  return result
+}
+
+let liveCatalog: { key: string; etag: string } | undefined
+
+function liveCatalogKey() {
+  const cfg = getShorekeeperConfig()
+  if (!cfg.enabled || !cfg.url || !hasStoredShorekeeperToken()) return
+  return JSON.stringify([cfg.url, cfg.smbMountPath, cfg.localCacheDir])
+}
+
+export function refreshLiveCatalog(signal: AbortSignal) {
+  return queueCatalog(() => readLiveCatalog(signal))
+}
+
+async function readLiveCatalog(signal: AbortSignal) {
+  signal.throwIfAborted()
+  const key = liveCatalogKey()
+  if (!key) {
+    liveCatalog = undefined
+    return
+  }
+  const etag = liveCatalog?.key === key ? liveCatalog.etag : undefined
+  const response = await shorekeeperFetch('/api/catalog?live=1', {
+    signal,
+    headers: etag ? { 'If-None-Match': etag } : {}
+  })
+  if (response.status === 304) return
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw new Error(`Shorekeeper HTTP ${response.status}`)
+  }
+  const catalog =
+    (await response.json()) as Partial<ShorekeeperCustomCategoriesChangedPayload> & {
+      items: ShorekeeperCatalogItem[]
+    }
+  const { items } = catalog
+  if (!Array.isArray(items)) throw new Error('Invalid Shorekeeper catalog')
+  const current = () => {
+    signal.throwIfAborted()
+    return key === liveCatalogKey()
+  }
+  if (!current()) return
+  await applyCatalog(items, current)
+  if (current()) {
+    applyLiveCategories(catalog)
+    const next = response.headers.get('etag')
+    liveCatalog = next ? { key, etag: next } : undefined
+  }
+}
+
+export function syncShorekeeperCatalog(
   override?: ShorekeeperConnectionOverride
 ): Promise<{ added: number; updated: number }> {
+  return queueCatalog(async () => {
+    liveCatalog = undefined
+    const catalog = await fetchShorekeeperCatalog(override)
+    return applyCatalog(catalog.items, () => true)
+  })
+}
+
+async function applyCatalog(
+  items: ShorekeeperCatalogItem[],
+  current: () => boolean
+) {
   const cfg = getShorekeeperConfig()
-  const catalog = await fetchShorekeeperCatalog(override)
   const paths = new Map<
     string,
     Awaited<ReturnType<typeof resolveShorekeeperGamePaths>>
   >()
-  await probePaths(catalog.items, async (item) => {
+  await probePaths(items, async (item) => {
     paths.set(item.id, await resolveShorekeeperGamePaths(item, cfg))
   })
 
@@ -330,6 +459,7 @@ export async function syncShorekeeperCatalog(
     // Retain edits made during the additional asynchronous probes.
     games = sideloadLibraryStore.get('games', [])
   }
+  if (!current()) return { added: 0, updated: 0 }
   games = [...games]
   const now = new Date().toISOString()
 
@@ -343,7 +473,7 @@ export async function syncShorekeeperCatalog(
     const id = game.shorekeeper?.id
     if (id && !indexById.has(id)) indexById.set(id, index)
   })
-  for (const item of catalog.items) {
+  for (const item of items) {
     const resolved = paths.get(item.id)!
 
     const existingIndex = indexById.get(item.id)
@@ -394,6 +524,7 @@ export async function syncShorekeeperCatalog(
 
       games[existingIndex] = {
         ...existing,
+        title: existing.app_name === item.id ? item.title : existing.title,
         art_cover: existing.art_cover || matchedImage,
         art_square: existing.art_square || matchedImage,
         is_installed: keepManualLocal ? true : resolved.isInstalled,
@@ -427,7 +558,13 @@ export async function syncShorekeeperCatalog(
     }
     if (
       g.shorekeeper.mode === 'nas-direct' &&
-      (!g.install.install_path || missing.has(g.install.install_path))
+      (!g.install.install_path ||
+        missing.has(g.install.install_path) ||
+        // A hidden launcher or stale SMB cache can leave the folder visible.
+        (g.app_name === g.shorekeeper.id &&
+          cfg.smbMountPath &&
+          g.install.install_path ===
+            toLocalPath(cfg.smbMountPath, g.shorekeeper.relativePath)))
     ) {
       return false
     }
@@ -487,16 +624,7 @@ export async function syncShorekeeperMetadata(
   // Alias locally-added games (whose app_name differs from their canonical
   // shorekeeper.id) onto shorekeeper.id so other devices receive their VNDB
   // match, cover, overrides, and playtime on first sync.
-  const localGames = sideloadLibraryStore.get('games', [])
-  const aliasedPairs = localGames
-    .filter(
-      (
-        g
-      ): g is GameInfo & {
-        shorekeeper: NonNullable<GameInfo['shorekeeper']>
-      } => Boolean(g.shorekeeper?.id && g.shorekeeper.id !== g.app_name)
-    )
-    .map((g) => ({ localAppName: g.app_name, skId: g.shorekeeper.id }))
+  const aliasedPairs = getAliasedPairs()
 
   const outgoingMatches = { ...getAllStoredMatches() }
   const outgoingOverrides = { ...getAllGameOverrides() }

@@ -94,6 +94,79 @@ test('auth: public ping, protected health rejects missing/invalid token and acce
   }
 })
 
+test('live catalog skips unchanged responses and tracks launcher changes without a restart', async () => {
+  const ctx = await startTestServer()
+  try {
+    const headers = { Authorization: 'Bearer ' + ctx.token }
+    const url = ctx.baseUrl + '/api/catalog?live=1'
+    assert.equal((await fetch(url)).status, 401)
+    const first = await fetch(url, { headers })
+    assert.equal((await first.json()).items.length, 2)
+    const etag = first.headers.get('etag')
+    assert.ok(etag)
+    headers['If-None-Match'] = etag
+    assert.equal((await fetch(url, { headers })).status, 304)
+    await writeFile(
+      path.join(ctx.dataDir, 'catalog-launchers.json'),
+      JSON.stringify({
+        Clannad: [{ title: 'Revised', executable: 'clannad.exe' }]
+      })
+    )
+    const changed = await fetch(url, { headers })
+    assert.equal(changed.status, 200)
+    assert.notEqual(changed.headers.get('etag'), etag)
+    assert.ok(
+      (await changed.json()).items.some((item) => item.title === 'Revised')
+    )
+    await rm(ctx.libraryDir, { recursive: true })
+    assert.equal((await fetch(url, { headers })).status, 503)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('pinned launchers share files but retain distinct stable save IDs', async () => {
+  const ctx = await startTestServer()
+  try {
+    const catalog = async () => {
+      const res = await fetch(ctx.baseUrl + '/api/catalog', {
+        headers: { Authorization: 'Bearer ' + ctx.token }
+      })
+      assert.equal(res.status, 200)
+      return (await res.json()).items.filter((item) => !item.isArchive)
+    }
+    const [original] = await catalog()
+    const folder = path.join(ctx.libraryDir, 'Clannad')
+    await writeFile(path.join(folder, 'data', 'alt.exe'), 'alternative')
+    await writeFile(
+      path.join(ctx.dataDir, 'catalog-launchers.json'),
+      JSON.stringify({
+        Clannad: [
+          { title: 'Original', executable: 'clannad.exe' },
+          { title: 'Alternative', executable: 'data/alt.exe' },
+          { executable: 'data/alt.exe' },
+          { executable: '../elsewhere.exe' }
+        ],
+        Empty: []
+      })
+    )
+    await mkdir(path.join(ctx.libraryDir, 'Empty'))
+    const [alt, main] = await catalog()
+    assert.equal(main.id, original.id)
+    assert.equal(alt.relativePath, original.relativePath)
+    assert.equal(alt.executableRelPath, 'data/alt.exe')
+    assert.notEqual(main.id, alt.id)
+    await rm(path.join(folder, 'clannad.exe'))
+    await mkdir(path.join(ctx.libraryDir, '.invalidate'))
+    assert.deepEqual(
+      (await catalog()).map((item) => item.id),
+      [alt.id]
+    )
+  } finally {
+    await ctx.close()
+  }
+})
+
 test('catalog, manifest, range downloads, and path traversal guard', async () => {
   const ctx = await startTestServer()
   const headers = { Authorization: `Bearer ${ctx.token}` }
