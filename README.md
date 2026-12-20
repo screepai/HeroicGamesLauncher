@@ -139,6 +139,7 @@ Heroic is built with Web Technologies:
 **Local library & Library management**
 
 - Folder watcher that offers newly added games, with exclusion rules
+- With Shorekeeper enabled, review new archives together at startup or while Heroic is open. Upload and extract the checked archives in order, then review skipped or failed items individually. Local originals are kept unless you choose to delete them.
 - Archive extraction: pick contents, multipart archives, correct Japanese file names, a free-space check, optional cleanup, and saved passwords that are tried automatically
 - Backup and restore of your local library metadata, including across operating systems
 - Library grouped by category, in your own drag-and-drop order

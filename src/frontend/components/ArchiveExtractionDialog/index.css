@@ -405,3 +405,50 @@
   flex-direction: column;
   gap: var(--space-xs);
 }
+
+.archiveBatch,
+.archiveBatchProgress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  overflow-wrap: anywhere;
+}
+
+.archiveBatch p {
+  margin: 0;
+}
+
+.archiveBatchProgress {
+  gap: var(--space-xs);
+}
+
+.archiveBatchList {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow-y: auto;
+  min-height: 96px;
+}
+
+.archiveBatchRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-xs) var(--space-md) var(--space-xs) var(--space-xs);
+}
+
+.archiveBatchRow + .archiveBatchRow {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.archiveBatchRow > .archiveBatchName {
+  flex: 1;
+}
+
+.archiveBatchRow small {
+  max-width: 52%;
+  color: var(--text-neutral-muted);
+}
+
+.archiveBatchRow small[role='alert'] {
+  color: var(--danger);
+}

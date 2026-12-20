@@ -18,7 +18,8 @@ import type {
 import {
   DEFAULT_ARCHIVE_PASSWORDS,
   getArchivePart,
-  getArchivePasswordCandidates
+  getArchivePasswordCandidates,
+  isShorekeeperArchiveName
 } from 'common/local_library_archive'
 import useAppSetting, {
   APP_SETTING_CHANGED_EVENT
@@ -56,6 +57,10 @@ import {
 } from './ArchiveExtractionDialog/logic'
 import { useArchiveSpaceCheck } from './ArchiveExtractionDialog/useArchiveSpaceCheck'
 
+import ArchiveBatchDialog, {
+  type ArchiveBatch
+} from './ArchiveExtractionDialog/ArchiveBatchDialog'
+
 import './ArchiveExtractionDialog/index.css'
 
 type Props = {
@@ -65,6 +70,8 @@ type Props = {
   source?: 'manual' | 'watcher'
   /** Set when this archive is one of several new items waiting in the watcher. */
   queue?: ArchiveQueueInfo
+  batch?: ArchiveBatch
+  uploadError?: string
 }
 
 const DEFAULT_PASSWORD_LIST = [...DEFAULT_ARCHIVE_PASSWORDS]
@@ -113,6 +120,8 @@ export default function ArchiveExtractionDialog({
   onClose,
   onExtracted,
   queue,
+  batch,
+  uploadError,
   source = 'watcher'
 }: Props) {
   const { t } = useTranslation()
@@ -200,7 +209,11 @@ export default function ArchiveExtractionDialog({
 
   useEffect(() => {
     resetArchiveDialog(archive)
-  }, [archive, resetArchiveDialog])
+    if (uploadError) {
+      setError(describeShorekeeperError(uploadError, t))
+      setPasswordRequired(isPasswordError(new Error(uploadError)))
+    }
+  }, [archive, resetArchiveDialog, uploadError, t])
 
   useEffect(
     () =>
@@ -680,7 +693,10 @@ export default function ArchiveExtractionDialog({
     stage === 'extracting' ||
     stage === 'shorekeeper-uploading' ||
     stage === 'deleting'
-  const canUploadToShorekeeper = shorekeeperEnabled && !isNestedArchive
+  const canUploadToShorekeeper =
+    shorekeeperEnabled &&
+    !isNestedArchive &&
+    isShorekeeperArchiveName(archiveFileName)
   const effectiveProgress: LocalLibraryArchiveExtractionProgress =
     stage === 'shorekeeper-uploading'
       ? {
@@ -814,6 +830,23 @@ export default function ArchiveExtractionDialog({
       {deletePreviousArchiveControl}
     </div>
   )
+
+  if (
+    batch &&
+    shorekeeperEnabled &&
+    stage === 'prompt' &&
+    !isNestedArchive &&
+    !error &&
+    !passwordRequired &&
+    batch.archives.some((entry) => isShorekeeperArchiveName(entry.folderPath))
+  ) {
+    return (
+      <ArchiveBatchDialog
+        {...batch}
+        askToDelete={askToDeleteArchiveAfterExtraction}
+      />
+    )
+  }
 
   return (
     <Modal

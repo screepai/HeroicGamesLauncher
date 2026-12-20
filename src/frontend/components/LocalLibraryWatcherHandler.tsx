@@ -10,7 +10,13 @@ import {
 } from 'frontend/state/InstallGameModal'
 
 import ArchiveExtractionDialog from './ArchiveExtractionDialog'
+import type { ArchiveBatch } from './ArchiveExtractionDialog/ArchiveBatchDialog'
 import type { ArchiveQueueInfo } from './ArchiveExtractionDialog/ArchiveExtractionStages'
+
+type WatchItem = LocalLibraryWatchEntry & {
+  individual?: boolean
+  uploadError?: string
+}
 
 export default function LocalLibraryWatcherHandler() {
   const { t } = useTranslation()
@@ -20,11 +26,8 @@ export default function LocalLibraryWatcherHandler() {
     true
   )
   const installModalOpen = useInstallGameModal((state) => state.isOpen)
-  const [pendingFolders, setPendingFolders] = useState<
-    LocalLibraryWatchEntry[]
-  >([])
-  const [currentFolder, setCurrentFolder] =
-    useState<LocalLibraryWatchEntry | null>(null)
+  const [pendingFolders, setPendingFolders] = useState<WatchItem[]>([])
+  const [currentFolder, setCurrentFolder] = useState<WatchItem | null>(null)
   // Items of this batch that were already answered, so the prompt can say
   // "2 of 3 new items". Starts over once the queue is empty.
   const [handledCount, setHandledCount] = useState(0)
@@ -73,9 +76,11 @@ export default function LocalLibraryWatcherHandler() {
         const currentFolderPaths = new Set(
           current.map((pendingFolder) => pendingFolder.folderPath)
         )
-        const newFolders = folders.filter(
-          (folder) => !currentFolderPaths.has(folder.folderPath)
-        )
+        const newFolders = folders.filter(({ folderPath }) => {
+          if (currentFolderPaths.has(folderPath)) return false
+          currentFolderPaths.add(folderPath)
+          return true
+        })
 
         if (newFolders.length === 0) {
           return current
@@ -93,9 +98,12 @@ export default function LocalLibraryWatcherHandler() {
 
     const removeListener: () => void =
       window.api.handleLocalLibraryFolderAdded(handleFolderAdded)
+    // Also catch messages missed while the window was hidden or restoring.
+    window.addEventListener('focus', drainPendingFolders)
     drainPendingFolders()
 
     return () => {
+      window.removeEventListener('focus', drainPendingFolders)
       active = false
       removeListener()
     }
@@ -201,9 +209,46 @@ export default function LocalLibraryWatcherHandler() {
   ])
 
   if (currentFolder?.isArchive) {
+    const archives = [currentFolder, ...pendingFolders].filter(
+      (entry) => entry.isArchive && !entry.individual
+    )
+    const finishBatch: ArchiveBatch['onFinish'] = (
+      reviewed,
+      handled,
+      errors
+    ) => {
+      // Only consume the snapshot the user saw. Later arrivals and
+      // ordinary game folders stay in the queue.
+      const paths = new Set(reviewed.map((entry) => entry.folderPath))
+      setPendingFolders((pending) =>
+        [currentFolder, ...pending]
+          .filter((entry) => !handled.has(entry.folderPath))
+          .map((entry) =>
+            paths.has(entry.folderPath)
+              ? {
+                  ...entry,
+                  individual: true,
+                  uploadError: errors.get(entry.folderPath)
+                }
+              : entry
+          )
+      )
+      setHandledCount((count) => count + handled.size)
+      setCurrentFolder(null)
+    }
     return (
       <ArchiveExtractionDialog
+        key={currentFolder.folderPath}
         archive={currentFolder}
+        uploadError={currentFolder.uploadError}
+        batch={
+          !currentFolder.individual && archives.length > 1
+            ? {
+                archives,
+                onFinish: finishBatch
+              }
+            : undefined
+        }
         queue={queue}
         onClose={finishCurrent}
         onExtracted={(folder) => {
@@ -212,7 +257,7 @@ export default function LocalLibraryWatcherHandler() {
               (pendingFolder) => pendingFolder.folderPath !== folder.folderPath
             )
           )
-          openInstallGameModal({
+          void openInstallGameModal({
             appName: '',
             runner: 'sideload',
             gameInfo: null,

@@ -291,7 +291,7 @@ describe('local library watcher', () => {
     }
   })
 
-  it('ignores existing archives and reports a newly added archive', async () => {
+  it('ignores previously seen archives and reports a newly added archive', async () => {
     const rootPath = await fs.mkdtemp(
       join(process.cwd(), '.tmp-heroic-local-library-')
     )
@@ -309,7 +309,7 @@ describe('local library watcher', () => {
     )
     const watcher = new LocalLibraryWatcher(
       (folder) => resolveAddedFolder(folder),
-      createWatcherState(),
+      createWatcherState({ [rootPath]: ['Existing Game.zip'] }),
       testWatcherOptions
     )
 
@@ -323,6 +323,90 @@ describe('local library watcher', () => {
         title: 'New Game'
       })
     } finally {
+      watcher.stop()
+      await fs.rm(rootPath, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['first scan', 'restart', 'live'])(
+    'queues a whole archive group before the first drain on %s',
+    async (mode) => {
+      const rootPath = await fs.mkdtemp(
+        join(process.cwd(), '.tmp-heroic-group-')
+      )
+      const state = createWatcherState()
+      const drains: Promise<LocalLibraryWatcherQueuedEntry[]>[] = []
+      const watcher = new LocalLibraryWatcher(
+        () => {
+          drains.push(watcher.drainQueuedEntries())
+        },
+        state,
+        { ...testWatcherOptions, maxConcurrentStabilityChecks: 1 }
+      )
+      watcher.setExclusionRules(['Ignored*'])
+      try {
+        await fs.mkdir(join(rootPath, 'Installed'))
+        if (mode !== 'first scan') await watcher.setPath(rootPath)
+        if (mode === 'restart') watcher.stop()
+        for (const name of [
+          'First.zip',
+          'Second.7z.001',
+          'Second.7z.002',
+          'Third.rar',
+          'Ignored.zip'
+        ]) {
+          await fs.writeFile(join(rootPath, name), 'data')
+        }
+        if (mode !== 'live') await watcher.setPath(rootPath)
+
+        await waitFor(() => expect(drains.length).toBeGreaterThan(0))
+        expect((await drains[0]).map((entry) => entry.title).sort()).toEqual([
+          'First',
+          'Second',
+          'Third'
+        ])
+        await watcher.setPath(rootPath)
+        await delay(180)
+        expect((await Promise.all(drains)).flat()).toHaveLength(3)
+      } finally {
+        watcher.stop()
+        await fs.rm(rootPath, { recursive: true, force: true })
+      }
+    }
+  )
+
+  it('rechecks undrained archives together with offline additions and lets active downloads finish later', async () => {
+    const rootPath = await fs.mkdtemp(join(process.cwd(), '.tmp-heroic-group-'))
+    const state = createWatcherState({ [rootPath]: ['Queued.zip'] })
+    const added = jest.fn()
+    const watcher = new LocalLibraryWatcher(added, state, testWatcherOptions)
+    const downloading = join(rootPath, 'Downloading.zip')
+    let writer: NodeJS.Timeout | undefined
+    try {
+      await state.saveQueue(rootPath, [
+        {
+          folderPath: join(rootPath, 'Queued.zip'),
+          title: 'Queued',
+          isArchive: true
+        }
+      ])
+      await fs.writeFile(join(rootPath, 'Queued.zip'), 'data')
+      await fs.writeFile(join(rootPath, 'Offline.zip'), 'data')
+      await fs.writeFile(downloading, 'partial')
+      writer = setInterval(() => appendFileSync(downloading, 'x'), 5)
+      await watcher.setPath(rootPath)
+      await waitFor(() => expect(added).toHaveBeenCalled())
+      expect(
+        (await watcher.drainQueuedEntries()).map((entry) => entry.title).sort()
+      ).toEqual(['Offline', 'Queued'])
+      clearInterval(writer)
+      added.mockClear()
+      await waitFor(() => expect(added).toHaveBeenCalled())
+      expect(await watcher.drainQueuedEntries()).toEqual([
+        expect.objectContaining({ folderPath: downloading })
+      ])
+    } finally {
+      clearInterval(writer)
       watcher.stop()
       await fs.rm(rootPath, { recursive: true, force: true })
     }

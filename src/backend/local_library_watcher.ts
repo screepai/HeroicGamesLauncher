@@ -419,38 +419,56 @@ class LocalLibraryWatcher {
       return
     }
 
-    this.queuedEntries = this.filterQueuedEntries(
+    const restored = this.filterQueuedEntries(
       loadedQueuedEntries,
       currentEntries
     )
-    await this.saveQueuedEntries(nextRootPath)
-    if (revision !== this.revision) {
-      return
-    }
+    const restoredFolders = restored.filter((entry) => !entry.isArchive)
+    this.queuedEntries = [...restoredFolders]
 
-    this.queuedEntries.forEach((entry) => this.onFolderAdded(entry))
-
-    let addedEntries: string[] = []
-    if (previousEntries) {
-      addedEntries = getAddedEntryNames(
-        previousEntries,
-        currentEntries,
-        this.exclusionRules,
-        this.caseInsensitiveNames
-      ).filter(
-        (entryName) =>
-          !this.queuedEntries.some(
-            (queuedEntry) =>
-              this.getEntryKey(basename(queuedEntry.folderPath)) ===
-              this.getEntryKey(entryName)
-          )
+    // On the first scan, baseline installed folders but offer existing archives.
+    const baseline =
+      previousEntries ??
+      new Set(
+        entries
+          .filter((entry) => entry.isDirectory())
+          .map((entry) => entry.name)
       )
-      this.reportAddedEntriesWhenReady(addedEntries, nextRootPath, revision)
-    }
+    // Recheck undrained archives alongside new arrivals. A download may have
+    // resumed while Heroic was closed.
+    const restoredKeys = new Set(
+      restored
+        .filter((entry) => entry.isArchive)
+        .map((entry) => this.getEntryKey(basename(entry.folderPath)))
+    )
+    const queuedKeys = new Set(
+      this.queuedEntries.map((entry) =>
+        this.getEntryKey(basename(entry.folderPath))
+      )
+    )
+    const addedEntries = getAddedEntryNames(
+      new Set(
+        [...baseline].filter(
+          (name) => !restoredKeys.has(this.getEntryKey(name))
+        )
+      ),
+      currentEntries,
+      this.exclusionRules,
+      this.caseInsensitiveNames
+    ).filter((name) => !queuedKeys.has(this.getEntryKey(name)))
+    this.reportAddedEntriesWhenReady(
+      addedEntries,
+      entries,
+      nextRootPath,
+      revision
+    )
+
+    // Persist the snapshot without pending entries before removing them from the queue.
     await this.saveKnownEntries(nextRootPath)
-    if (revision !== this.revision) {
-      return
-    }
+    if (revision !== this.revision) return
+    await this.saveQueuedEntries(nextRootPath)
+    if (revision !== this.revision) return
+    restoredFolders.forEach((entry) => this.onFolderAdded(entry))
 
     // Native watch notifications can be dropped on some platforms/filesystems.
     this.reconcileInterval = setInterval(() => {
@@ -485,7 +503,7 @@ class LocalLibraryWatcher {
   async drainQueuedEntries(): Promise<LocalLibraryFolder[]> {
     const queuedEntries = this.queuedEntries
     this.queuedEntries = []
-    if (this.rootPath) {
+    if (this.rootPath && queuedEntries.length) {
       await this.saveQueuedEntries(this.rootPath)
     }
     return queuedEntries
@@ -570,6 +588,7 @@ class LocalLibraryWatcher {
     this.knownEntries = currentEntries
     this.reportAddedEntriesWhenReady(
       addedEntries,
+      entries,
       watchedRootPath,
       watchedRevision
     )
@@ -610,31 +629,32 @@ class LocalLibraryWatcher {
   }
 
   private async saveQueuedEntries(rootPath: string): Promise<void> {
-    await this.state.saveQueue(rootPath, this.queuedEntries).catch(() => {})
-  }
-
-  private async queueEntry(
-    rootPath: string,
-    folder: LocalLibraryFolder
-  ): Promise<void> {
-    if (
-      !this.queuedEntries.some(
-        (queuedEntry) => queuedEntry.folderPath === folder.folderPath
-      )
-    ) {
-      this.queuedEntries.push(folder)
-      await this.saveQueuedEntries(rootPath)
-    }
+    await this.state
+      .saveQueue(rootPath, [...this.queuedEntries])
+      .catch(() => {})
   }
 
   private reportAddedEntriesWhenReady(
     entryNames: string[],
+    entries: Dirent[],
     rootPath: string,
     revision: number
   ): void {
-    for (const entryName of entryNames) {
-      this.pendingEntries.add(this.getEntryKey(entryName))
-      void this.reportAddedEntryWhenReady(entryName, rootPath, revision)
+    if (!entryNames.length) return
+    const files = new Set(
+      entries.filter((entry) => entry.isFile()).map((entry) => entry.name)
+    )
+    const archives: string[] = []
+    for (const name of entryNames) {
+      this.pendingEntries.add(this.getEntryKey(name))
+      if (files.has(name)) {
+        archives.push(name)
+      } else {
+        void this.reportStableEntries([name], false, rootPath, revision)
+      }
+    }
+    if (archives.length) {
+      void this.reportStableEntries(archives, true, rootPath, revision)
     }
   }
 
@@ -657,102 +677,107 @@ class LocalLibraryWatcher {
     }
   }
 
-  private async reportAddedEntryWhenReady(
-    entryName: string,
-    rootPath: string,
+  private async sampleEntry(
+    path: string,
+    isArchive: boolean,
     revision: number
-  ): Promise<void> {
-    const releaseStabilityCheck = await this.acquireStabilityCheck()
-
+  ) {
+    const release = await this.acquireStabilityCheck()
     try {
-      const archiveExtension = getArchiveExtension(entryName)
-      const folderPath = join(rootPath, entryName)
-      const isArchive = archiveExtension !== undefined
-
-      if (
-        !(await this.waitForEntryToStabilize(folderPath, isArchive, revision))
-      ) {
-        // Not reported (gave up, access denied or gone): forget it, so it is
-        // not persisted as already seen and the next scan offers it again.
-        if (rootPath === this.rootPath && revision === this.revision) {
-          this.knownEntries.delete(entryName)
-        }
-        return
-      }
-
-      if (
-        rootPath !== this.rootPath ||
-        revision !== this.revision ||
-        this.suppressedEntries.has(this.getEntryKey(entryName))
-      ) {
-        return
-      }
-
-      const folder = {
-        folderPath,
-        isArchive,
-        title: archiveExtension ? getArchiveTitle(entryName) : entryName
-      }
-      await this.queueEntry(rootPath, folder)
-      this.onFolderAdded(folder)
+      return revision === this.revision
+        ? await getEntryStabilitySignature(path, isArchive)
+        : null
     } finally {
-      releaseStabilityCheck()
-      this.pendingEntries.delete(this.getEntryKey(entryName))
-
-      if (rootPath === this.rootPath && revision === this.revision) {
-        await this.saveKnownEntries(rootPath)
-      }
+      release()
     }
   }
 
-  private async waitForEntryToStabilize(
-    entryPath: string,
+  private async reportStableEntries(
+    names: string[],
     isArchive: boolean,
+    rootPath: string,
     revision: number
-  ): Promise<boolean> {
-    let previousSignature: string | undefined
-    let stableChecks = 0
-    // The parts of a split archive are usually copied one after another, with
-    // pauses between them. Require a longer quiet period before reporting one.
-    const requiredStableChecks =
-      isArchive && getArchivePart(basename(entryPath))
+  ): Promise<void> {
+    // Sample a whole scan in rounds. Only filesystem work holds a slot, so a
+    // large batch shares one quiet period. Split volumes need a longer pause.
+    const requiredChecks =
+      isArchive && names.some((name) => getArchivePart(name))
         ? this.entryStableChecks * 2
         : this.entryStableChecks
+    let pending = names.map((name) => ({
+      name,
+      path: join(rootPath, name),
+      signature: undefined as EntryStabilitySignature,
+      stableChecks: 0
+    }))
 
     for (
-      let attempt = 0;
-      attempt < this.entryStabilityMaxAttempts && revision === this.revision;
+      let attempt = 1;
+      pending.length && revision === this.revision;
       attempt++
     ) {
-      const signature = await getEntryStabilitySignature(entryPath, isArchive)
-
-      if (signature === null) {
-        return false
-      }
-
-      if (signature && signature === previousSignature) {
-        stableChecks++
-        if (stableChecks >= requiredStableChecks) {
-          return true
-        }
-      } else {
-        previousSignature = signature
-        stableChecks = 0
-      }
-
-      await delay(this.entryStabilityIntervalMs)
-    }
-
-    if (revision === this.revision) {
-      logWarning(
-        [
-          `Giving up on local library entry "${entryPath}": it did not settle after ${this.entryStabilityMaxAttempts} checks`
-        ],
-        LogPrefix.Backend
+      const samples = await Promise.all(
+        pending.map(({ path }) => this.sampleEntry(path, isArchive, revision))
       )
-    }
+      if (revision !== this.revision) return
 
-    return false
+      const ready: LocalLibraryFolder[] = []
+      pending = pending.filter((item, index) => {
+        const { name, path } = item
+        const key = this.getEntryKey(name)
+        const signature = samples[index]
+        item.stableChecks =
+          signature && signature === item.signature ? item.stableChecks + 1 : 0
+        item.signature = signature
+
+        if (this.suppressedEntries.has(key)) {
+          this.pendingEntries.delete(key)
+          return false
+        }
+        if (signature && item.stableChecks >= requiredChecks) {
+          ready.push({
+            folderPath: path,
+            isArchive,
+            title: isArchive ? getArchiveTitle(name) : name
+          })
+        } else if (
+          signature !== null &&
+          attempt < this.entryStabilityMaxAttempts
+        ) {
+          return true
+        } else {
+          if (signature !== null) {
+            logWarning(
+              [
+                `Giving up on local library entry "${path}": it did not settle after ${attempt} checks`
+              ],
+              LogPrefix.Backend
+            )
+          }
+          // Let a later scan retry an entry that disappeared or never settled.
+          this.knownEntries.delete(name)
+        }
+        this.pendingEntries.delete(key)
+        return false
+      })
+
+      if (ready.length) {
+        // Publish the entire group before the first renderer drain.
+        const queued = new Set(
+          this.queuedEntries.map((entry) => entry.folderPath)
+        )
+        this.queuedEntries.push(
+          ...ready.filter((entry) => !queued.has(entry.folderPath))
+        )
+        await this.saveQueuedEntries(rootPath)
+        if (revision !== this.revision) return
+        ready.forEach((entry) => this.onFolderAdded(entry))
+      }
+      if (ready.length || !pending.length) {
+        await this.saveKnownEntries(rootPath)
+      }
+      if (pending.length) await delay(this.entryStabilityIntervalMs)
+    }
   }
 }
 
