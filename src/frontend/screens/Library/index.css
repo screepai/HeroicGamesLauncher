@@ -75,7 +75,6 @@ body:has(.libraryStickyTop) {
   background: color-mix(in srgb, var(--color-neutral-700) 92%, transparent);
   color: var(--text-default);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(8px);
   visibility: hidden;
   cursor: pointer;
   transition: background-color 150ms ease;

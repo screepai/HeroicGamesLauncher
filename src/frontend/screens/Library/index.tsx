@@ -377,23 +377,21 @@ export default React.memo(function Library(): JSX.Element {
   useLayoutEffect(() => {
     const scrollPosition = parseInt(storage?.getItem('scrollPosition') || '0')
 
-    const writeScrollPosition = () => {
-      storage?.setItem(
-        'scrollPosition',
-        document.body.scrollTop.toString() || '0'
-      )
+    // Avoid synchronous storage writes on every frame of a wheel gesture.
+    let pending = 0
+    const flushScrollPosition = () => {
+      if (!pending) return
+      window.clearTimeout(pending)
+      pending = 0
+      storage?.setItem('scrollPosition', String(document.body.scrollTop))
     }
-    // One localStorage write per frame instead of one per scroll event.
-    let storeFrame = 0
     const storeScrollPosition = () => {
-      if (storeFrame) return
-      storeFrame = requestAnimationFrame(() => {
-        storeFrame = 0
-        writeScrollPosition()
-      })
+      window.clearTimeout(pending)
+      pending = window.setTimeout(flushScrollPosition, 150)
     }
 
     document.body.addEventListener('scroll', storeScrollPosition)
+    window.addEventListener('pagehide', flushScrollPosition)
     // Wait for the responsive grids to reserve their off-screen rows.
     const restore = requestAnimationFrame(() => {
       document.body.scrollTo(0, scrollPosition || 0)
@@ -401,10 +399,8 @@ export default React.memo(function Library(): JSX.Element {
 
     return () => {
       cancelAnimationFrame(restore)
-      if (storeFrame) {
-        cancelAnimationFrame(storeFrame)
-        writeScrollPosition()
-      }
+      flushScrollPosition()
+      window.removeEventListener('pagehide', flushScrollPosition)
       document.body.removeEventListener('scroll', storeScrollPosition)
     }
   }, [])
