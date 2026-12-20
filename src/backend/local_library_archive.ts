@@ -30,6 +30,7 @@ import type {
   LocalLibraryWatchEntry
 } from 'common/types'
 
+import { archiveSourceSignature } from './archive/source'
 import { runTwoStageTarCommand } from './archive/tarPipeline'
 import {
   inspectZipCp932,
@@ -534,8 +535,19 @@ function isPathInside(parentPath: string, childPath: string): boolean {
   )
 }
 
-async function deleteLocalLibraryArchive(archivePath: string): Promise<void> {
+async function deleteLocalLibraryArchive(
+  archivePath: string,
+  expected: string | undefined
+): Promise<void> {
   const archiveInfo = await inspectLocalLibraryArchive(archivePath)
+  if (
+    !expected ||
+    expected !== (await archiveSourceSignature(archiveInfo.partPaths))
+  ) {
+    throw new Error(
+      'The original archive or its parts changed. No files were deleted.'
+    )
+  }
   await Promise.all(
     archiveInfo.partPaths.map((partPath) => fs.unlink(partPath))
   )

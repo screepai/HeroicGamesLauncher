@@ -303,7 +303,10 @@ interface AsyncIPCFunctions {
   inspectLocalLibraryArchive: (
     archivePath: string
   ) => Promise<LocalLibraryArchiveInfo>
-  drainLocalLibraryWatcherQueue: () => Promise<LocalLibraryWatchEntry[]>
+  drainLocalLibraryWatcherQueue: (
+    replay?: boolean
+  ) => Promise<LocalLibraryWatchEntry[]>
+  acknowledgeLibraryArchives: (paths: string[]) => Promise<void>
   listLocalLibraryArchive: (args: {
     archivePath: string
     password?: string
@@ -319,7 +322,7 @@ interface AsyncIPCFunctions {
     password?: string
     rootPath?: string
     selectedPaths: string[]
-  }) => Promise<{ folderPath: string; title: string }>
+  }) => Promise<{ folderPath: string; title: string; cleanupSignature: string }>
   /** How the last successful list/extract of this archive was unlocked. */
   getLocalLibraryArchivePasswordSource: (
     archivePath: string
@@ -331,7 +334,10 @@ interface AsyncIPCFunctions {
     selectedPaths?: string[]
   }) => Promise<LocalLibraryArchiveSpaceCheck>
   cancelLocalLibraryArchiveExtraction: (archivePath: string) => Promise<boolean>
-  deleteLocalLibraryArchive: (archivePath: string) => Promise<void>
+  deleteLocalLibraryArchive: (
+    archivePath: string,
+    signature: string | undefined
+  ) => Promise<void>
   backupLocalLibraryMetadata: (
     directoryPath: string,
     options?: { includeSecrets?: boolean }

@@ -39,16 +39,18 @@ const upload = jest.fn<Promise<unknown>, [{ archivePath: string }]>()
 const remove = jest.fn()
 const cancel = jest.fn()
 const drain = jest.fn()
+const acknowledge = jest.fn()
 let notify: () => void
 
 beforeEach(() => {
   mockEnabled = true
   useShorekeeperTransfers.setState({ progress: {}, inFlight: {} })
   drain.mockResolvedValue([])
-  upload.mockResolvedValue({ status: 'done' })
+  upload.mockResolvedValue({ status: 'done', cleanupSignature: 'third' })
   Object.assign(window, {
     api: {
       drainLocalLibraryWatcherQueue: drain,
+      acknowledgeLibraryArchives: acknowledge,
       handleLocalLibraryFolderAdded: (fn: () => void) => {
         notify = fn
         return () => undefined
@@ -108,7 +110,9 @@ it('combines live arrivals, uploads serially and retains late arrivals and failu
   expect(upload).toHaveBeenCalledTimes(1)
   drain.mockResolvedValueOnce([archive('Late.zip')])
   await act(() => Promise.resolve(notify()))
-  await act(() => Promise.resolve(resolveFirst({ status: 'done' })))
+  await act(() =>
+    Promise.resolve(resolveFirst({ status: 'done', cleanupSignature: 'first' }))
+  )
   expect(upload.mock.calls.map(([args]) => args.archivePath)).toEqual([
     '/library/One.rar',
     '/library/Two.zip',
@@ -119,9 +123,11 @@ it('combines live arrivals, uploads serially and retains late arrivals and failu
   )
   expect(await screen.findByText('/library/Two.zip')).toBeTruthy()
   expect(screen.getByLabelText('Archive password')).toBeTruthy()
+  expect(acknowledge).toHaveBeenCalledWith(['/library/One.rar'])
+  expect(acknowledge).not.toHaveBeenCalledWith(['/library/Two.zip'])
   expect(remove.mock.calls).toEqual([
-    ['/library/One.rar'],
-    ['/library/Three.zip']
+    ['/library/One.rar', 'first'],
+    ['/library/Three.zip', 'third']
   ])
   fireEvent.click(screen.getByText('Skip'))
   expect(await screen.findByText('/library/Late.zip')).toBeTruthy()

@@ -1,4 +1,5 @@
 import { app } from 'electron'
+import { archiveSourceSignature } from './archive/source'
 
 import { addHandler, sendFrontendMessage } from './ipc'
 import {
@@ -26,8 +27,10 @@ addHandler('checkLocalLibraryArchiveSpace', (_event, args) =>
   checkLocalLibraryArchiveSpace(args)
 )
 
-addHandler('extractLocalLibraryArchive', (_event, args) =>
-  extractLocalLibraryArchive({
+addHandler('extractLocalLibraryArchive', async (_event, args) => {
+  const { partPaths } = await inspectLocalLibraryArchive(args.archivePath)
+  const cleanupSignature = await archiveSourceSignature(partPaths)
+  const result = await extractLocalLibraryArchive({
     ...args,
     onBeforePathCreated: suppressLocalLibraryPath,
     onProgress: (progress) =>
@@ -37,7 +40,8 @@ addHandler('extractLocalLibraryArchive', (_event, args) =>
         progress
       )
   })
-)
+  return { ...result, cleanupSignature }
+})
 
 addHandler('getLocalLibraryArchivePasswordSource', (_event, archivePath) =>
   getLocalLibraryArchivePasswordSource(archivePath)
@@ -50,8 +54,8 @@ addHandler('cancelLocalLibraryArchiveExtraction', (_event, archivePath) =>
 // Do not leave 7z children running when the app quits mid-extraction
 app.on('before-quit', cancelAllLocalLibraryArchiveExtractions)
 
-addHandler('deleteLocalLibraryArchive', (_event, archivePath) =>
-  deleteLocalLibraryArchive(archivePath)
+addHandler('deleteLocalLibraryArchive', (_event, archivePath, signature) =>
+  deleteLocalLibraryArchive(archivePath, signature)
 )
 
 addHandler('findLocalLibraryNestedArchives', (_event, folderPath) =>

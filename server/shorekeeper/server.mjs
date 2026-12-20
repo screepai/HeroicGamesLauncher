@@ -7,6 +7,7 @@ import {
 import { createReadStream, createWriteStream, existsSync, watch } from 'node:fs'
 import {
   copyFile,
+  link,
   lstat,
   mkdir,
   readdir,
@@ -15,6 +16,7 @@ import {
   rename,
   rm,
   stat,
+  statfs,
   writeFile
 } from 'node:fs/promises'
 import http from 'node:http'
@@ -22,6 +24,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import {
+  checkRarDecoder,
   clearDirectoryContents,
   extractArchiveWithFallbacks,
   isArchivePasswordError,
@@ -110,6 +113,8 @@ function completeVolumes(parts) {
   )
 }
 
+// Keep filesystem identity private, including when file records are serialized.
+const sourceIdentity = Symbol('sourceIdentity')
 async function archiveFiles(libraryDir, names) {
   const files = []
   for (const relativePath of names) {
@@ -120,6 +125,13 @@ async function archiveFiles(libraryDir, names) {
       })
     files.push({
       relativePath,
+      [sourceIdentity]: [
+        info.dev,
+        info.ino,
+        info.ctimeMs,
+        info.mtimeMs,
+        info.size
+      ].join(':'),
       size: info.size,
       mtimeMs: Math.round(info.mtimeMs)
     })
@@ -345,6 +357,42 @@ function validateExtractPasswords(body) {
   return explicitPassword ? [explicitPassword] : []
 }
 
+// Some downloads wrap a single game archive (possibly split) with credits.
+// Only unwrap one layer, and never treat a game with bundled assets as a wrapper.
+async function findWrappedArchive(root) {
+  let dir = root
+  for (let depth = 0; depth <= 1; depth++) {
+    const entries = (await readdir(dir, { withFileTypes: true })).filter(
+      (entry) => !(entry.isFile() && /\.(txt|nfo|gif)$/i.test(entry.name))
+    )
+    if (entries.length === 1 && entries[0].isDirectory()) {
+      dir = path.join(dir, entries[0].name)
+      continue
+    }
+    if (
+      !entries.length ||
+      !entries.every(
+        (entry) =>
+          entry.isFile() && sanitizeArchiveFilename(entry.name) === entry.name
+      )
+    )
+      return
+    const groups = groupVolumes(entries)
+    if (!groups.size && entries.length === 1) {
+      return [path.join(dir, entries[0].name)]
+    }
+    const [parts] = groups.values()
+    if (parts?.length !== entries.length) return
+    if (!completeVolumes(parts)) {
+      throw Object.assign(
+        new Error('Missing or duplicate inner archive volumes'),
+        { statusCode: 400 }
+      )
+    }
+    return parts.map(({ name }) => path.join(dir, name))
+  }
+}
+
 async function extractArchiveOnServer({
   libraryDir,
   archiveName,
@@ -399,18 +447,55 @@ async function extractArchiveOnServer({
           ? [password]
           : ['']
 
-    for (let i = 0; i < passwordAttempts.length; i++) {
-      try {
-        await extractorFn(archivePath, stagingDir, passwordAttempts[i])
-        break
-      } catch (err) {
-        if (!isArchivePasswordError(err) || i === passwordAttempts.length - 1) {
-          throw err
+    async function unpack(input, output) {
+      for (let i = 0; i < passwordAttempts.length; i++) {
+        try {
+          await extractorFn(input, output, passwordAttempts[i])
+          break
+        } catch (err) {
+          if (
+            !isArchivePasswordError(err) ||
+            i === passwordAttempts.length - 1
+          ) {
+            throw err
+          }
+          await clearDirectoryContents(output)
         }
-        await clearDirectoryContents(stagingDir)
       }
+      await verifySafeExtractedTree(output)
     }
-    await verifySafeExtractedTree(stagingDir)
+
+    await unpack(archivePath, stagingDir)
+    const wrapped = await findWrappedArchive(stagingDir)
+    if (wrapped) {
+      // Isolate retries from the outer files and keep any accompanying credits.
+      const output = path.join(
+        path.dirname(wrapped[0]),
+        '.unpack-' + randomUUID()
+      )
+      await mkdir(output)
+      await unpack(wrapped[0], output)
+      const children = await readdir(output)
+      if (
+        !children.some((name) => !name.startsWith('.') && name !== '__MACOSX')
+      ) {
+        throw Object.assign(new Error('Inner archive extracted no files'), {
+          statusCode: 400
+        })
+      }
+      for (const name of children) {
+        const target = path.join(path.dirname(output), name)
+        if (existsSync(target)) {
+          throw Object.assign(
+            new Error('Inner archive conflicts with wrapper files'),
+            { statusCode: 400 }
+          )
+        }
+        await rename(path.join(output, name), target)
+      }
+      await rm(output, { recursive: true })
+      for (const file of wrapped) await rm(file)
+    }
 
     const topEntries = (
       await readdir(stagingDir, { withFileTypes: true })
@@ -423,10 +508,12 @@ async function extractArchiveOnServer({
       throw err
     }
 
+    // A hidden sibling may contain game data. Keep it alongside the folder.
+    const onlyEntry = (await readdir(stagingDir)).length === 1
     // Unwrap single top-level directory so archives like MyVN.zip -> MyVN/game.exe
     // don't end up double-nested as MyVN/MyVN/game.exe
     const sourceToMove =
-      topEntries.length === 1 && topEntries[0].isDirectory()
+      onlyEntry && topEntries[0].isDirectory()
         ? path.join(stagingDir, topEntries[0].name)
         : stagingDir
 
@@ -441,9 +528,7 @@ async function extractArchiveOnServer({
       // Never delete a replacement volume uploaded while extraction ran.
       const current = await archiveFiles(libraryDir, volumes)
       if (
-        current.some(
-          (f, i) => f.size !== files[i].size || f.mtimeMs !== files[i].mtimeMs
-        )
+        current.some((f, i) => f[sourceIdentity] !== files[i][sourceIdentity])
       ) {
         throw new Error('Archive changed during extraction')
       }
@@ -714,8 +799,25 @@ function createCatalog(libraryDir, detectEngineFn, dataDir, onChange) {
     const request = (async () => {
       const stamp = await modificationTime(libraryDir)
       const pinsStamp = await modificationTime(launchersPath)
-      if (cached && cached.stamp === stamp && cached.pinsStamp === pinsStamp)
-        return cached
+      if (cached && cached.stamp === stamp && cached.pinsStamp === pinsStamp) {
+        // Appends to an archive change the file without touching the directory.
+        // Recheck only the archive volumes, leaving game trees cached.
+        const snapshot = cached
+        let current = true
+        for (const item of snapshot.items) {
+          if (!item.isArchive) continue
+          const files = await archiveFiles(libraryDir, item[archiveParts])
+          const updated = archiveItem(item.relativePath, files)
+          if (
+            updated.sizeBytes !== item.sizeBytes ||
+            updated.updatedAt !== item.updatedAt
+          ) {
+            current = false
+            break
+          }
+        }
+        if (current) return snapshot
+      }
       const launchers =
         pinsStamp !== undefined
           ? JSON.parse(await readFile(launchersPath, 'utf8'))
@@ -748,7 +850,37 @@ function createCatalog(libraryDir, detectEngineFn, dataDir, onChange) {
   return { read, invalidate }
 }
 
-async function receiveFile(req, res, target) {
+async function fileDigest(filename) {
+  const digest = createHash('sha256')
+  for await (const chunk of createReadStream(filename)) digest.update(chunk)
+  return digest.digest('hex')
+}
+
+// A retry may reuse identical bytes. Never replace a different original,
+// including when another client completed an upload while this one ran.
+async function publishArchive(temp, target) {
+  try {
+    await link(temp, target)
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err
+    const existing = await lstat(target)
+    if (
+      !existing.isFile() ||
+      existing.size !== (await stat(temp)).size ||
+      (await fileDigest(target)) !== (await fileDigest(temp))
+    ) {
+      throw Object.assign(
+        new Error(
+          'An archive with this name already exists on Shorekeeper with different contents. Rename the new file and retry.'
+        ),
+        { statusCode: 409 }
+      )
+    }
+  }
+  await rm(temp)
+}
+
+async function receiveFile(req, res, target, publish = rename) {
   const temp = path.join(
     path.dirname(target),
     `.shorekeeper-upload-${randomUUID()}.part`
@@ -757,7 +889,7 @@ async function receiveFile(req, res, target) {
   try {
     await pipeline(req, output)
     if (!req.complete || res.destroyed) throw new Error('Upload interrupted')
-    await rename(temp, target)
+    await publish(temp, target)
   } catch (error) {
     await rm(temp, { force: true })
     throw error
@@ -1592,6 +1724,43 @@ export function createShorekeeperServer(options) {
         })
       }
 
+      if (pathname === '/api/archives/preflight' && method === 'POST') {
+        const body = JSON.parse(
+          (await readBodyBuffer(req, 8192)).toString('utf8')
+        )
+        const filename = sanitizeArchiveFilename(body.filename)
+        if (
+          !filename ||
+          !Number.isSafeInteger(body.uploadBytes) ||
+          body.uploadBytes < 0
+        ) {
+          return sendJson(res, 400, {
+            error: 'Invalid archive preflight request'
+          })
+        }
+        const destination = sanitizeFolderName(stripArchiveExtension(filename))
+        if (!destination)
+          return sendJson(res, 400, {
+            error: 'Invalid destination folder name'
+          })
+        if (existsSync(path.join(libraryDir, destination))) {
+          return sendJson(res, 409, {
+            error: 'Destination folder "' + destination + '" already exists'
+          })
+        }
+        await mkdir(libraryDir, { recursive: true })
+        const { bavail, bsize } = await statfs(libraryDir)
+        if (body.uploadBytes > bavail * bsize) {
+          return sendJson(res, 507, {
+            error: 'Not enough space on Shorekeeper for the archive upload'
+          })
+        }
+        if (body.rarVersion === 5 || body.rarVersion === 4) {
+          await checkRarDecoder(body.rarVersion)
+        }
+        return sendJson(res, 200, { ok: true })
+      }
+
       const archiveUploadMatch = pathname.match(/^\/api\/archives\/([^/]+)$/)
       if (archiveUploadMatch && method === 'PUT') {
         const rawFilename = decodeURIComponent(archiveUploadMatch[1])
@@ -1607,14 +1776,15 @@ export function createShorekeeperServer(options) {
         if (!finalArchivePath) {
           return sendJson(res, 400, { error: 'Invalid archive path' })
         }
-        await receiveFile(req, res, finalArchivePath)
-        catalog.invalidate()
         const part = archivePart(safeFilename)
         let volumes = [safeFilename]
         if (part?.number === 1) {
-          const group = groupVolumes(
-            await readdir(libraryDir, { withFileTypes: true })
-          ).get(part.signature)
+          const entries = await readdir(libraryDir, { withFileTypes: true })
+          // Validate the proposed set before making the first part visible.
+          if (!entries.some((entry) => entry.name === safeFilename)) {
+            entries.push({ name: safeFilename, isFile: () => true })
+          }
+          const group = groupVolumes(entries).get(part.signature)
           const expected = url.searchParams.get('parts')
           if (
             !completeVolumes(group) ||
@@ -1626,6 +1796,8 @@ export function createShorekeeperServer(options) {
           }
           volumes = group.map((volume) => volume.name)
         }
+        await receiveFile(req, res, finalArchivePath, publishArchive)
+        catalog.invalidate()
         const uploaded = archiveItem(
           safeFilename,
           await archiveFiles(libraryDir, volumes)

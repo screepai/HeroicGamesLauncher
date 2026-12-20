@@ -2,11 +2,19 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
 import {
+  checkRarDecoder,
   assertNotLoneTarExtraction,
   extractArchiveWithFallbacks,
   isCompressedTarName,
@@ -483,4 +491,45 @@ test('shorekeeper server tries passwords array in order, uses env default for au
     else process.env.SHOREKEEPER_ARCHIVE_PASSWORDS = prevEnvPws
     await rm(tmpRoot, { recursive: true, force: true })
   }
+})
+
+test('missing RAR codec retries a clean directory and reports one actionable error', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'rar-codec-'))
+  try {
+    const deps = {
+      sevenZipBins: ['limited', 'full'],
+      spawnCapture: async (cmd) => {
+        assert.deepEqual(await readdir(dir), [])
+        if (cmd === 'full') return { code: 0 }
+        if (cmd === '7za')
+          return { code: 2, stdout: '', stderr: 'Cannot open as archive' }
+        await writeFile(path.join(dir, 'partial'), '')
+        return {
+          code: 2,
+          stdout: '',
+          stderr: 'ERROR: Unsupported Method : game.exe'
+        }
+      }
+    }
+    await extractArchiveWithFallbacks('game.rar', dir, '', deps)
+    await assert.rejects(
+      extractArchiveWithFallbacks('game.rar', dir, '', {
+        ...deps,
+        sevenZipBins: ['limited', '7za']
+      }),
+      /7zip-rar/
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('RAR preflight distinguishes header readers from actual decoders', async () => {
+  const list = async (bin) => ({
+    code: 0,
+    stdout:
+      '0 ...F... Rar5 rar r00\n' + (bin === 'full' ? '1 D     40305 Rar5' : '')
+  })
+  await assert.rejects(checkRarDecoder(5, ['headers'], list), /7zip-rar/)
+  await checkRarDecoder(5, ['headers', 'full'], list)
 })

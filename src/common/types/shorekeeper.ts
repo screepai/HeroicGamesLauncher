@@ -134,6 +134,7 @@ export interface ShorekeeperUploadArchiveOptions {
 
 export interface ShorekeeperUploadArchiveResult {
   status: 'done' | 'error' | 'cancelled'
+  cleanupSignature?: string
   uploaded?: ShorekeeperCatalogItem
   extracted?: ShorekeeperCatalogItem
   deletedArchive?: boolean

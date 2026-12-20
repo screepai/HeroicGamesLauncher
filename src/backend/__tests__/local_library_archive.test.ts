@@ -1,3 +1,4 @@
+import { archiveSourceSignature } from '../archive/source'
 import { execFile } from 'child_process'
 import { randomBytes } from 'crypto'
 import { promises as fs } from 'fs'
@@ -716,7 +717,10 @@ Attributes = A
         fs.readFile(join(result.folderPath, 'payload.bin'))
       ).resolves.toEqual(payload)
 
-      await deleteLocalLibraryArchive(lastPartPath)
+      await deleteLocalLibraryArchive(
+        lastPartPath,
+        await archiveSourceSignature(archiveInfo.partPaths)
+      )
       await Promise.all(
         archiveInfo.partPaths.map((partPath) =>
           expect(fs.access(partPath)).rejects.toMatchObject({ code: 'ENOENT' })
@@ -738,13 +742,16 @@ Attributes = A
       await fs.writeFile(archivePath, 'archive')
       await fs.writeFile(ordinaryFilePath, 'game')
 
-      await deleteLocalLibraryArchive(archivePath)
+      await deleteLocalLibraryArchive(
+        archivePath,
+        await archiveSourceSignature([archivePath])
+      )
       await expect(fs.access(archivePath)).rejects.toMatchObject({
         code: 'ENOENT'
       })
-      await expect(deleteLocalLibraryArchive(ordinaryFilePath)).rejects.toThrow(
-        'not a supported archive'
-      )
+      await expect(
+        deleteLocalLibraryArchive(ordinaryFilePath, undefined)
+      ).rejects.toThrow('not a supported archive')
       await expect(fs.readFile(ordinaryFilePath, 'utf8')).resolves.toBe('game')
     } finally {
       await fs.rm(rootPath, { recursive: true, force: true })
@@ -1400,4 +1407,29 @@ Attributes = A
       }
     })
   })
+})
+
+it('refuses to clean up a replacement or a changed multipart set', async () => {
+  const dir = await fs.mkdtemp(join(process.cwd(), '.tmp-heroic-archive-'))
+  const first = join(dir, 'Game.7z.001')
+  const second = join(dir, 'Game.7z.002')
+  try {
+    await fs.writeFile(first, 'same size')
+    const signature = await archiveSourceSignature([first])
+    await fs.writeFile(second, 'late')
+    await expect(deleteLocalLibraryArchive(first, signature)).rejects.toThrow(
+      /changed/
+    )
+    expect(await fs.readFile(second, 'utf8')).toBe('late')
+    const both = await archiveSourceSignature([first, second])
+    await fs.writeFile(second + '.tmp', 'data')
+    await fs.rename(second + '.tmp', second)
+    await expect(deleteLocalLibraryArchive(first, both)).rejects.toThrow(
+      /changed/
+    )
+    expect(await fs.readFile(second, 'utf8')).toBe('data')
+    expect(await fs.readFile(first, 'utf8')).toBe('same size')
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
 })

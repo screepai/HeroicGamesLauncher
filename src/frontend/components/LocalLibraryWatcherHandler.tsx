@@ -36,15 +36,21 @@ export default function LocalLibraryWatcherHandler() {
   const queuePosition = handledCount + 1
 
   const finishCurrent = useCallback(() => {
+    if (currentFolder?.isArchive)
+      void window.api.acknowledgeLibraryArchives([currentFolder.folderPath])
     setHandledCount((count) => count + 1)
     setCurrentFolder(null)
-  }, [])
+  }, [currentFolder])
 
   const skipAll = useCallback(() => {
+    const skipped = [currentFolder, ...pendingFolders].flatMap((entry) =>
+      entry?.isArchive ? [entry.folderPath] : []
+    )
+    if (skipped.length) void window.api.acknowledgeLibraryArchives(skipped)
     setPendingFolders([])
     setHandledCount(0)
     setCurrentFolder(null)
-  }, [])
+  }, [currentFolder, pendingFolders])
 
   const queue = useMemo<ArchiveQueueInfo | undefined>(
     () =>
@@ -100,7 +106,9 @@ export default function LocalLibraryWatcherHandler() {
       window.api.handleLocalLibraryFolderAdded(handleFolderAdded)
     // Also catch messages missed while the window was hidden or restoring.
     window.addEventListener('focus', drainPendingFolders)
-    drainPendingFolders()
+    void window.api
+      .drainLocalLibraryWatcherQueue(true)
+      .then(appendPendingFolders)
 
     return () => {
       window.removeEventListener('focus', drainPendingFolders)
@@ -219,6 +227,7 @@ export default function LocalLibraryWatcherHandler() {
     ) => {
       // Only consume the snapshot the user saw. Later arrivals and
       // ordinary game folders stay in the queue.
+      if (handled.size) void window.api.acknowledgeLibraryArchives([...handled])
       const paths = new Set(reviewed.map((entry) => entry.folderPath))
       setPendingFolders((pending) =>
         [currentFolder, ...pending]

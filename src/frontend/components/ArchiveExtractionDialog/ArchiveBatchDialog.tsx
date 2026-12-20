@@ -53,6 +53,7 @@ export default function ArchiveBatchDialog({
   const [stopping, setStopping] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const stop = useRef(false)
+  const cleanup = useRef(new Map<string, string>())
   useEffect(() => {
     stop.current = false
     return () => {
@@ -89,7 +90,10 @@ export default function ArchiveBatchDialog({
         )
         if (result.status === 'cancelled') break
         if (result.status === 'error') throw new Error(result.error)
+        if (result.cleanupSignature)
+          cleanup.current.set(folderPath, result.cleanupSignature)
         successes.add(folderPath)
+        void window.api.acknowledgeLibraryArchives([folderPath])
         setCompleted(new Set(successes))
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
@@ -123,7 +127,10 @@ export default function ArchiveBatchDialog({
     const failed: string[] = []
     for (const path of completed) {
       try {
-        await window.api.deleteLocalLibraryArchive(path)
+        await window.api.deleteLocalLibraryArchive(
+          path,
+          cleanup.current.get(path)
+        )
       } catch {
         failed.push(path)
       }

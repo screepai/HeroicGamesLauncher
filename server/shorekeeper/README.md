@@ -84,6 +84,7 @@ docker compose logs shorekeeper
 | `GET /api/games/:id/manifest`                                                  | Lists files with sizes and timestamps                                                                                |
 | `GET /api/games/:id/file?path=...`                                             | Streams game file with HTTP `Range` support                                                                          |
 | `POST /api/games/:id/extract`                                                  | Extracts an archived VN directly on Shorekeeper (`password`, `deleteArchive`, zip-slip checks, single-folder unwrap) |
+| `POST /api/archives/preflight`                                                 | Checks the extraction destination, upload space and requested RAR decoder before transfer.                           |
 | `PUT /api/archives/:filename`                                                  | Streams a `.zip`/`.7z`/`.rar`/`.tar.gz`/`.tar.xz` upload directly to disk with optional `?extract=1&deleteArchive=1` |
 | `GET /api/games/upload-manifest?folder=...`                                    | Returns existing files on Shorekeeper for incremental/resumable local-to-NAS folder sync                             |
 | `PUT /api/games/upload-file?folder=...&path=...`                               | Streams an individual file from a local extracted VN folder onto Shorekeeper                                         |
@@ -98,7 +99,17 @@ docker compose logs shorekeeper
 | `GET /m`, `/api/phone/*`                                                       | Phone walkthrough page, using its own token                                                                          |
 | `/api/tools/locale-emulator/*`                                                 | Shares Locale Emulator with Windows clients                                                                          |
 
-> The included `Dockerfile` bundles `7zip`, `unzip`, and `tar`. Outside Docker, install them yourself for server-side extraction.
+> The included `Dockerfile` bundles `7zip`, `unzip`, and `tar`. Outside Docker, install them yourself for server-side extraction. RAR5 requires a decoder. On Ubuntu, install `7zip-rar` alongside `7zip` or point `SHOREKEEPER_7Z_BIN` at a RAR-capable 7-Zip executable. Check for a decoder line such as `D 40305 Rar5` in `7z i`.
+
+When a watched archive already lives at the root of the configured SMB share, Heroic requests extraction in place and leaves the original for explicit cleanup. Shorekeeper opens one additional layer if the contents consist of a single archive or one split set, optionally in a folder with accompanying TXT, NFO or GIF files. Games that include a launcher alongside archive assets keep those assets intact.
+
+## Archive checks
+
+Before uploading for extraction, Heroic sends `filename`, `uploadBytes` and, for recognized RAR headers, `rarVersion` (4 or 5). NAS files already on the server use zero upload bytes. Preflight cannot predict expanded size or guarantee the archive is complete. Extraction still verifies the result in staging. A retry with identical bytes can reuse an existing archive. Different contents under the same name return a conflict. Archive publication uses a hard link in the library directory to avoid overwriting a concurrent upload.
+
+The watcher waits for nonempty, consecutively numbered parts to settle. A pause before the final part arrives can still look complete. Unanswered archive prompts survive a restart. Cleanup checks the volume names and file identities against the versions seen before processing.
+
+Run `node --test server/shorekeeper/*.test.mjs` from the repository root for the daemon checks. Run `pnpm exec jest --runInBand 'local_library_(watcher|archive)|shorekeeper/|ArchiveExtractionDialog'` for the watcher, client and dialog tests.
 
 ## Save history
 

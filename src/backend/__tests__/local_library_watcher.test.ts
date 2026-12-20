@@ -315,7 +315,7 @@ describe('local library watcher', () => {
 
     try {
       await watcher.setPath(rootPath)
-      await fs.writeFile(newArchivePath, '')
+      await fs.writeFile(newArchivePath, 'data')
 
       await expect(addedFolder).resolves.toEqual({
         folderPath: newArchivePath,
@@ -365,6 +365,9 @@ describe('local library watcher', () => {
           'Second',
           'Third'
         ])
+        await watcher.acknowledgeArchives(
+          (await drains[0]).map((entry) => entry.folderPath)
+        )
         await watcher.setPath(rootPath)
         await delay(180)
         expect((await Promise.all(drains)).flat()).toHaveLength(3)
@@ -497,8 +500,8 @@ describe('local library watcher', () => {
       const newFolderPath = join(rootPath, 'Offline Folder')
       const newArchivePath = join(rootPath, 'Offline Archive.7z.001')
       await fs.mkdir(newFolderPath)
-      await fs.writeFile(newArchivePath, '')
-      await fs.writeFile(join(rootPath, 'Offline Archive.7z.002'), '')
+      await fs.writeFile(newArchivePath, 'data')
+      await fs.writeFile(join(rootPath, 'Offline Archive.7z.002'), 'data')
 
       const addedFolders: Array<{
         folderPath: string
@@ -561,7 +564,7 @@ describe('local library watcher', () => {
       const newFolderPath = join(rootPath, 'Offline Folder')
       const newArchivePath = join(rootPath, 'Offline Archive.zip')
       await fs.mkdir(newFolderPath)
-      await fs.writeFile(newArchivePath, '')
+      await fs.writeFile(newArchivePath, 'data')
 
       const onFolderAdded = jest.fn()
       const restartedWatcher = new LocalLibraryWatcher(
@@ -1063,4 +1066,73 @@ describe('local library watcher', () => {
       await fs.rm(rootPath, { recursive: true, force: true })
     }
   })
+})
+
+it('waits for a missing middle volume and a nonempty download before offering either archive', async () => {
+  const dir = await fs.mkdtemp(join(process.cwd(), '.tmp-heroic-gap-'))
+  const added = jest.fn()
+  const watcher = new LocalLibraryWatcher(
+    added,
+    createWatcherState(),
+    testWatcherOptions
+  )
+  try {
+    await fs.writeFile(join(dir, 'Game.7z.001'), 'first')
+    await fs.writeFile(join(dir, 'Game.7z.003'), 'third')
+    await fs.writeFile(join(dir, 'Other.rar'), '')
+    await watcher.setPath(dir)
+    await delay(230)
+    expect(added).not.toHaveBeenCalled()
+    await fs.writeFile(join(dir, 'Game.7z.002'), 'second')
+    await fs.writeFile(join(dir, 'Other.rar'), 'complete')
+    await waitFor(() => expect(added).toHaveBeenCalledTimes(2))
+  } finally {
+    watcher.stop()
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('replays an unanswered archive after restart and only forgets it on acknowledgement', async () => {
+  const dir = await fs.mkdtemp(join(process.cwd(), '.tmp-heroic-review-'))
+  const state = createWatcherState()
+  const added = jest.fn()
+  const watcher = new LocalLibraryWatcher(added, state, testWatcherOptions)
+  try {
+    const file = join(dir, 'Pending.zip')
+    await fs.writeFile(file, 'data')
+    await watcher.setPath(dir)
+    await waitFor(() => expect(added).toHaveBeenCalledTimes(1))
+    expect(await watcher.drainQueuedEntries()).toHaveLength(1)
+    expect(await watcher.drainQueuedEntries()).toHaveLength(0)
+    await watcher.setPath(dir)
+    await waitFor(() => expect(added).toHaveBeenCalledTimes(2))
+    expect(await watcher.drainQueuedEntries()).toHaveLength(1)
+    await watcher.acknowledgeArchives([file])
+    expect(await state.loadQueue(dir)).toHaveLength(0)
+    await watcher.setPath(dir)
+    await delay(170)
+    expect(added).toHaveBeenCalledTimes(2)
+  } finally {
+    watcher.stop()
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('retries a watched mount that was missing at startup', async () => {
+  const dir = await fs.mkdtemp(join(process.cwd(), '.tmp-heroic-mount-'))
+  const mount = join(dir, 'mount')
+  const added = jest.fn()
+  const watcher = new LocalLibraryWatcher(added, createWatcherState(), {
+    ...testWatcherOptions,
+    watchPollIntervalMs: 30
+  })
+  try {
+    await watcher.setPath(mount)
+    await fs.mkdir(mount)
+    await fs.writeFile(join(mount, 'New.zip'), 'data')
+    await waitFor(() => expect(added).toHaveBeenCalledTimes(1))
+  } finally {
+    watcher.stop()
+    await fs.rm(dir, { recursive: true, force: true })
+  }
 })

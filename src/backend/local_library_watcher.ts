@@ -199,25 +199,30 @@ async function getArchiveStabilitySignature(
     const entries = await fs.readdir(archiveDirectory, {
       withFileTypes: true
     })
+    const parts = entries
+      .filter((entry) => entry.isFile())
+      .map((entry) => ({
+        name: entry.name,
+        part: getArchivePart(entry.name)
+      }))
+      .filter(
+        (
+          candidate
+        ): candidate is {
+          name: string
+          part: NonNullable<ReturnType<typeof getArchivePart>>
+        } => candidate.part?.signature === selectedPart.signature
+      )
+      .sort((left, right) => left.part.partNumber - right.part.partNumber)
+    if (
+      !parts.length ||
+      parts.some(({ part }, index) => part.partNumber !== index + 1)
+    )
+      return undefined
     archivePartPaths.splice(
       0,
       archivePartPaths.length,
-      ...entries
-        .filter((entry) => entry.isFile())
-        .map((entry) => ({
-          name: entry.name,
-          part: getArchivePart(entry.name)
-        }))
-        .filter(
-          (
-            candidate
-          ): candidate is {
-            name: string
-            part: NonNullable<ReturnType<typeof getArchivePart>>
-          } => candidate.part?.signature === selectedPart.signature
-        )
-        .sort((left, right) => left.part.partNumber - right.part.partNumber)
-        .map(({ name }) => join(archiveDirectory, name))
+      ...parts.map(({ name }) => join(archiveDirectory, name))
     )
   }
 
@@ -228,6 +233,7 @@ async function getArchiveStabilitySignature(
       return null
     }
 
+    if (!stats.size) return undefined
     signatureParts.push(
       `${basename(partPath)}\0${stats.size}\0${stats.mtimeMs}`
     )
@@ -280,6 +286,8 @@ class LocalLibraryWatcher {
   private knownEntries = new Set<string>()
   private pendingEntries = new Set<string>()
   private queuedEntries: LocalLibraryFolder[] = []
+  // Delivery opens a dialog. Only an explicit decision consumes an archive.
+  private reviewing = new Map<string, LocalLibraryFolder>()
   private suppressedEntries = new Set<string>()
   private activeStabilityChecks = 0
   private stabilityCheckQueue: Array<() => void> = []
@@ -354,6 +362,7 @@ class LocalLibraryWatcher {
         (queuedEntry) =>
           this.getEntryKey(basename(queuedEntry.folderPath)) !== entryKey
       )
+      this.reviewing.delete(path)
       this.suppressedEntries.add(entryKey)
       void this.saveQueuedEntries(this.rootPath)
     }
@@ -376,6 +385,12 @@ class LocalLibraryWatcher {
         [`Unable to watch local library path "${nextRootPath}":`, error],
         LogPrefix.Backend
       )
+      if (revision === this.revision) {
+        this.reconcileTimeout = setTimeout(() => {
+          if (revision === this.revision) void this.setPath(nextRootPath)
+        }, this.watchPollIntervalMs)
+        this.reconcileTimeout.unref()
+      }
       return
     }
 
@@ -398,15 +413,16 @@ class LocalLibraryWatcher {
           [`Local library watcher failed for "${nextRootPath}":`, error],
           LogPrefix.Backend
         )
-        this.stop()
+        // Network shares can lose native notifications. Keep the poller alive.
+        this.watcher?.close()
+        this.watcher = undefined
       })
     } catch (error) {
       logWarning(
         [`Unable to start local library watcher for "${nextRootPath}":`, error],
         LogPrefix.Backend
       )
-      this.stop()
-      return
+      // Polling also works on filesystems without native watch support.
     }
 
     const previousEntries = await this.state.load(nextRootPath)
@@ -497,16 +513,25 @@ class LocalLibraryWatcher {
     this.knownEntries = new Set()
     this.pendingEntries = new Set()
     this.queuedEntries = []
+    this.reviewing.clear()
     this.suppressedEntries = new Set()
   }
 
-  async drainQueuedEntries(): Promise<LocalLibraryFolder[]> {
-    const queuedEntries = this.queuedEntries
+  async drainQueuedEntries(replay = false): Promise<LocalLibraryFolder[]> {
+    const delivered = replay ? [...this.reviewing.values()] : []
+    const queued = this.queuedEntries
     this.queuedEntries = []
-    if (this.rootPath && queuedEntries.length) {
-      await this.saveQueuedEntries(this.rootPath)
+    for (const entry of queued) {
+      if (entry.isArchive) this.reviewing.set(entry.folderPath, entry)
     }
-    return queuedEntries
+    if (this.rootPath && queued.length)
+      await this.saveQueuedEntries(this.rootPath)
+    return [...delivered, ...queued]
+  }
+
+  async acknowledgeArchives(paths: string[]): Promise<void> {
+    for (const path of paths) this.reviewing.delete(path)
+    if (this.rootPath) await this.saveQueuedEntries(this.rootPath)
   }
 
   private scheduleReconcile(): void {
@@ -630,7 +655,7 @@ class LocalLibraryWatcher {
 
   private async saveQueuedEntries(rootPath: string): Promise<void> {
     await this.state
-      .saveQueue(rootPath, [...this.queuedEntries])
+      .saveQueue(rootPath, [...this.reviewing.values(), ...this.queuedEntries])
       .catch(() => {})
   }
 
@@ -730,7 +755,7 @@ class LocalLibraryWatcher {
           signature && signature === item.signature ? item.stableChecks + 1 : 0
         item.signature = signature
 
-        if (this.suppressedEntries.has(key)) {
+        if (!this.pendingEntries.has(key) || this.suppressedEntries.has(key)) {
           this.pendingEntries.delete(key)
           return false
         }
@@ -791,8 +816,11 @@ function suppressLocalLibraryPath(path: string): void {
   localLibraryWatcher.suppressPath(path)
 }
 
-function drainLocalLibraryWatcherQueue(): Promise<LocalLibraryFolder[]> {
-  return localLibraryWatcher.drainQueuedEntries()
+function drainLocalLibraryWatcherQueue(
+  _event?: unknown,
+  replay = false
+): Promise<LocalLibraryFolder[]> {
+  return localLibraryWatcher.drainQueuedEntries(replay)
 }
 
 function applyLocalLibraryWatcherPath(): void {
@@ -840,6 +868,9 @@ function initLocalLibraryWatcher(): void {
   applyLocalLibraryWatcherPath()
 
   addHandler('drainLocalLibraryWatcherQueue', drainLocalLibraryWatcherQueue)
+  addHandler('acknowledgeLibraryArchives', (_event, paths) =>
+    localLibraryWatcher.acknowledgeArchives(paths)
+  )
 
   backendEvents.on('settingChanged', ({ key, newValue }) => {
     if (key === 'localLibrarySyncExclusions') {

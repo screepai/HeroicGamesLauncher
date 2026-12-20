@@ -274,6 +274,37 @@ describe('Shorekeeper hybrid client + daemon integration', () => {
     await rm(tmpRoot, { recursive: true, force: true })
   })
 
+  it('extracts a watched NAS archive in place and preserves its original for explicit cleanup', async () => {
+    mockSmbPath = serverLibraryDir
+    const archivePath = join(serverLibraryDir, 'Novel.zip')
+    const AdmZip = (await import('adm-zip')).default
+    const zip = new AdmZip()
+    zip.addFile('Novel/Game.exe', Buffer.from('game'))
+    zip.writeZip(archivePath)
+    const original = await stat(archivePath)
+    const result = await uploadArchiveToShorekeeper({
+      archivePath,
+      extractOnServer: true,
+      deleteArchive: true
+    })
+    expect(result.status).toBe('done')
+    expect(result.extracted?.executableRelPath).toBe('Game.exe')
+    expect(result.deletedArchive).toBe(false)
+    expect((await stat(archivePath)).ino).toBe(original.ino)
+  })
+
+  it('rejects a destination collision before sending an archive', async () => {
+    const archivePath = join(tmpRoot, 'White Album 2.zip')
+    await writeFile(archivePath, 'data')
+    const result = await uploadArchiveToShorekeeper({
+      archivePath,
+      extractOnServer: true
+    })
+    expect(result.status).toBe('error')
+    expect(result.error).toContain('already exists')
+    expect(existsSync(join(serverLibraryDir, 'White Album 2.zip'))).toBe(false)
+  })
+
   it('groups numbered 7z and RAR uploads from either volume and rejects sparse sets', async () => {
     for (const [first, second] of [
       ['Novel.7z.001', 'Novel.7z.002'],

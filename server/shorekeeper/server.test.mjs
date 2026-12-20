@@ -1833,3 +1833,57 @@ test('item 7: PUT /api/saves/:id keeps newest 10 history copies, fails safely wh
     await ctx.close()
   }
 })
+
+test('extracts a single wrapped volume set, retains credits and leaves game assets alone', async () => {
+  const ctx = await startTestServer({
+    async runArchiveExtractor(input, output) {
+      const name = path.basename(input)
+      if (name === 'Game.7z.001') {
+        assert.equal(await readFile(input.slice(0, -1) + '2', 'utf8'), 'part2')
+        await writeFile(path.join(output, 'Game.exe'), 'play')
+      } else if (name === 'Assets.rar') {
+        await writeFile(path.join(output, 'Game.exe'), 'play')
+        await writeFile(path.join(output, 'data.zip'), 'data')
+      } else {
+        assert.ok(['Wrapper.rar', 'Missing.rar'].includes(name))
+        await writeFile(path.join(output, 'credits.txt'), 'notes')
+        const dir = path.join(output, 'bundle')
+        await mkdir(dir)
+        await writeFile(path.join(dir, 'Game.7z.001'), 'part1')
+        const last = name === 'Wrapper.rar' ? '002' : '003'
+        await writeFile(path.join(dir, 'Game.7z.' + last), 'part2')
+      }
+    }
+  })
+  const upload = (name) =>
+    fetch(
+      ctx.baseUrl + '/api/archives/' + name + '?extract=1&deleteArchive=1',
+      {
+        method: 'PUT',
+        headers: { Authorization: 'Bearer ' + ctx.token },
+        body: 'archive'
+      }
+    )
+  try {
+    const res = await upload('Wrapper.rar')
+    assert.equal(res.status, 200)
+    const dir = path.join(ctx.libraryDir, 'Wrapper')
+    assert.equal(await readFile(path.join(dir, 'credits.txt'), 'utf8'), 'notes')
+    assert.deepEqual(await readdir(path.join(dir, 'bundle')), ['Game.exe'])
+    assert.equal((await upload('Assets.rar')).status, 200)
+    assert.equal(
+      await readFile(path.join(ctx.libraryDir, 'Assets/data.zip'), 'utf8'),
+      'data'
+    )
+    assert.equal((await upload('Missing.rar')).status, 400)
+    assert.ok(existsSync(path.join(ctx.libraryDir, 'Missing.rar')))
+    assert.ok(!existsSync(path.join(ctx.libraryDir, 'Missing')))
+    assert.ok(
+      !(await readdir(ctx.libraryDir)).some((n) =>
+        n.startsWith('.shorekeeper-extract-')
+      )
+    )
+  } finally {
+    await ctx.close()
+  }
+})

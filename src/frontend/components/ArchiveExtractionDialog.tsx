@@ -127,6 +127,9 @@ export default function ArchiveExtractionDialog({
   const { t } = useTranslation()
   const { refreshLibrary } = useContext(ContextProvider)
   const cancelRequested = useRef(false)
+  const cleanup = useRef(new Map<string, string>())
+  const deleteOriginal = (path: string) =>
+    window.api.deleteLocalLibraryArchive(path, cleanup.current.get(path))
   const extractionStartedAt = useRef<number | null>(null)
   const units = useDisplayUnits((state) => state.units)
   const askToDeleteArchiveAfterExtraction = useAppSetting(
@@ -420,7 +423,7 @@ export default function ArchiveExtractionDialog({
       return previousArchivePath
     }
 
-    await window.api.deleteLocalLibraryArchive(previousArchivePath)
+    await deleteOriginal(previousArchivePath)
     setPreviousArchivePath(null)
     return null
   }
@@ -436,7 +439,7 @@ export default function ArchiveExtractionDialog({
     }
 
     try {
-      await window.api.deleteLocalLibraryArchive(archivePath)
+      await deleteOriginal(archivePath)
       return null
     } catch (deletionError) {
       setErrorVariant('warning')
@@ -511,15 +514,6 @@ export default function ArchiveExtractionDialog({
     extractionStartedAt.current = Date.now()
 
     try {
-      const retainedPreviousArchivePath =
-        await deletePreviousArchiveIfRequested()
-
-      // Stop was clicked before the backend extraction was registered.
-      if (cancelRequested.current) {
-        setStage('selection')
-        return
-      }
-
       const nextExtractedFolder = await window.api.extractLocalLibraryArchive({
         archivePath: archiveInfo?.archivePath ?? activeArchive.folderPath,
         cleanupPath: activeArchive.cleanupAfterExtractionPath,
@@ -531,6 +525,18 @@ export default function ArchiveExtractionDialog({
       })
       const activeArchivePath =
         archiveInfo?.archivePath ?? activeArchive.folderPath
+      cleanup.current.set(
+        activeArchivePath,
+        nextExtractedFolder.cleanupSignature
+      )
+      // A failed or cancelled inner extraction must leave the outer source intact.
+      let retainedPreviousArchivePath = previousArchivePath
+      try {
+        retainedPreviousArchivePath = await deletePreviousArchiveIfRequested()
+      } catch (error) {
+        setErrorVariant('warning')
+        setError(String(error))
+      }
       const retainedActiveArchivePath =
         await deleteNestedArchiveIfRequested(activeArchivePath)
       await continueAfterExtraction(
@@ -622,6 +628,8 @@ export default function ArchiveExtractionDialog({
         setStage('prompt')
         return
       }
+      if (res.cleanupSignature)
+        cleanup.current.set(targetArchivePath, res.cleanupSignature)
       await refreshLibrary({ library: 'sideload', runInBackground: true })
       if (
         askToDeleteArchiveAfterExtraction &&
@@ -670,9 +678,7 @@ export default function ArchiveExtractionDialog({
     setError('')
 
     try {
-      await window.api.deleteLocalLibraryArchive(
-        archiveInfo?.archivePath ?? activeArchive.folderPath
-      )
+      await deleteOriginal(archiveInfo?.archivePath ?? activeArchive.folderPath)
       finishExtraction()
     } catch (deletionError) {
       setErrorVariant('warning')

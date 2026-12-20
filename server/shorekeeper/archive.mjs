@@ -340,6 +340,40 @@ function makeExtractorError(stdout, stderr) {
   return err
 }
 
+function configured7ZipBins() {
+  return [
+    ...(process.env.SHOREKEEPER_7Z_BIN ? [process.env.SHOREKEEPER_7Z_BIN] : []),
+    '7zz',
+    '7z',
+    '7za'
+  ]
+}
+
+function rarCodecError() {
+  return Object.assign(
+    new Error(
+      'Unsupported RAR compression on Shorekeeper. Install the 7zip-rar codec or configure SHOREKEEPER_7Z_BIN with a RAR-capable 7-Zip.'
+    ),
+    { statusCode: 500 }
+  )
+}
+
+// A format listing alone only proves the tool can read the archive index.
+// The Codecs table must list a decoder for the requested RAR generation.
+export async function checkRarDecoder(
+  version,
+  bins = configured7ZipBins(),
+  run = spawnCapture
+) {
+  const codec =
+    version === 5 ? /\bD\s+40305\s+Rar5\b/i : /\bD\s+4030[123]\s+Rar[123]\b/i
+  for (const bin of bins) {
+    const result = await run(bin, ['i'])
+    if (result.code === 0 && codec.test(result.stdout)) return
+  }
+  throw rarCodecError()
+}
+
 export async function extractArchiveWithFallbacks(
   archivePath,
   stagingDir,
@@ -350,12 +384,7 @@ export async function extractArchiveWithFallbacks(
   const twoStageTarFn = deps.runTwoStageTar7z ?? runTwoStageTar7z
   const tarBin = deps.tarBin ?? 'tar'
   const unzipBin = deps.unzipBin ?? 'unzip'
-  const sevenZipBins = deps.sevenZipBins ?? [
-    ...(process.env.SHOREKEEPER_7Z_BIN ? [process.env.SHOREKEEPER_7Z_BIN] : []),
-    '7zz',
-    '7z',
-    '7za'
-  ]
+  const sevenZipBins = deps.sevenZipBins ?? configured7ZipBins()
 
   if (isCompressedTarName(archivePath)) {
     let lastError = null
@@ -438,6 +467,7 @@ export async function extractArchiveWithFallbacks(
     })
   }
 
+  let missingRarCodec = false
   for (const candidate of candidates) {
     const res = await spawnFn(candidate.cmd, candidate.args)
     if (res.notFound) {
@@ -446,9 +476,22 @@ export async function extractArchiveWithFallbacks(
     if (res.code === 0) {
       return
     }
-    throw makeExtractorError(res.stdout, res.stderr)
+    if (
+      /\.rar(?:\.\d{3,})?$/i.test(lower) &&
+      /unsupported method/i.test(res.stderr)
+    ) {
+      missingRarCodec = true
+      await clearDirectoryContents(stagingDir)
+      continue
+    }
+    // A reduced 7za build may not even recognize RAR. Keep the useful
+    // diagnostic from the full build unless the new error calls for a retry.
+    const error = makeExtractorError(res.stdout, res.stderr)
+    if (!missingRarCodec || isArchivePasswordError(error)) throw error
+    await clearDirectoryContents(stagingDir)
   }
 
+  if (missingRarCodec) throw rarCodecError()
   const err = new Error(
     'No supported archive extractor (7zz, 7z, 7za, unzip, tar) found on Shorekeeper'
   )

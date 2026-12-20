@@ -1,5 +1,5 @@
 import { existsSync } from 'graceful-fs'
-import { readdir, stat } from 'node:fs/promises'
+import { open, readdir, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import {
   getArchivePart,
@@ -17,14 +17,18 @@ import type {
   ShorekeeperUploadArchiveOptions,
   ShorekeeperUploadArchiveResult
 } from 'common/types/shorekeeper'
+import { archiveSourceSignature } from '../archive/source'
+import { suppressLocalLibraryPath } from '../local_library_watcher'
 import { GlobalConfig } from 'backend/config'
 import { sendFrontendMessage } from 'backend/ipc'
 import { logError, logInfo, LogPrefix } from 'backend/logger'
 import { libraryStore as sideloadLibraryStore } from 'backend/storeManagers/sideload/electronStores'
 import {
+  fetchShorekeeperCatalog,
   getShorekeeperConfig,
   resolveShorekeeperConnection,
   shorekeeperJson,
+  ShorekeeperHttpError,
   type ShorekeeperConnectionOverride
 } from './client'
 import {
@@ -117,6 +121,31 @@ async function resolveArchiveVolumes(
   return matched
 }
 
+async function isShareRoot(mount: string, directory: string) {
+  if (!mount) return false
+  if (relative(mount, directory) === '') return true
+  try {
+    return relative(await realpath(mount), await realpath(directory)) === ''
+  } catch {
+    // Ordinary local uploads also work when the optional SMB share is offline.
+    return false
+  }
+}
+
+async function rarVersion(filePath: string) {
+  if (!/\.rar(?:\.\d{3,})?$/i.test(filePath)) return undefined
+  const handle = await open(filePath, 'r')
+  try {
+    const bytes = Buffer.alloc(8)
+    const { bytesRead } = await handle.read(bytes, 0, 8, 0)
+    if (bytesRead < 7 || bytes.toString('hex', 0, 6) !== '526172211a07')
+      return undefined
+    return bytes[6] === 1 ? 5 : 4
+  } finally {
+    await handle.close()
+  }
+}
+
 export async function uploadArchiveToShorekeeper(
   options: ShorekeeperUploadArchiveOptions,
   override?: ShorekeeperConnectionOverride
@@ -156,7 +185,11 @@ export async function uploadArchiveToShorekeeper(
 
   const totalBytes = volumes.reduce((sum, vol) => sum + vol.size, 0)
   const extractOnServer = options.extractOnServer ?? true
-  const deleteArchive = options.deleteArchive ?? extractOnServer
+  // The watched directory may be the NAS library itself. In that case the
+  // server copy IS the original, which only the explicit cleanup may delete.
+  const { smbMountPath } = getShorekeeperConfig()
+  const onShare = await isShareRoot(smbMountPath, dirname(archivePath))
+  const deleteArchive = !onShare && (options.deleteArchive ?? extractOnServer)
   const primaryVolume = volumes[0]
   const tailVolumes = volumes.slice(1)
 
@@ -167,6 +200,8 @@ export async function uploadArchiveToShorekeeper(
   const { signal } = transfer
 
   try {
+    const volumePaths = volumes.map((volume) => volume.filePath)
+    const cleanupSignature = await archiveSourceSignature(volumePaths)
     const connection = resolveShorekeeperConnection(override)
     let uploadedBytes = 0
     let lastPercent = -1
@@ -202,55 +237,103 @@ export async function uploadArchiveToShorekeeper(
       status: 'uploading'
     })
 
-    // Upload trailing multipart volumes concurrently first so volume 1 triggers extraction only once all parts exist.
-    if (tailVolumes.length > 0) {
-      await transfer.run(tailVolumes, async (vol) => {
-        await uploadFile<ServerUploadResponse>({
-          connection,
-          endpoint: `/api/archives/${encodeURIComponent(vol.fileName)}?extract=0`,
-          signal,
-          path: vol.filePath,
-          size: vol.size,
-          onChunk: (bytes) => reportProgress(vol.fileName, bytes)
+    const finishUpload = () => {
+      if (signal.aborted) return
+      transfer.seal()
+      if (extractOnServer) {
+        emitProgress({
+          appName: SHOREKEEPER_UPLOAD_PROGRESS_KEY,
+          gameId: '',
+          title: primaryVolume.fileName,
+          downloadedBytes: totalBytes,
+          totalBytes,
+          currentFile: primaryVolume.fileName,
+          percent: 99,
+          status: 'extracting'
         })
+      }
+    }
+
+    if (extractOnServer) {
+      try {
+        await shorekeeperJson(
+          '/api/archives/preflight',
+          {
+            method: 'POST',
+            signal,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              filename: primaryVolume.fileName,
+              uploadBytes: onShare ? 0 : totalBytes,
+              rarVersion: await rarVersion(primaryVolume.filePath)
+            })
+          },
+          override
+        )
+      } catch (error) {
+        // Older daemons do not expose preflight.
+        if (!(error instanceof ShorekeeperHttpError && error.status === 404))
+          throw error
+      }
+    }
+    let serverResponse: ServerUploadResponse
+    if (onShare) {
+      const catalog = await fetchShorekeeperCatalog(override)
+      signal.throwIfAborted()
+      const uploaded = catalog.items.find(
+        (item) =>
+          item.isArchive &&
+          item.relativePath === primaryVolume.fileName &&
+          item.fileCount === volumes.length &&
+          item.sizeBytes === totalBytes
+      )
+      if (!uploaded) {
+        throw new Error(
+          'The archive on the NAS does not match the Shorekeeper catalog. Refresh the catalog and retry.'
+        )
+      }
+      serverResponse = { ok: true, uploaded }
+      finishUpload()
+    } else {
+      // Upload trailing multipart volumes concurrently first so volume 1 triggers extraction only once all parts exist.
+      if (tailVolumes.length > 0) {
+        await transfer.run(tailVolumes, async (vol) => {
+          await uploadFile<ServerUploadResponse>({
+            connection,
+            endpoint: `/api/archives/${encodeURIComponent(vol.fileName)}?extract=0`,
+            signal,
+            path: vol.filePath,
+            size: vol.size,
+            onChunk: (bytes) => reportProgress(vol.fileName, bytes)
+          })
+        })
+      }
+
+      const params = new URLSearchParams()
+      params.set('extract', '0')
+      if (volumes.length > 1) {
+        params.set('parts', String(volumes.length))
+      }
+
+      serverResponse = await uploadFile<ServerUploadResponse>({
+        connection,
+        endpoint: `/api/archives/${encodeURIComponent(primaryVolume.fileName)}?${params.toString()}`,
+        signal,
+        path: primaryVolume.filePath,
+        size: primaryVolume.size,
+        onChunk: (bytes) => reportProgress(primaryVolume.fileName, bytes),
+        onSent: finishUpload
       })
     }
-
-    const params = new URLSearchParams()
-    params.set('extract', '0')
-    if (volumes.length > 1) {
-      params.set('parts', String(volumes.length))
-    }
-
-    const serverResponse = await uploadFile<ServerUploadResponse>({
-      connection,
-      endpoint: `/api/archives/${encodeURIComponent(primaryVolume.fileName)}?${params.toString()}`,
-      signal,
-      path: primaryVolume.filePath,
-      size: primaryVolume.size,
-      onChunk: (bytes) => reportProgress(primaryVolume.fileName, bytes),
-      onSent: () => {
-        if (!signal.aborted) {
-          transfer.seal()
-          if (extractOnServer) {
-            emitProgress({
-              appName: SHOREKEEPER_UPLOAD_PROGRESS_KEY,
-              gameId: '',
-              title: primaryVolume.fileName,
-              downloadedBytes: totalBytes,
-              totalBytes,
-              currentFile: primaryVolume.fileName,
-              percent: 99,
-              status: 'extracting'
-            })
-          }
-        }
-      }
-    })
 
     let extracted = serverResponse.extracted
     let deletedArchiveResult = serverResponse.deletedArchive
     if (extractOnServer) {
+      if (cleanupSignature !== (await archiveSourceSignature(volumePaths))) {
+        throw new Error(
+          'Archive changed during upload. Wait for the download to finish and retry.'
+        )
+      }
       const { password, passwords } = buildShorekeeperPasswordList(
         options.password
       )
@@ -272,6 +355,9 @@ export async function uploadArchiveToShorekeeper(
         override
       )
       extracted = extractRes.game
+      // A watched NAS also sees the directory created by this request.
+      if (smbMountPath)
+        suppressLocalLibraryPath(join(smbMountPath, extracted.relativePath))
       deletedArchiveResult = extractRes.deletedArchive
     }
 
@@ -289,12 +375,13 @@ export async function uploadArchiveToShorekeeper(
     })
 
     logInfo(
-      `Uploaded archive ${primaryVolume.fileName} to Shorekeeper${extracted ? ` and extracted as ${extracted.title}` : ''}`,
+      `${onShare ? 'Reused' : 'Uploaded'} Shorekeeper archive ${primaryVolume.fileName}${extracted ? ` and extracted as ${extracted.title}` : ''}`,
       LogPrefix.Backend
     )
 
     return {
       status: 'done',
+      cleanupSignature,
       uploaded: serverResponse.uploaded,
       extracted,
       deletedArchive: deletedArchiveResult
@@ -383,6 +470,9 @@ export async function extractShorekeeperArchiveOnServer(
       override
     )
 
+    const { smbMountPath } = getShorekeeperConfig()
+    if (smbMountPath)
+      suppressLocalLibraryPath(join(smbMountPath, res.game.relativePath))
     await syncShorekeeperCatalog(override)
 
     emitProgress({
