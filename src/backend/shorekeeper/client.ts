@@ -162,13 +162,28 @@ export async function fetchShorekeeperCatalog(
 export async function fetchShorekeeperManifest(
   gameId: string,
   override?: ShorekeeperConnectionOverride,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  verifyContents = false
 ): Promise<ShorekeeperGameManifest> {
-  return shorekeeperJson<ShorekeeperGameManifest>(
-    `/api/games/${encodeURIComponent(gameId)}/manifest`,
+  const manifest = await shorekeeperJson<ShorekeeperGameManifest>(
+    `/api/games/${encodeURIComponent(gameId)}/manifest${verifyContents ? '?verify=1' : ''}`,
     { signal },
     override
   )
+  if (manifest.id !== gameId)
+    throw new Error('Shorekeeper returned a different game manifest')
+  if (
+    verifyContents &&
+    !manifest.isArchive &&
+    manifest.files.some(
+      (file) => !file.sha256 || !/^[a-f0-9]{64}$/.test(file.sha256)
+    )
+  ) {
+    throw new Error(
+      'Shorekeeper could not verify file contents. Update the server before removing your local copy.'
+    )
+  }
+  return manifest
 }
 
 export async function fetchShorekeeperMetadata(

@@ -117,11 +117,12 @@ export async function guardedRemoveLocalCache(
     game.folder_name?.trim() ||
     (game.install.executable ? dirname(game.install.executable) : '')
   try {
+    let source
     try {
-      await lstat(localDir)
+      source = await lstat(localDir)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-        return removeShorekeeperLocalCache(appName)
+        return removeShorekeeperLocalCache(appName, { onlyIfMissing: true })
       throw error
     }
     if (!game.shorekeeper.isArchive) {
@@ -129,6 +130,12 @@ export async function guardedRemoveLocalCache(
       return result.status === 'done'
         ? { status: 'done', mode: result.mode }
         : { status: 'error', error: result.error }
+    }
+    const verifiedSource = {
+      id: game.shorekeeper.id,
+      path: localDir,
+      dev: source.dev,
+      ino: source.ino
     }
     return await withGameOperation(
       appName,
@@ -158,7 +165,10 @@ export async function guardedRemoveLocalCache(
             'No save folder is known for this game. Pick it on the game page first, so its saves are not lost.'
           )
         await backupInInstallSaves(appName, localDir, saveFolder)
-        return removeShorekeeperLocalCache(appName, { lockToken: token })
+        return removeShorekeeperLocalCache(appName, {
+          lockToken: token,
+          verifiedSource
+        })
       },
       { title: game.title, aliasIds: game.shorekeeper.id }
     )

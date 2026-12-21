@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   mkdir,
   mkdtemp,
@@ -429,4 +429,62 @@ test('failed catalog detection leaves a review retryable and the original untouc
   fail = false
   assert.equal((await publish()).status, 200)
   assert.deepEqual(await readdir(libraryDir), ['Novel'])
+})
+
+test('only a requested verification manifest reads and returns file contents as digests', async (t) => {
+  const { file, request, catalog } = await fixture(t)
+  await mkdir(file('Sample'))
+  const exe = file('Sample/play.exe')
+  const manifest = async (verify) =>
+    (
+      await request(
+        'games/' +
+          (await catalog())[0].id +
+          '/manifest' +
+          (verify ? '?verify=1' : '')
+      )
+    ).json()
+  await writeFile(exe, 'game')
+  assert.equal((await manifest(false)).files[0].sha256, undefined)
+  for (const bytes of ['game', 'edit']) {
+    await writeFile(exe, bytes)
+    await utimes(exe, 1700000000, 1700000000)
+    const actual = (await manifest(true)).files[0].sha256
+    assert.equal(actual, createHash('sha256').update(bytes).digest('hex'))
+  }
+})
+
+test('upload finalization returns the catalog identity for renamed and multi-launcher games', async (t) => {
+  const { file, catalog, request, dataDir } = await fixture(t)
+  await mkdir(file('old'))
+  await writeFile(file('old/play.exe'), 'play')
+  await writeFile(file('old/bonus.exe'), 'bonus')
+  const [before] = await catalog()
+  await rename(file('old'), file('New'))
+  await writeFile(
+    join(dataDir, 'catalog-launchers.json'),
+    JSON.stringify({
+      New: [
+        { idFromFolder: 'old', title: 'Main', executable: 'play.exe' },
+        { title: 'Bonus', executable: 'bonus.exe' }
+      ]
+    })
+  )
+  const items = await catalog()
+  const bonus = items.find((x) => x.title === 'Bonus')
+  const finalize = (gameId) =>
+    request(
+      'games/upload-finalize',
+      'POST',
+      JSON.stringify({ folderName: 'New', gameId })
+    )
+  const first = await (await finalize()).json()
+  assert.equal(first.game.id, before.id)
+  assert.equal(first.game.executableRelPath, 'play.exe')
+  const second = await (await finalize(bonus.id)).json()
+  assert.equal(second.game.id, bonus.id)
+  assert.equal(second.game.executableRelPath, 'bonus.exe')
+  assert.equal((await finalize('other-game')).status, 409)
+  await rm(file('New/play.exe'))
+  assert.equal((await finalize(before.id)).status, 409)
 })

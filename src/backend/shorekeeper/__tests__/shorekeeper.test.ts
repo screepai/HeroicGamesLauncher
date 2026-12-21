@@ -6,8 +6,10 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
   stat,
+  symlink,
   utimes,
   writeFile
 } from 'node:fs/promises'
@@ -158,6 +160,7 @@ import {
   extractLocalLibraryArchive,
   listLocalLibraryArchive
 } from 'backend/local_library_archive'
+import * as saves from '../saves'
 import * as client from '../client'
 import * as transfers from '../transfers'
 import {
@@ -874,6 +877,276 @@ describe('Shorekeeper hybrid client + daemon integration', () => {
     expect(deepPush.status).toBe('error')
     expect(deepPush.error).toContain('d9')
   })
+
+  async function makeManualInstall() {
+    mockSmbPath = serverLibraryDir
+    const localDir = join(tmpRoot, 'manual', 'Weekend')
+    const exe = join(localDir, 'game.exe')
+    await mkdir(localDir, { recursive: true })
+    await writeFile(exe, 'local game')
+    mockGames.push({
+      runner: 'sideload',
+      app_name: 'manual-weekend',
+      title: 'Weekend',
+      art_cover: '',
+      art_square: '',
+      is_installed: true,
+      canRunOffline: true,
+      folder_name: localDir,
+      install: {
+        platform: 'Windows',
+        executable: exe,
+        install_path: localDir,
+        is_dlc: false
+      }
+    })
+    return localDir
+  }
+
+  it('does not create a duplicate NAS card when an upload event beats the finalize reply', async () => {
+    await makeManualInstall()
+    const upload = transfers.uploadFile
+    const spy = jest
+      .spyOn(transfers, 'uploadFile')
+      .mockImplementationOnce(async (options) => {
+        const result = await upload(options)
+        await refreshLiveCatalog(AbortSignal.timeout(5000))
+        return result
+      })
+    try {
+      const result = await guardedPushLocalGame({
+        appName: 'manual-weekend',
+        removeLocalAfterUpload: false
+      })
+      expect(result.status).toBe('done')
+      expect(spy).toHaveBeenCalled()
+      expect(
+        mockGames
+          .filter((game) => game.shorekeeper?.id === result.game?.id)
+          .map((game) => game.app_name)
+      ).toEqual(['manual-weekend'])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('keeps both different copies if size and timestamps match at offload', async () => {
+    const local = await makeManualInstall()
+    const remote = join(serverLibraryDir, 'Weekend')
+    await mkdir(remote)
+    await writeFile(join(remote, 'game.exe'), 'other game')
+    for (const dir of [remote, local])
+      await utimes(join(dir, 'game.exe'), 1700000000, 1700000000)
+    const result = await guardedPushLocalGame({
+      appName: 'manual-weekend',
+      removeLocalAfterUpload: true
+    })
+    expect(result.status).toBe('error')
+    expect(result.error).toMatch(/content/i)
+    expect(await readFile(join(local, 'game.exe'), 'utf8')).toBe('local game')
+    expect(await readFile(join(remote, 'game.exe'), 'utf8')).toBe('other game')
+  })
+
+  it('stops when a local file changes during save sync after offload verification', async () => {
+    const local = await makeManualInstall()
+    const spy = jest
+      .spyOn(saves, 'syncShorekeeperSaves')
+      .mockImplementationOnce(async () => {
+        await writeFile(join(local, 'game.exe'), 'later game')
+        return { status: 'up-to-date' as const }
+      })
+    try {
+      const result = await guardedPushLocalGame({
+        appName: 'manual-weekend',
+        removeLocalAfterUpload: true
+      })
+      expect(spy).toHaveBeenCalled()
+      expect(result.status).toBe('error')
+      expect(result.error).toMatch(/changed/i)
+      expect(await readFile(join(local, 'game.exe'), 'utf8')).toBe('later game')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('keeps a manual install when a second copy exists under the default cache root', async () => {
+    const local = await makeManualInstall()
+    await guardedPushLocalGame({
+      appName: 'manual-weekend',
+      removeLocalAfterUpload: false
+    })
+    const alternative = join(mockInstallPath, 'Weekend')
+    await mkdir(alternative, { recursive: true })
+    await writeFile(join(alternative, 'game.exe'), 'other copy')
+    await syncShorekeeperCatalog()
+    expect(
+      mockGames.find((game) => game.app_name === 'manual-weekend')?.install
+        .install_path
+    ).toBe(local)
+  })
+
+  it('does not undo a completed switch to NAS while an older catalog probe is pending', async () => {
+    mockSmbPath = serverLibraryDir
+    const local = join(mockInstallPath, 'White Album 2')
+    await mkdir(local, { recursive: true })
+    const exe = join(local, 'WA2.exe')
+    await writeFile(exe, 'cached')
+    await syncShorekeeperCatalog()
+    const app = mockGames[0].app_name
+    const fs =
+      jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises')
+    const access = fs.access
+    let switched = false
+    const probe = jest
+      .spyOn(fs, 'access')
+      .mockImplementation(async (path, mode) => {
+        await access(path, mode)
+        if (path === exe && !switched) {
+          switched = switchShorekeeperGameToNasDirect(app).status === 'done'
+        }
+      })
+    try {
+      await syncShorekeeperCatalog()
+      expect(switched).toBe(true)
+      expect(mockGames[0].shorekeeper?.mode).toBe('nas-direct')
+      expect(mockGames[0].install.install_path).toBe(
+        join(serverLibraryDir, 'White Album 2')
+      )
+    } finally {
+      probe.mockRestore()
+    }
+  })
+
+  it('keeps local links that cannot be verified on the NAS', async () => {
+    const local = await makeManualInstall()
+    const other = join(tmpRoot, 'outside')
+    await writeFile(other, 'data')
+    await symlink(other, join(local, 'assets'))
+    const result = await guardedPushLocalGame({
+      appName: 'manual-weekend',
+      removeLocalAfterUpload: true
+    })
+    expect(result.status).toBe('error')
+    expect(result.error).toMatch(/link/i)
+    expect(await readFile(join(local, 'assets'), 'utf8')).toBe('data')
+  })
+
+  it('refuses cleanup on a legacy manifest without verification digests', async () => {
+    const local = await makeManualInstall()
+    const original = global.fetch
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockImplementation((url, init) => {
+        return original(
+          typeof url === 'string'
+            ? url.replace('/manifest?verify=1', '/manifest')
+            : url,
+          init
+        )
+      })
+    try {
+      const result = await guardedPushLocalGame({
+        appName: 'manual-weekend',
+        removeLocalAfterUpload: true
+      })
+      expect(result.status).toBe('error')
+      expect(result.error).toMatch(/update the server/i)
+      expect(existsSync(local)).toBe(true)
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('keeps an existing manual install across catalog refreshes until it disappears', async () => {
+    const localDir = await makeManualInstall()
+    await guardedPushLocalGame({
+      appName: 'manual-weekend',
+      removeLocalAfterUpload: false
+    })
+    await syncShorekeeperCatalog()
+    const kept = mockGames.find((g) => g.app_name === 'manual-weekend')
+    expect(kept?.install.install_path).toBe(localDir)
+    expect(kept?.shorekeeper?.mode).toBe('cached')
+    await rm(localDir, { recursive: true })
+    await syncShorekeeperCatalog()
+    expect(
+      mockGames.find((g) => g.app_name === 'manual-weekend')?.shorekeeper?.mode
+    ).toBe('nas-direct')
+  })
+
+  it('keeps the verified source during a live catalog refresh midway through offload', async () => {
+    const localDir = await makeManualInstall()
+    const manifest = client.fetchShorekeeperManifest
+    let duringRefresh: GameInfo | undefined
+    const spy = jest
+      .spyOn(client, 'fetchShorekeeperManifest')
+      .mockImplementationOnce(async (...args) => {
+        await refreshLiveCatalog(AbortSignal.timeout(5000))
+        duringRefresh = mockGames.find((g) => g.app_name === 'manual-weekend')
+        return manifest(...args)
+      })
+    try {
+      const result = await guardedPushLocalGame({
+        appName: 'manual-weekend',
+        removeLocalAfterUpload: true
+      })
+      expect(spy).toHaveBeenCalled()
+      expect(
+        await readFile(join(serverLibraryDir, 'Weekend', 'game.exe'), 'utf8')
+      ).toBe('local game')
+      expect(result).toMatchObject({
+        status: 'done',
+        removedLocal: true,
+        mode: 'nas-direct'
+      })
+      expect(duringRefresh?.install.install_path).toBe(localDir)
+      expect(duringRefresh?.shorekeeper?.mode).toBe('cached')
+      expect(existsSync(localDir)).toBe(false)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it.each(['path', 'identity', 'catalog ID'])(
+    'refuses to remove a directory after its %s changes during offload',
+    async (change) => {
+      const localDir = await makeManualInstall()
+      const other = join(tmpRoot, 'other')
+      await mkdir(other)
+      await writeFile(join(other, 'keep.txt'), 'unrelated')
+      const manifest = client.fetchShorekeeperManifest
+      const spy = jest
+        .spyOn(client, 'fetchShorekeeperManifest')
+        .mockImplementationOnce(async (...args) => {
+          const game = mockGames.find((g) => g.app_name === 'manual-weekend')
+          if (!game?.shorekeeper) throw new Error('Upload did not finish')
+          if (change === 'identity') {
+            await rename(localDir, join(tmpRoot, 'original'))
+            await mkdir(localDir)
+            await writeFile(join(localDir, 'game.exe'), 'local game')
+          } else if (change === 'path') {
+            game.install = { ...game.install, install_path: other }
+          } else {
+            game.shorekeeper = { ...game.shorekeeper, id: 'another-game' }
+          }
+          return manifest(...args)
+        })
+      try {
+        const result = await guardedPushLocalGame({
+          appName: 'manual-weekend',
+          removeLocalAfterUpload: true
+        })
+        expect(result.status).toBe('error')
+        expect(result.error).toMatch(/changed/i)
+        expect(existsSync(localDir)).toBe(true)
+        expect(await readFile(join(other, 'keep.txt'), 'utf8')).toBe(
+          'unrelated'
+        )
+      } finally {
+        spy.mockRestore()
+      }
+    }
+  )
 
   it('uploads a locally modified same-size save file before deleting when offloading a cached game with unknown save location', async () => {
     const localDir = join(tmpRoot, 'local-unknown-save', 'UnknownSaveVN')

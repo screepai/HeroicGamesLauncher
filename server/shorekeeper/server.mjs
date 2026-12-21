@@ -57,6 +57,7 @@ const IGNORED_EXECUTABLE_PATTERNS = [
 // volume conventions in src/common/local_library_archive.ts.
 const archiveParts = Symbol('archiveParts')
 const folderFingerprint = Symbol('folderFingerprint')
+const launcherIndex = Symbol('launcherIndex')
 
 function archivePart(name) {
   const numbered = /^(.+\.(?:7z|zip|rar|tar\.gz|tar\.xz))\.(\d{3,})$/i.exec(
@@ -939,6 +940,7 @@ async function scanLibrary(
               )
         items.push({
           ...item,
+          [launcherIndex]: index,
           id: index ? makeStableGameId(entry.name + '/' + pin.executable) : id,
           title: pin.title || item.title,
           engine: detected.engine,
@@ -1955,6 +1957,33 @@ export function createShorekeeperServer(options) {
           })
         }
         const files = await walkDirectory(gameFullPath)
+        // Ordinary catalog and download requests never need to read game
+        // contents. Offload asks for fresh digests before deleting a copy.
+        if (url.searchParams.get('verify') === '1') {
+          for (const file of files) {
+            if (res.destroyed) return
+            const filename = path.join(gameFullPath, file.relativePath)
+            const before = await lstat(filename)
+            if (!before.isFile() || before.size !== file.size) {
+              return sendJson(res, 409, {
+                error: 'Game changed during verification'
+              })
+            }
+            file.sha256 = await fileDigest(filename)
+            const after = await lstat(filename)
+            if (
+              before.ino !== after.ino ||
+              before.dev !== after.dev ||
+              before.ctimeMs !== after.ctimeMs ||
+              before.mtimeMs !== after.mtimeMs ||
+              after.size !== before.size
+            ) {
+              return sendJson(res, 409, {
+                error: 'Game changed during verification'
+              })
+            }
+          }
+        }
         return sendJson(res, 200, {
           id: entry.id,
           title: entry.title,
@@ -2084,13 +2113,21 @@ export function createShorekeeperServer(options) {
         if (!gameDir || !existsSync(gameDir)) {
           return sendJson(res, 404, { error: 'Uploaded game folder not found' })
         }
-        const game = await buildFolderCatalogItem(
-          libraryDir,
-          folderName,
-          undefined,
-          detectEngineFn
-        )
+        // Use the same launcher pins and stable IDs as the live catalog.
+        // Older clients without a linked game ID may only select the primary.
         catalog.invalidate()
+        const { items, byId } = await catalog.read()
+        const game = body.gameId
+          ? byId.get(body.gameId)
+          : items.find(
+              (item) => item.relativePath === folderName && !item[launcherIndex]
+            )
+        if (!game || game.isArchive || game.relativePath !== folderName) {
+          return sendJson(res, 409, {
+            error:
+              'The uploaded folder no longer matches the catalog launcher. Refresh the library before retrying.'
+          })
+        }
         return sendJson(res, 200, { ok: true, game })
       }
 

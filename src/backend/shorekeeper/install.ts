@@ -452,7 +452,17 @@ export function switchShorekeeperGameToNasDirect(appName: string): {
 
 export async function removeShorekeeperLocalCache(
   appName: string,
-  options?: { lockToken?: symbol }
+  options?: {
+    lockToken?: symbol
+    onlyIfMissing?: boolean
+    verifiedSource?: {
+      id: string
+      path: string
+      dev: number
+      ino: number
+      unchanged?: () => Promise<boolean>
+    }
+  }
 ): Promise<{
   status: 'done' | 'error'
   mode?: 'nas-direct' | 'remote'
@@ -491,6 +501,20 @@ export async function removeShorekeeperLocalCache(
           }
         }
 
+        const verified = options?.verifiedSource
+        const sourceChanged = {
+          status: 'error' as const,
+          error:
+            'Local install changed during upload. Cleanup stopped to protect your files.'
+        }
+        if (
+          verified &&
+          (verified.id !== sk.id ||
+            resolve(verified.path) !== resolve(localDir))
+        ) {
+          return sourceChanged
+        }
+
         try {
           let localExists = true
           try {
@@ -499,12 +523,44 @@ export async function removeShorekeeperLocalCache(
             if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
             localExists = false
           }
+          if (
+            (!localExists && verified) ||
+            (localExists && options?.onlyIfMissing)
+          )
+            return sourceChanged
           if (localExists) {
             const blocker = await getLocalDeleteBlocker(localDir, {
               appName,
               smbMountPath: cfg.smbMountPath
             })
             if (blocker) return { status: 'error', error: blocker }
+            // The verified directory can be replaced under the same name
+            // while a live refresh or save backup runs.
+            if (verified) {
+              if (verified.unchanged && !(await verified.unchanged()))
+                return sourceChanged
+              const current = await lstat(localDir)
+              const latest = sideloadLibraryStore
+                .get('games', [])
+                .find((item) => item.app_name === appName)
+              const latestDir =
+                latest?.install.install_path?.trim() ||
+                latest?.folder_name?.trim() ||
+                (latest?.install.executable
+                  ? dirname(latest.install.executable)
+                  : '')
+              if (
+                !latestDir ||
+                resolve(latestDir) !== resolve(verified.path) ||
+                latest?.shorekeeper?.mode !== 'cached' ||
+                latest.shorekeeper.id !== verified.id ||
+                !current.isDirectory() ||
+                current.dev !== verified.dev ||
+                current.ino !== verified.ino
+              ) {
+                return sourceChanged
+              }
+            }
             await rm(localDir, { recursive: true, force: true })
           }
           await forgetSaveSyncState([appName, sk.id])

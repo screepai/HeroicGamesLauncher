@@ -47,6 +47,7 @@ export interface ShorekeeperCatalogResponse {
 }
 
 export interface ShorekeeperManifestFile {
+  sha256?: string
   relativePath: string
   size: number
   mtimeMs: number

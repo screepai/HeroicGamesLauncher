@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { copyFile, mkdir, readdir, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { getVndbTargetId } from 'common/discordRpc'
@@ -235,15 +237,23 @@ function isInsideIgnoredPrefix(
   )
 }
 
+type LocalFileSnapshot = {
+  size: number
+  mtimeMs: number
+  ctimeMs: number
+  dev: number
+  ino: number
+}
+
 async function collectLocalManifestMap(
   rootDir: string,
   ignoredSaveRelPrefixLower: string | null
 ): Promise<{
-  files: Map<string, { size: number; mtimeMs: number }>
+  files: Map<string, LocalFileSnapshot>
   hiddenEntries: string[]
 }> {
   const resolvedRoot = resolve(rootDir)
-  const files = new Map<string, { size: number; mtimeMs: number }>()
+  const files = new Map<string, LocalFileSnapshot>()
   const hiddenEntries: string[] = []
   const stack: string[] = [resolvedRoot]
   let visited = 0
@@ -258,7 +268,9 @@ async function collectLocalManifestMap(
         await yieldToEventLoop()
       }
       if (entry.isSymbolicLink()) {
-        continue
+        throw new Error(
+          `Cannot verify a symbolic link in the local game folder (${entry.name}). Local copy kept.`
+        )
       }
       const fullPath = join(currentDir, entry.name)
       const rel = normalizePosixRelPath(
@@ -278,7 +290,13 @@ async function collectLocalManifestMap(
         stack.push(fullPath)
       } else if (entry.isFile()) {
         const info = await stat(fullPath)
-        files.set(rel, { size: info.size, mtimeMs: info.mtimeMs })
+        files.set(rel, {
+          size: info.size,
+          mtimeMs: info.mtimeMs,
+          ctimeMs: info.ctimeMs,
+          dev: info.dev,
+          ino: info.ino
+        })
       }
     }
   }
@@ -289,8 +307,9 @@ async function collectLocalManifestMap(
 async function verifyLocalAgainstManifest(
   localDir: string,
   manifest: ShorekeeperGameManifest,
-  saveFolder: string | null
-): Promise<string | null> {
+  saveFolder: string | null,
+  signal: AbortSignal
+): Promise<string | { unchanged: () => Promise<boolean> }> {
   if (manifest.isArchive) {
     return 'Shorekeeper entry is an archive; extract it on the server before offloading'
   }
@@ -313,7 +332,10 @@ async function verifyLocalAgainstManifest(
     localDir,
     ignoredSaveRelPrefixLower
   )
-  const remoteFiles = new Map<string, { size: number; mtimeMs?: number }>()
+  const remoteFiles = new Map<
+    string,
+    ShorekeeperGameManifest['files'][number]
+  >()
   for (const file of manifest.files) {
     const rel = normalizePosixRelPath(file.relativePath)
     if (
@@ -323,7 +345,7 @@ async function verifyLocalAgainstManifest(
     ) {
       continue
     }
-    remoteFiles.set(rel, { size: file.size, mtimeMs: file.mtimeMs })
+    remoteFiles.set(rel, file)
   }
 
   const issues: string[] = []
@@ -397,7 +419,48 @@ async function verifyLocalAgainstManifest(
   if (issues.length > 0) {
     return `Manifest verification failed: ${issues.join('; ')}`
   }
-  return null
+  // A successful upload can include files skipped on size and mtime.
+  // Compare the actual bytes before trusting that decision for removal.
+  for (const [relPath, file] of remoteFiles) {
+    if (!file.sha256) continue
+    const hash = createHash('sha256')
+    for await (const chunk of createReadStream(join(localDir, relPath), {
+      signal
+    })) {
+      if (!Buffer.isBuffer(chunk))
+        throw new Error('Could not read game file contents')
+      hash.update(chunk)
+    }
+    if (hash.digest('hex') !== file.sha256) {
+      return `File contents differ on Shorekeeper (${relPath}). Both copies have been kept.`
+    }
+  }
+
+  // Save sync and backup run after verification. Refuse cleanup if any
+  // non-save file was added, replaced or edited in the meantime.
+  return {
+    unchanged: async () => {
+      const next = await collectLocalManifestMap(
+        localDir,
+        ignoredSaveRelPrefixLower
+      )
+      if (next.hiddenEntries.length || next.files.size !== localFiles.size)
+        return false
+      for (const [rel, file] of localFiles) {
+        const now = next.files.get(rel)
+        if (
+          !now ||
+          now.dev !== file.dev ||
+          now.ino !== file.ino ||
+          now.size !== file.size ||
+          now.mtimeMs !== file.mtimeMs ||
+          now.ctimeMs !== file.ctimeMs
+        )
+          return false
+      }
+      return true
+    }
+  }
 }
 
 async function copyDirectoryRecursive(
@@ -892,7 +955,12 @@ export async function offloadGame(
 
           let manifest: ShorekeeperGameManifest
           try {
-            manifest = await fetchShorekeeperManifest(skId, override, signal)
+            manifest = await fetchShorekeeperManifest(
+              skId,
+              override,
+              signal,
+              true
+            )
           } catch (error) {
             if (signal.aborted) {
               return fail('verifying', 'Offload cancelled')
@@ -905,12 +973,15 @@ export async function offloadGame(
             )
           }
 
-          let verifyError: string | null
+          let verification: Awaited<
+            ReturnType<typeof verifyLocalAgainstManifest>
+          >
           try {
-            verifyError = await verifyLocalAgainstManifest(
+            verification = await verifyLocalAgainstManifest(
               localDir,
               manifest,
-              detectedSaveFolder
+              detectedSaveFolder,
+              signal
             )
           } catch (error) {
             const message =
@@ -921,8 +992,8 @@ export async function offloadGame(
             )
           }
 
-          if (verifyError) {
-            return fail('verifying', verifyError)
+          if (typeof verification === 'string') {
+            return fail('verifying', verification)
           }
 
           if (signal.aborted) {
@@ -1025,7 +1096,14 @@ export async function offloadGame(
           })
 
           const removeResult = await removeShorekeeperLocalCache(appName, {
-            lockToken: token
+            lockToken: token,
+            verifiedSource: {
+              id: skId,
+              path: localDir,
+              dev: localDirStat.dev,
+              ino: localDirStat.ino,
+              unchanged: verification.unchanged
+            }
           })
           if (removeResult.status !== 'done' || !removeResult.mode) {
             return fail(

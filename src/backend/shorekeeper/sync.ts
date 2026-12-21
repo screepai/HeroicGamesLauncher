@@ -15,6 +15,7 @@ import type {
 import { GlobalConfig } from 'backend/config'
 import { configStore, tsStore } from 'backend/constants/key_value_stores'
 import { getAllGameOverrides, setGameOverrides } from 'backend/game_overrides'
+import { getGameOperation } from 'backend/gameRuntime'
 import { sendFrontendMessage } from 'backend/ipc'
 import { logError, logInfo, LogPrefix } from 'backend/logger'
 import {
@@ -47,6 +48,7 @@ import {
   shorekeeperFetch,
   type ShorekeeperConnectionOverride
 } from './client'
+import { isUploadingFolder } from './transfers'
 import { watcherHandlesArchives } from './watchedShare'
 import { getRecordedSaveSyncStatus } from './saves'
 
@@ -812,12 +814,23 @@ async function applyCatalog(
   const items = watcherHandlesArchives(GlobalConfig.get().getSettings())
     ? catalog.filter((item) => !item.isArchive)
     : catalog
+  const beforeProbes = new Map<string, GameInfo>()
   const previous = new Map<string, GameInfo>()
-  if (live && cfg.smbMountPath) {
-    for (const game of sideloadLibraryStore.get('games', [])) {
-      if (game.shorekeeper?.mode === 'nas-direct')
-        previous.set(game.shorekeeper.id, game)
-    }
+  for (const game of sideloadLibraryStore.get('games', [])) {
+    beforeProbes.set(game.app_name, game)
+    if (live && cfg.smbMountPath && game.shorekeeper?.mode === 'nas-direct')
+      previous.set(game.shorekeeper.id, game)
+  }
+  function installChanged(game: GameInfo) {
+    const before = beforeProbes.get(game.app_name)
+    return (
+      !before ||
+      before.shorekeeper?.id !== game.shorekeeper?.id ||
+      before.shorekeeper?.mode !== game.shorekeeper?.mode ||
+      before.install.install_path !== game.install.install_path ||
+      before.install.executable !== game.install.executable ||
+      before.is_installed !== game.is_installed
+    )
   }
   const folders = previous.size
     ? await readdir(cfg.smbMountPath, { withFileTypes: true })
@@ -838,14 +851,32 @@ async function applyCatalog(
     paths.set(item.id, await resolveShorekeeperGamePaths(item, cfg, known))
   })
 
+  // An uploaded sideload can live outside the configured cache. A mounted
+  // NAS copy must not replace that local install while it still exists.
+  function manualInstallPath(
+    game: GameInfo,
+    resolved?: Awaited<ReturnType<typeof resolveShorekeeperGamePaths>>
+  ) {
+    if (!game.is_installed) return
+    if (resolved?.mode === 'remote') return game.install.executable
+    if (
+      resolved &&
+      game.shorekeeper?.mode === 'cached' &&
+      resolved.folderPath !== game.install.install_path
+    ) {
+      return game.install.executable || game.install.install_path
+    }
+    return undefined
+  }
   const extraPaths = new Set<string>()
   const missing = new Set<string>()
   let games = sideloadLibraryStore.get('games', [])
   for (const game of games) {
     const id = game.shorekeeper?.id ?? game.app_name
     const resolved = paths.get(id)
-    if (resolved?.mode === 'remote' && game.is_installed) {
-      if (game.install.executable) extraPaths.add(game.install.executable)
+    const manualPath = manualInstallPath(game, resolved)
+    if (manualPath) {
+      extraPaths.add(manualPath)
     } else if (!resolved && game.shorekeeper?.mode === 'nas-direct') {
       if (game.install.install_path) extraPaths.add(game.install.install_path)
     }
@@ -891,6 +922,9 @@ async function applyCatalog(
     }
 
     if (existingIndex === undefined) {
+      // Finalize links this item to its original sideload entry. Avoid
+      // inserting a second card while the upload response is in flight.
+      if (!item.isArchive && isUploadingFolder(item.relativePath)) continue
       const nextGame: GameInfo = {
         runner: 'sideload',
         app_name: item.id,
@@ -914,11 +948,15 @@ async function applyCatalog(
       added += 1
     } else {
       const existing = games[existingIndex]
-      const keepManualLocal =
-        existing.is_installed &&
-        existing.install.executable &&
-        !missing.has(existing.install.executable) &&
-        resolved.mode === 'remote'
+      // A transfer owns the install path until it commits its final mode.
+      // Recheck after all asynchronous path probes, including for aliases.
+      if (
+        getGameOperation(existing.app_name, item.id) ||
+        installChanged(existing)
+      )
+        continue
+      const manualPath = manualInstallPath(existing, resolved)
+      const keepManualLocal = manualPath && !missing.has(manualPath)
 
       games[existingIndex] = {
         ...existing,
@@ -951,6 +989,8 @@ async function applyCatalog(
     if (!g.shorekeeper || paths.has(g.shorekeeper.id)) {
       return true
     }
+    if (getGameOperation(g.app_name, g.shorekeeper.id) || installChanged(g))
+      return true
     if (!g.is_installed && g.shorekeeper.mode === 'remote') {
       return false
     }

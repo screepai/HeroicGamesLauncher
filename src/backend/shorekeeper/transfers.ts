@@ -18,7 +18,7 @@ const httpAgent = new http.Agent(agentOptions)
 const httpsAgent = new https.Agent(agentOptions)
 const active = new Map<
   string,
-  { controller: AbortController; sealed: boolean }
+  { controller: AbortController; sealed: boolean; uploadFolder?: string }
 >()
 const cancelled = new Error('Transfer cancelled')
 
@@ -30,14 +30,30 @@ export function cancelTransfer(appName: string): boolean {
   return true
 }
 
+// A catalog event can arrive before the first upload has a canonical ID.
+export function isUploadingFolder(folder: string) {
+  return Array.from(active.values()).some(
+    (transfer) => transfer.uploadFolder === folder
+  )
+}
+
 export function startTransfer(appName: string) {
   if (active.has(appName)) return
-  const transfer = { controller: new AbortController(), sealed: false }
+  const transfer = {
+    controller: new AbortController(),
+    sealed: false,
+    uploadFolder: undefined as string | undefined
+  }
   active.set(appName, transfer)
   const { controller } = transfer
   const { signal } = controller
   return {
     signal,
+    setUploadFolder(folder: string) {
+      if (isUploadingFolder(folder))
+        throw new Error('Another upload is already writing this game folder')
+      transfer.uploadFolder = folder
+    },
     get cancelled() {
       return signal.reason === cancelled
     },

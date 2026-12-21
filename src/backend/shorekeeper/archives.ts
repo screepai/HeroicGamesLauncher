@@ -671,6 +671,7 @@ export async function pushLocalGameToShorekeeper(
       { signal },
       override
     )
+    transfer.setUploadFolder(existingManifest.folderName || folderName)
     if (!game.shorekeeper?.relativePath) {
       const localPaths = new Set(localFiles.map((file) => file.relativePath))
       if (
@@ -746,7 +747,14 @@ export async function pushLocalGameToShorekeeper(
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ folderName })
+        body: JSON.stringify({
+          folderName,
+          gameId:
+            game.shorekeeper?.relativePath === folderName &&
+            !game.shorekeeper.isArchive
+              ? game.shorekeeper.id
+              : undefined
+        })
       },
       override
     )

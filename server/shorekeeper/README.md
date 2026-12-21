@@ -117,6 +117,14 @@ Post `{ "relativePath": "wrapper/Game", "destinationName": "Game" }` to `/api/ar
 
 Shorekeeper checks the volume list and source identities before publication and cleanup. If the source changes, discard the pending selection and extract again. After a lost reply, repeat the same folder selection and name. The running daemon keeps the latest 256 successful results in memory and rejects a different selection for an already saved review.
 
+## Upload and local removal
+
+Deploy the server before updating clients. An upload to an existing game includes its catalog ID at finalization. The server returns the linked launcher, including IDs retained after folder migrations. A new upload without an ID uses the primary launcher. If the selection has disappeared, the client keeps its local files.
+
+Before removing a local game, Heroic requests `GET /api/games/:id/manifest?verify=1`. Shorekeeper reads the files and returns SHA-256 digests. Normal manifest requests still use sizes and timestamps. Verification adds disk reads on both devices and transfers only the manifest. If the server cannot provide digests, or the copies differ, cleanup stops. Compare both copies before deciding which to keep.
+
+Game files are checked again for changes after save sync. Detected save folders inside the install use the separate verified backup step. The client checks the game ID, install path and directory identity before deleting. Keep the app open until cleanup finishes.
+
 ## Archive checks
 
 Before uploading for extraction, Heroic sends `filename`, `uploadBytes` and, for recognized RAR headers, `rarVersion` (4 or 5). NAS files already on the server use zero upload bytes. Preflight cannot predict expanded size or guarantee the archive is complete. Extraction still verifies the result in staging. A retry with identical bytes can reuse an existing archive. Different contents under the same name return a conflict. Archive publication uses a hard link in the library directory to avoid overwriting a concurrent upload.

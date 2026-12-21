@@ -460,6 +460,26 @@ describe('B3 runtime guards across Shorekeeper and gameFiles mutations', () => {
     }
   )
 
+  it('refuses archive cache removal if save sync repoints the library to another install', async () => {
+    mockGames[0].shorekeeper!.isArchive = true
+    mockedClient.fetchShorekeeperManifest.mockResolvedValue({
+      id: 'sk-vn-b3',
+      title: 'Sample VN',
+      isArchive: true,
+      files: [{ relativePath: 'sample.zip', size: 5, mtimeMs: Date.now() }]
+    })
+    mockedSaves.detectVnSaveFolder.mockResolvedValue(sourceDir)
+    mockedSaves.syncShorekeeperSaves.mockImplementationOnce(() => {
+      mockGames[0].install.install_path = sourceDir
+      return Promise.resolve({ status: 'up-to-date' as const })
+    })
+    const result = await guardedRemoveLocalCache('vn-b3')
+    expect(result.status).toBe('error')
+    expect(result.error).toMatch(/changed/i)
+    expect(existsSync(join(sourceDir, 'patch.txt'))).toBe(true)
+    expect(existsSync(join(gameDir, 'game.exe'))).toBe(true)
+  })
+
   it('Remove local copy with missing archive folder does not request server verification', async () => {
     mockGames[0].shorekeeper!.isArchive = true
     await rm(gameDir, { recursive: true })
