@@ -150,6 +150,7 @@ import {
   getPresetStatuses,
   runPresetInstaller
 } from './storeManagers/sideload/presets'
+import { libraryStore as sideloadLibraryStore } from './storeManagers/sideload/electronStores'
 import { addScannedGames, scanPresetGames } from './storeManagers/sideload/scan'
 import {
   setGameOverrides,
@@ -1099,6 +1100,13 @@ addHandler('writeConfig', (event, { appName, config }) =>
 addListener('setSetting', (event, { appName, key, value }) => {
   if (appName === 'default') {
     GlobalConfig.get().setSetting(key, value)
+    if (key === 'vndbLabelCategorySyncMode') {
+      void import('./shorekeeper/sync')
+        .then(({ scheduleShorekeeperMetadataSync }) =>
+          scheduleShorekeeperMetadataSync()
+        )
+        .catch(() => undefined)
+    }
   } else {
     GameConfig.get(appName).setSetting(key, value)
   }
@@ -1742,15 +1750,27 @@ addListener('setGameMetadataOverride', (e, args) => {
     discordPrivacy
   } = args
   const existing = getGameOverrides(appName)
-  setGameOverrides(appName, {
+  const nextOverride = {
     title,
     art_cover,
     art_square,
     isVisualNovel,
     discordPrivacy:
       'discordPrivacy' in args ? discordPrivacy : existing?.discordPrivacy
-  })
+  }
+  setGameOverrides(appName, nextOverride)
+  const aliasedSkId = sideloadLibraryStore
+    .get('games', [])
+    .find((g) => g.app_name === appName)?.shorekeeper?.id
+  if (aliasedSkId && aliasedSkId !== appName) {
+    setGameOverrides(aliasedSkId, nextOverride)
+  }
   sendFrontendMessage('metadataChanged', getAllGameOverrides())
+  void import('./shorekeeper/sync')
+    .then(({ scheduleShorekeeperMetadataSync }) =>
+      scheduleShorekeeperMetadataSync()
+    )
+    .catch(() => undefined)
 })
 
 addHandler('getGameMetadataOverride', (_e, appName) => {

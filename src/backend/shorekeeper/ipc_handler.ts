@@ -46,7 +46,8 @@ import {
 import {
   getShorekeeperGameStatus,
   refreshLiveCatalog,
-  runFullShorekeeperSync
+  runFullShorekeeperSync,
+  scheduleShorekeeperMetadataSync
 } from './sync'
 
 addHandler('shorekeeper.hasToken', () => hasStoredShorekeeperToken())
@@ -60,6 +61,10 @@ addHandler('shorekeeper.testConnection', async (_event, override) =>
 )
 
 addHandler('shorekeeper.syncAll', async () => runFullShorekeeperSync())
+
+addHandler('shorekeeper.notifyMetadataChanged', () => {
+  scheduleShorekeeperMetadataSync()
+})
 
 addHandler('shorekeeper.installLocal', async (_event, appName) =>
   installShorekeeperGameLocally(appName)

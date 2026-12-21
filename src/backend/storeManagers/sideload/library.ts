@@ -144,6 +144,8 @@ export default class SideloadLibraryManager implements LibraryManager {
     }
 
     // edit app in case it exists
+    const editedShorekeeperGame =
+      gameIndex !== -1 && Boolean(current[gameIndex].shorekeeper)
     if (gameIndex !== -1) {
       current[gameIndex] = { ...current[gameIndex], ...game }
     } else {
@@ -153,6 +155,14 @@ export default class SideloadLibraryManager implements LibraryManager {
     // Persist before creating shortcuts: addShortcuts reads the game info back
     // from the store, so it has to exist first.
     libraryStore.set('games', current)
+
+    if (editedShorekeeperGame) {
+      void import('backend/shorekeeper/sync')
+        .then(({ scheduleShorekeeperMetadataSync }) =>
+          scheduleShorekeeperMetadataSync()
+        )
+        .catch(() => undefined)
+    }
 
     if (gameIndex === -1) {
       void addShortcuts(new SideloadGame(app_name)).catch((error) => {

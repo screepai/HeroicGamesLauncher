@@ -480,6 +480,10 @@ class GlobalState extends PureComponent<Props> {
     this.setState({ lastChangelogShown: value })
   }
 
+  private notifyShorekeeperMetadataChanged = () => {
+    void window.api.shorekeeper?.notifyMetadataChanged?.()
+  }
+
   hideGame = (appNameToHide: string, appTitle: string) => {
     const newHiddenGames = [
       ...this.state.hiddenGames,
@@ -493,6 +497,7 @@ class GlobalState extends PureComponent<Props> {
       hiddenGames: newHiddenGames
     })
     configStore.set('games.hidden', newHiddenGames)
+    this.notifyShorekeeperMetadataChanged()
   }
 
   // Title keeps a default-hidden game shown
@@ -513,6 +518,7 @@ class GlobalState extends PureComponent<Props> {
       hiddenGames: newHiddenGames
     })
     configStore.set('games.hidden', newHiddenGames)
+    this.notifyShorekeeperMetadataChanged()
   }
 
   setShownGames = (shownGames: HiddenGame[]) => {
@@ -532,6 +538,7 @@ class GlobalState extends PureComponent<Props> {
       favouriteGames: newFavouriteGames
     })
     configStore.set('games.favourites', newFavouriteGames)
+    this.notifyShorekeeperMetadataChanged()
   }
 
   removeGameFromFavourites = (appNameToRemove: string) => {
@@ -543,6 +550,7 @@ class GlobalState extends PureComponent<Props> {
       favouriteGames: newFavouriteGames
     })
     configStore.set('games.favourites', newFavouriteGames)
+    this.notifyShorekeeperMetadataChanged()
   }
 
   getCustomCategories = () =>
@@ -556,8 +564,10 @@ class GlobalState extends PureComponent<Props> {
 
   setCustomCategory = (newCategory: string) => {
     const currentCategories = this.getCustomCategories()
-    const newCustomCategories = this.state.customCategories
-    newCustomCategories[newCategory] = []
+    const newCustomCategories = {
+      ...this.state.customCategories,
+      [newCategory]: []
+    }
     const newCustomCategoriesOrder = currentCategories.includes(newCategory)
       ? this.state.customCategoriesOrder
       : [...currentCategories, newCategory]
@@ -576,18 +586,19 @@ class GlobalState extends PureComponent<Props> {
     })
     configStore.set('games.customCategories', newCustomCategories)
     configStore.set('games.customCategoriesOrder', newCustomCategoriesOrder)
+    this.notifyShorekeeperMetadataChanged()
   }
 
   removeCustomCategory = (category: string) => {
     if (!this.state.customCategories[category]) return
 
-    const newCustomCategories = this.state.customCategories
+    const newCustomCategories = { ...this.state.customCategories }
     delete newCustomCategories[category]
     const newCustomCategoriesOrder = this.state.customCategoriesOrder.filter(
       (cat) => cat !== category
     )
     this.setState({
-      customCategories: { ...newCustomCategories },
+      customCategories: newCustomCategories,
       customCategoriesOrder: newCustomCategoriesOrder
     })
 
@@ -602,13 +613,14 @@ class GlobalState extends PureComponent<Props> {
     }
     configStore.set('games.customCategories', newCustomCategories)
     configStore.set('games.customCategoriesOrder', newCustomCategoriesOrder)
+    this.notifyShorekeeperMetadataChanged()
   }
 
   renameCustomCategory = (oldName: string, newName: string) => {
     if (!this.state.customCategories[oldName]) return
 
     const currentCategories = this.getCustomCategories()
-    const newCustomCategories = this.state.customCategories
+    const newCustomCategories = { ...this.state.customCategories }
     newCustomCategories[newName] = newCustomCategories[oldName]
     delete newCustomCategories[oldName]
     const newCustomCategoriesOrder = currentCategories.map((cat) =>
@@ -616,11 +628,12 @@ class GlobalState extends PureComponent<Props> {
     )
 
     this.setState({
-      customCategories: { ...newCustomCategories },
+      customCategories: newCustomCategories,
       customCategoriesOrder: newCustomCategoriesOrder
     })
     configStore.set('games.customCategories', newCustomCategories)
     configStore.set('games.customCategoriesOrder', newCustomCategoriesOrder)
+    this.notifyShorekeeperMetadataChanged()
 
     const newCurrentCustomCategories = this.state.currentCustomCategories.map(
       (cat) => (cat === oldName ? newName : cat)
@@ -652,6 +665,9 @@ class GlobalState extends PureComponent<Props> {
             'games.customCategoriesOrder',
             update.customCategoriesOrder
           )
+        }
+        if (update.customCategories || update.customCategoriesOrder) {
+          this.notifyShorekeeperMetadataChanged()
         }
         if (update.currentCustomCategories) {
           storage.setItem(
@@ -685,21 +701,25 @@ class GlobalState extends PureComponent<Props> {
     })
     configStore.set('games.customCategories', customCategories)
     configStore.set('games.customCategoriesOrder', customCategoriesOrder)
+    this.notifyShorekeeperMetadataChanged()
   }
 
   addGameToCustomCategory = (category: string, appName: string) => {
     const gamesInCategory = this.state.customCategories[category] || []
-    gamesInCategory.push(appName)
+    const nextGames = gamesInCategory.includes(appName)
+      ? [...gamesInCategory]
+      : [...gamesInCategory, appName]
 
     const newCustomCategories = {
       ...this.state.customCategories,
-      [category]: gamesInCategory
+      [category]: nextGames
     }
 
     this.setState({
       customCategories: newCustomCategories
     })
     configStore.set('games.customCategories', newCustomCategories)
+    this.notifyShorekeeperMetadataChanged()
   }
 
   removeGameFromCustomCategory = (category: string, appName: string) => {
@@ -716,6 +736,7 @@ class GlobalState extends PureComponent<Props> {
       customCategories: newCustomCategories
     })
     configStore.set('games.customCategories', newCustomCategories)
+    this.notifyShorekeeperMetadataChanged()
   }
 
   moveGameBetweenCustomCategories = (
@@ -1522,6 +1543,16 @@ class GlobalState extends PureComponent<Props> {
       this.setState({
         customCategories: payload.customCategories,
         customCategoriesOrder: payload.customCategoriesOrder
+      })
+    })
+
+    window.api.handleLibraryListsChanged?.((e, payload) => {
+      this.setState((prev) => {
+        const prevState = prev as StateProps
+        return {
+          favouriteGames: payload.favourites ?? prevState.favouriteGames,
+          hiddenGames: payload.hidden ?? prevState.hiddenGames
+        }
       })
     })
 

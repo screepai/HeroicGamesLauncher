@@ -8,6 +8,7 @@ export const shorekeeper = {
   setToken: makeHandlerInvoker('shorekeeper.setToken'),
   testConnection: makeHandlerInvoker('shorekeeper.testConnection'),
   syncAll: makeHandlerInvoker('shorekeeper.syncAll'),
+  notifyMetadataChanged: makeHandlerInvoker('shorekeeper.notifyMetadataChanged'),
   installLocal: makeHandlerInvoker('shorekeeper.installLocal'),
   useNasDirect: makeHandlerInvoker('shorekeeper.useNasDirect'),
   removeLocalCache: makeHandlerInvoker('shorekeeper.removeLocalCache'),

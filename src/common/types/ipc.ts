@@ -848,6 +848,7 @@ interface AsyncIPCFunctions {
     deviceName?: string
   }) => Promise<ShorekeeperHealth>
   'shorekeeper.syncAll': () => Promise<ShorekeeperSyncResult>
+  'shorekeeper.notifyMetadataChanged': () => Promise<void>
   'shorekeeper.cancelTransfer': (key: string) => Promise<boolean>
   'shorekeeper.installLocal': (appName: string) => Promise<{
     status: 'done' | 'error' | 'cancelled'
@@ -1151,6 +1152,10 @@ interface FrontendMessages {
   customCategoriesChanged: (payload: {
     customCategories: Record<string, string[]>
     customCategoriesOrder: string[]
+  }) => void
+  libraryListsChanged: (payload: {
+    favourites?: Array<{ appName: string; title: string }>
+    hidden?: Array<{ appName: string; title: string }>
   }) => void
   metadataChanged: (
     overrides: Record<

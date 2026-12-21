@@ -334,6 +334,11 @@ async function handleExit(relaunch = false) {
   }
 
   mainWindow?.hide()
+  await import('./shorekeeper/sync')
+    .then(({ flushPendingShorekeeperMetadataSync }) =>
+      flushPendingShorekeeperMetadataSync()
+    )
+    .catch(() => undefined)
   await gogPresence.deletePresence()
   await stopAureliaDaemonOnExit()
 

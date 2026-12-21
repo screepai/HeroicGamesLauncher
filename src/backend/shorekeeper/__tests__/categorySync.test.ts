@@ -9,6 +9,10 @@ let mockGames: GameInfo[] = []
 let mockVndbLabelCategorySyncMode: ShorekeeperVndbLabelCategorySyncMode = 'ask'
 let mockCustomCategories: Record<string, string[]> = {}
 let mockCustomCategoriesOrder: string[] = []
+let mockFavourites: Array<{ appName: string; title: string }> = []
+let mockHidden: Array<{ appName: string; title: string }> = []
+let mockOverrides: Record<string, Record<string, unknown>> = {}
+const mockSetGameOverrides = jest.fn()
 const mockSetSetting = jest.fn()
 const mockConfigStoreSet = jest.fn()
 const mockSendFrontendMessage = jest.fn()
@@ -45,6 +49,8 @@ jest.mock('backend/constants/key_value_stores', () => ({
       if (key === 'games.customCategories') return mockCustomCategories
       if (key === 'games.customCategoriesOrder')
         return mockCustomCategoriesOrder
+      if (key === 'games.favourites') return mockFavourites
+      if (key === 'games.hidden') return mockHidden
       return fallback
     },
     set: (key: string, value: unknown) => {
@@ -53,6 +59,10 @@ jest.mock('backend/constants/key_value_stores', () => ({
         mockCustomCategories = value as Record<string, string[]>
       } else if (key === 'games.customCategoriesOrder') {
         mockCustomCategoriesOrder = value as string[]
+      } else if (key === 'games.favourites') {
+        mockFavourites = value as Array<{ appName: string; title: string }>
+      } else if (key === 'games.hidden') {
+        mockHidden = value as Array<{ appName: string; title: string }>
       }
     }
   },
@@ -79,8 +89,11 @@ jest.mock('backend/storeManagers/sideload/electronStores', () => ({
 }))
 
 jest.mock('backend/game_overrides', () => ({
-  getAllGameOverrides: () => ({}),
-  setGameOverrides: jest.fn()
+  getAllGameOverrides: () => ({ ...mockOverrides }),
+  setGameOverrides: (appName: string, override: Record<string, unknown>) => {
+    mockSetGameOverrides(appName, override)
+    mockOverrides[appName] = override
+  }
 }))
 
 jest.mock('backend/reading_log', () => ({
@@ -122,7 +135,9 @@ import {
 } from '../categorySync'
 import {
   clearShorekeeperMetadataCache,
+  flushPendingShorekeeperMetadataSync,
   refreshLiveCatalog,
+  scheduleShorekeeperMetadataSync,
   syncShorekeeperMetadata
 } from '../sync'
 
@@ -181,6 +196,10 @@ describe('Shorekeeper category & setting sync', () => {
     mockVndbLabelCategorySyncMode = 'ask'
     mockCustomCategories = {}
     mockCustomCategoriesOrder = []
+    mockFavourites = []
+    mockHidden = []
+    mockOverrides = {}
+    mockSetGameOverrides.mockClear()
     mockSetSetting.mockClear()
     mockConfigStoreSet.mockClear()
     mockSendFrontendMessage.mockClear()
@@ -473,6 +492,136 @@ describe('Shorekeeper category & setting sync', () => {
     // Setting timestamp is preserved from snapshot (not re-stamped)
     expect(postedBodies[1].vndbLabelCategorySyncModeUpdatedAt).toBe(
       firstSettingStamp
+    )
+  })
+
+  it('debounces rapid local edits into a single POST and flushes on demand', async () => {
+    mockGames = []
+    mockCustomCategories = { Stalled: ['sk-harmoney_sideload'] }
+    mockCustomCategoriesOrder = ['Stalled']
+    mockFavourites = []
+    mockHidden = []
+    mockOverrides = {}
+
+    const postedBodies: Array<Partial<ShorekeeperMetadataPayload>> = []
+    global.fetch = jest.fn().mockImplementation((_url, init?: RequestInit) => {
+      postedBodies.push(parsePostedBody(init))
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        text: () =>
+          Promise.resolve(
+            JSON.stringify(
+              makeServerPayload({
+                updatedAt: '2026-12-21T07:10:00.000Z',
+                customCategories: { Stalled: ['sk-harmoney_sideload'] },
+                customCategoriesOrder: ['Stalled']
+              })
+            )
+          )
+      })
+    }) as unknown as typeof fetch
+
+    // Rapid burst of edits should coalesce into one sync when flushed
+    scheduleShorekeeperMetadataSync(5000)
+    scheduleShorekeeperMetadataSync(5000)
+    scheduleShorekeeperMetadataSync(5000)
+    expect(postedBodies).toHaveLength(0)
+
+    await flushPendingShorekeeperMetadataSync(2000)
+    expect(postedBodies).toHaveLength(1)
+    expect(postedBodies[0].customCategories).toEqual({
+      Stalled: ['sk-harmoney_sideload']
+    })
+
+    // Second flush with nothing pending is a no-op
+    await flushPendingShorekeeperMetadataSync(2000)
+    expect(postedBodies).toHaveLength(1)
+  })
+
+  it('live catalog pull fetches remote overrides and favourites via GET without POSTing back', async () => {
+    mockGames = [makeAliasedGame('local-saya', 'sk-saya-1')]
+    mockCustomCategories = { Playing: ['local-saya_sideload'] }
+    mockCustomCategoriesOrder = ['Playing']
+    mockFavourites = []
+    mockHidden = []
+    mockOverrides = {}
+    mockSetGameOverrides.mockClear()
+    mockSendFrontendMessage.mockClear()
+    saveCategorySyncSnapshot({
+      categories: { Playing: ['sk-saya-1_sideload'] },
+      order: ['Playing'],
+      favourites: [],
+      hidden: []
+    })
+
+    const calls: Array<{ url: string; method: string }> = []
+    global.fetch = jest
+      .fn()
+      .mockImplementation((url: string, init?: RequestInit) => {
+        const method = init?.method ?? 'GET'
+        calls.push({ url, method })
+        if (url.includes('/api/catalog?live=1')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: {
+              get: (h: string) =>
+                h.toLowerCase() === 'etag' ? '"rev-2"' : null
+            },
+            json: () =>
+              Promise.resolve({
+                items: [],
+                customCategories: { Finished: ['sk-saya-1_sideload'] },
+                customCategoriesOrder: ['Finished'],
+                metadataUpdatedAt: '2026-12-21T07:20:00.000Z'
+              })
+          })
+        }
+        if (url.includes('/api/metadata')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: () =>
+              Promise.resolve(
+                JSON.stringify(
+                  makeServerPayload({
+                    updatedAt: '2026-12-21T07:20:00.000Z',
+                    gameOverrides: {
+                      'sk-saya-1': {
+                        title: 'Saya Renamed',
+                        isVisualNovel: true
+                      }
+                    },
+                    favourites: [
+                      { appName: 'sk-saya-1', title: 'Saya Renamed' }
+                    ],
+                    hidden: []
+                  })
+                )
+              )
+          })
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`)
+      }) as unknown as typeof fetch
+
+    await refreshLiveCatalog(new AbortController().signal)
+
+    // Must never POST back in response to an SSE live catalog refresh
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0)
+    expect(
+      calls.some((c) => c.url.includes('/api/metadata') && c.method === 'GET')
+    ).toBe(true)
+    expect(mockOverrides['local-saya']).toEqual({
+      title: 'Saya Renamed',
+      isVisualNovel: true
+    })
+    expect(mockFavourites).toEqual([
+      { appName: 'local-saya', title: 'Saya Renamed' }
+    ])
+    expect(mockSendFrontendMessage).toHaveBeenCalledWith(
+      'libraryListsChanged',
+      { favourites: [{ appName: 'local-saya', title: 'Saya Renamed' }] }
     )
   })
 })

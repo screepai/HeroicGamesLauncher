@@ -70,6 +70,18 @@ export type ShorekeeperCategoryMembershipMap = Record<
   Record<string, ShorekeeperCategoryMembershipEntry>
 >
 
+export interface ShorekeeperNamedListMembershipEntry {
+  member: boolean
+  title?: string
+  updatedAt: string
+  device?: string
+}
+
+export type ShorekeeperNamedListMembershipMap = Record<
+  string,
+  ShorekeeperNamedListMembershipEntry
+>
+
 export type ShorekeeperVndbLabelCategorySyncMode =
   | 'ask'
   | 'automatic'
@@ -78,6 +90,11 @@ export type ShorekeeperVndbLabelCategorySyncMode =
 export interface ShorekeeperCustomCategoriesChangedPayload {
   customCategories: Record<string, string[]>
   customCategoriesOrder: string[]
+}
+
+export interface ShorekeeperLibraryListsChangedPayload {
+  favourites?: Array<{ appName: string; title: string }>
+  hidden?: Array<{ appName: string; title: string }>
 }
 
 export interface ShorekeeperMetadataPayload {
@@ -104,7 +121,9 @@ export interface ShorekeeperMetadataPayload {
   vndbLabelCategorySyncMode?: ShorekeeperVndbLabelCategorySyncMode
   vndbLabelCategorySyncModeUpdatedAt?: string
   favourites?: Array<{ appName: string; title: string }>
+  favouritesMembership?: ShorekeeperNamedListMembershipMap
   hidden?: Array<{ appName: string; title: string }>
+  hiddenMembership?: ShorekeeperNamedListMembershipMap
 }
 
 export interface ShorekeeperTransferProgress {

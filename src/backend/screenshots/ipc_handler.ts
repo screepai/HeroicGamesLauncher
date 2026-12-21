@@ -20,13 +20,29 @@ addHandler('screenshots.readDataUrl', async (_event, id) =>
   readScreenshotDataUrl(id)
 )
 
-addHandler('screenshots.capture', async (_event, args) =>
-  captureGameScreenshot(args)
-)
+addHandler('screenshots.capture', async (_event, args) => {
+  const saved = await captureGameScreenshot(args)
+  if (saved) {
+    void import('backend/shorekeeper/sync')
+      .then(({ scheduleShorekeeperScreenshotsSync }) =>
+        scheduleShorekeeperScreenshotsSync()
+      )
+      .catch(() => undefined)
+  }
+  return saved
+})
 
-addHandler('screenshots.saveEdited', async (_event, args) =>
-  saveEditedScreenshot(args)
-)
+addHandler('screenshots.saveEdited', async (_event, args) => {
+  const saved = await saveEditedScreenshot(args)
+  if (saved) {
+    void import('backend/shorekeeper/sync')
+      .then(({ scheduleShorekeeperScreenshotsSync }) =>
+        scheduleShorekeeperScreenshotsSync()
+      )
+      .catch(() => undefined)
+  }
+  return saved
+})
 
 addHandler('screenshots.copyToClipboard', async (_event, dataUrl) =>
   copyScreenshotDataUrlToClipboard(dataUrl)

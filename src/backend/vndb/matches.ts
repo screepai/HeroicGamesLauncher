@@ -228,6 +228,11 @@ export function syncVndbGameMatches(
 
   if (changed) {
     vndbMatchesStore.set('matches', currentMatches)
+    void import('backend/shorekeeper/sync')
+      .then(({ scheduleShorekeeperMetadataSync }) =>
+        scheduleShorekeeperMetadataSync()
+      )
+      .catch(() => undefined)
   }
   logInfo(['Synced VNDB matches:', updates.length], LogPrefix.Backend)
   return currentMatches

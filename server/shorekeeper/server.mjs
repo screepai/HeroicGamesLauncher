@@ -1511,18 +1511,128 @@ function mergeMetadataPayload(current, incoming, deviceName) {
     }
   }
 
-  const mergeNamedList = (existingList, incomingList) => {
-    const byApp = new Map()
-    for (const item of [...(existingList ?? []), ...(incomingList ?? [])]) {
-      if (item && typeof item.appName === 'string' && item.appName) {
-        byApp.set(item.appName, {
-          appName: item.appName,
-          title: typeof item.title === 'string' ? item.title : item.appName
-        })
+  const mergeNamedListMembership = (
+    existingList,
+    existingMembership,
+    incomingList,
+    incomingMembership
+  ) => {
+    const merged = {}
+    const legacyStamp =
+      typeof current.updatedAt === 'string' && current.updatedAt
+        ? current.updatedAt
+        : '1970-01-01T00:00:00.000Z'
+
+    if (isPlainObject(existingMembership)) {
+      for (const [appName, entry] of Object.entries(existingMembership)) {
+        if (
+          !appName ||
+          !isPlainObject(entry) ||
+          typeof entry.member !== 'boolean'
+        ) {
+          continue
+        }
+        merged[appName] = {
+          member: entry.member,
+          title:
+            typeof entry.title === 'string' && entry.title
+              ? entry.title
+              : appName,
+          updatedAt:
+            typeof entry.updatedAt === 'string' && entry.updatedAt
+              ? entry.updatedAt
+              : '1970-01-01T00:00:00.000Z',
+          device:
+            typeof entry.device === 'string' && entry.device
+              ? entry.device
+              : current.lastDevice || 'unknown'
+        }
+      }
+    } else if (Array.isArray(existingList)) {
+      for (const item of existingList) {
+        if (!item || typeof item.appName !== 'string' || !item.appName) continue
+        merged[item.appName] = {
+          member: true,
+          title:
+            typeof item.title === 'string' && item.title
+              ? item.title
+              : item.appName,
+          updatedAt: legacyStamp,
+          device: current.lastDevice || 'legacy'
+        }
       }
     }
-    return [...byApp.values()]
+
+    if (isPlainObject(incomingMembership)) {
+      for (const [appName, entry] of Object.entries(incomingMembership)) {
+        if (
+          !appName ||
+          !isPlainObject(entry) ||
+          typeof entry.member !== 'boolean'
+        ) {
+          continue
+        }
+        const prev = merged[appName]
+        const incomingEntry = {
+          member: entry.member,
+          title:
+            typeof entry.title === 'string' && entry.title
+              ? entry.title
+              : (prev?.title ?? appName),
+          updatedAt:
+            typeof entry.updatedAt === 'string' && entry.updatedAt
+              ? entry.updatedAt
+              : now,
+          device:
+            typeof entry.device === 'string' && entry.device
+              ? entry.device
+              : incomingDevice
+        }
+        if (
+          !prev ||
+          compareTimestamps(incomingEntry.updatedAt, prev.updatedAt) > 0
+        ) {
+          merged[appName] = incomingEntry
+        }
+      }
+    } else if (Array.isArray(incomingList)) {
+      for (const item of incomingList) {
+        if (!item || typeof item.appName !== 'string' || !item.appName) continue
+        const prev = merged[item.appName]
+        if (!prev || compareTimestamps(now, prev.updatedAt) > 0) {
+          merged[item.appName] = {
+            member: true,
+            title:
+              typeof item.title === 'string' && item.title
+                ? item.title
+                : item.appName,
+            updatedAt: now,
+            device: incomingDevice
+          }
+        }
+      }
+    }
+
+    const active = []
+    for (const [appName, entry] of Object.entries(merged)) {
+      if (!entry.member) continue
+      active.push({ appName, title: entry.title || appName })
+    }
+    return { active, membership: merged }
   }
+
+  const mergedFavourites = mergeNamedListMembership(
+    current.favourites,
+    current.favouritesMembership,
+    incoming.favourites,
+    incoming.favouritesMembership
+  )
+  const mergedHidden = mergeNamedListMembership(
+    current.hidden,
+    current.hiddenMembership,
+    incoming.hidden,
+    incoming.hiddenMembership
+  )
 
   return {
     version: 1,
@@ -1545,8 +1655,10 @@ function mergeMetadataPayload(current, incoming, deviceName) {
     ...(mergedSyncModeUpdatedAt
       ? { vndbLabelCategorySyncModeUpdatedAt: mergedSyncModeUpdatedAt }
       : {}),
-    favourites: mergeNamedList(current.favourites, incoming.favourites),
-    hidden: mergeNamedList(current.hidden, incoming.hidden)
+    favourites: mergedFavourites.active,
+    favouritesMembership: mergedFavourites.membership,
+    hidden: mergedHidden.active,
+    hiddenMembership: mergedHidden.membership
   }
 }
 
@@ -1803,14 +1915,15 @@ export function createShorekeeperServer(options) {
             res.writeHead(304)
             return res.end()
           }
-          const { customCategories, customCategoriesOrder } =
+          const { customCategories, customCategoriesOrder, updatedAt } =
             metaStamp === undefined
               ? {}
               : JSON.parse(await readFile(metadataPath, 'utf8'))
           return sendJson(res, 200, {
             items,
             customCategories,
-            customCategoriesOrder
+            customCategoriesOrder,
+            metadataUpdatedAt: updatedAt ?? null
           })
         }
         const meta = await readJsonFile(metadataPath, {})

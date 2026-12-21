@@ -22,7 +22,7 @@ addHandler('readingLog.addManualSession', (_event, args) => {
   const startedAt = new Date(
     endedAt.getTime() - Math.max(1, Math.round(args.durationMinutes)) * 60_000
   )
-  return recordReadingSession({
+  const session = recordReadingSession({
     appName: args.appName,
     runner: args.runner,
     title: args.title,
@@ -30,6 +30,12 @@ addHandler('readingLog.addManualSession', (_event, args) => {
     startedAt,
     endedAt
   })
+  void import('backend/shorekeeper/sync')
+    .then(({ scheduleShorekeeperMetadataSync }) =>
+      scheduleShorekeeperMetadataSync()
+    )
+    .catch(() => undefined)
+  return session
 })
 
 addHandler('readingLog.deleteSession', (_event, sessionId) =>

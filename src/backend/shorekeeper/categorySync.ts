@@ -1,12 +1,20 @@
 import Store from 'electron-store'
 import type {
   ShorekeeperCategoryMembershipMap,
+  ShorekeeperNamedListMembershipMap,
   ShorekeeperVndbLabelCategorySyncMode
 } from 'common/types/shorekeeper'
+
+export interface NamedGameListItem {
+  appName: string
+  title: string
+}
 
 export interface ShorekeeperCategorySyncSnapshot {
   categories: Record<string, string[]>
   order: string[]
+  favourites?: NamedGameListItem[]
+  hidden?: NamedGameListItem[]
   vndbLabelCategorySyncMode?: ShorekeeperVndbLabelCategorySyncMode
   vndbLabelCategorySyncModeUpdatedAt?: string
 }
@@ -95,6 +103,29 @@ function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((val, idx) => val === b[idx])
 }
 
+function normalizeNamedList(raw: unknown): NamedGameListItem[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined
+  }
+  const byApp = new Map<string, NamedGameListItem>()
+  for (const item of raw) {
+    if (
+      item &&
+      typeof item === 'object' &&
+      typeof (item as { appName?: unknown }).appName === 'string' &&
+      (item as { appName: string }).appName
+    ) {
+      const appName = (item as { appName: string }).appName
+      const rawTitle = (item as { title?: unknown }).title
+      byApp.set(appName, {
+        appName,
+        title: typeof rawTitle === 'string' && rawTitle ? rawTitle : appName
+      })
+    }
+  }
+  return [...byApp.values()]
+}
+
 export function getCategorySyncSnapshot(): ShorekeeperCategorySyncSnapshot | null {
   const raw = getCategorySyncStore().get('snapshot')
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -104,6 +135,8 @@ export function getCategorySyncSnapshot(): ShorekeeperCategorySyncSnapshot | nul
   const order = Array.isArray(raw.order)
     ? raw.order.filter((c): c is string => typeof c === 'string')
     : []
+  const favourites = normalizeNamedList(raw.favourites)
+  const hidden = normalizeNamedList(raw.hidden)
   const mode = isValidVndbLabelCategorySyncMode(raw.vndbLabelCategorySyncMode)
     ? raw.vndbLabelCategorySyncMode
     : undefined
@@ -115,6 +148,8 @@ export function getCategorySyncSnapshot(): ShorekeeperCategorySyncSnapshot | nul
   return {
     categories,
     order,
+    ...(favourites !== undefined ? { favourites } : {}),
+    ...(hidden !== undefined ? { hidden } : {}),
     ...(mode ? { vndbLabelCategorySyncMode: mode } : {}),
     ...(modeUpdatedAt
       ? { vndbLabelCategorySyncModeUpdatedAt: modeUpdatedAt }
@@ -264,6 +299,74 @@ export function computeOutgoingVndbLabelSyncMode(params: {
     vndbLabelCategorySyncMode: localMode,
     vndbLabelCategorySyncModeUpdatedAt: localMode === 'ask' ? EPOCH_ISO : now
   }
+}
+
+export function mapNamedListAppNames(
+  list: readonly NamedGameListItem[],
+  aliasedPairs: readonly AliasedGamePair[],
+  direction: 'localToCanonical' | 'canonicalToLocal'
+): NamedGameListItem[] {
+  const appMap = new Map<string, string>()
+  for (const { localAppName, skId } of aliasedPairs) {
+    if (direction === 'localToCanonical') {
+      appMap.set(localAppName, skId)
+    } else {
+      appMap.set(skId, localAppName)
+    }
+  }
+  const byApp = new Map<string, NamedGameListItem>()
+  for (const item of list) {
+    if (!item?.appName) continue
+    const mappedApp = appMap.get(item.appName) ?? item.appName
+    byApp.set(mappedApp, {
+      appName: mappedApp,
+      title: item.title || mappedApp
+    })
+  }
+  return [...byApp.values()]
+}
+
+export function diffNamedListAgainstSnapshot(params: {
+  localList: readonly NamedGameListItem[]
+  prevList: readonly NamedGameListItem[] | undefined
+  now: string
+  device: string
+}): ShorekeeperNamedListMembershipMap {
+  const { localList, prevList, device } = params
+  const now = prevList === undefined ? EPOCH_ISO : params.now
+  const prevByApp = new Map<string, NamedGameListItem>()
+  for (const item of prevList ?? []) {
+    if (item?.appName) prevByApp.set(item.appName, item)
+  }
+  const currByApp = new Map<string, NamedGameListItem>()
+  for (const item of localList) {
+    if (item?.appName) currByApp.set(item.appName, item)
+  }
+
+  const membership: ShorekeeperNamedListMembershipMap = {}
+  for (const [appName, item] of currByApp) {
+    if (!prevByApp.has(appName)) {
+      membership[appName] = {
+        member: true,
+        title: item.title || appName,
+        updatedAt: now,
+        device
+      }
+    }
+  }
+  if (prevList !== undefined) {
+    for (const [appName, item] of prevByApp) {
+      if (!currByApp.has(appName)) {
+        membership[appName] = {
+          member: false,
+          title: item.title || appName,
+          updatedAt: now,
+          device
+        }
+      }
+    }
+  }
+  return membership
 }
 
 export function resolveIncomingVndbLabelSyncMode(params: {

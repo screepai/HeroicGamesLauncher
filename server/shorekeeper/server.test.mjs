@@ -1887,3 +1887,111 @@ test('extracts a single wrapped volume set, retains credits and leaves game asse
     await ctx.close()
   }
 })
+
+test('live catalog includes metadataUpdatedAt and LWW merges favourite/hidden removals', async () => {
+  const ctx = await startTestServer()
+  const headers = {
+    Authorization: `Bearer ${ctx.token}`,
+    'Content-Type': 'application/json'
+  }
+  try {
+    const initialLive = await fetch(`${ctx.baseUrl}/api/catalog?live=1`, {
+      headers: { Authorization: `Bearer ${ctx.token}` }
+    })
+    assert.equal(initialLive.status, 200)
+    const initialPayload = await initialLive.json()
+    assert.equal(initialPayload.metadataUpdatedAt, null)
+
+    // Device A adds a favourite and hides a game
+    const addRes = await fetch(`${ctx.baseUrl}/api/metadata`, {
+      method: 'POST',
+      headers: { ...headers, 'X-Heroic-Device': 'kagari' },
+      body: JSON.stringify({
+        favourites: [{ appName: 'sk-a', title: 'Game A' }],
+        favouritesMembership: {
+          'sk-a': {
+            member: true,
+            title: 'Game A',
+            updatedAt: '2026-12-21T07:00:00.000Z',
+            device: 'kagari'
+          }
+        },
+        hidden: [{ appName: 'sk-b', title: 'Game B' }],
+        hiddenMembership: {
+          'sk-b': {
+            member: true,
+            title: 'Game B',
+            updatedAt: '2026-12-21T07:00:00.000Z',
+            device: 'kagari'
+          }
+        }
+      })
+    })
+    assert.equal(addRes.status, 200)
+    const afterAdd = await addRes.json()
+    assert.deepEqual(afterAdd.favourites, [
+      { appName: 'sk-a', title: 'Game A' }
+    ])
+    assert.deepEqual(afterAdd.hidden, [{ appName: 'sk-b', title: 'Game B' }])
+
+    // Live catalog now reports metadataUpdatedAt matching the server write
+    const liveAfterAdd = await fetch(`${ctx.baseUrl}/api/catalog?live=1`, {
+      headers: { Authorization: `Bearer ${ctx.token}` }
+    })
+    assert.equal(liveAfterAdd.status, 200)
+    const livePayload = await liveAfterAdd.json()
+    assert.equal(livePayload.metadataUpdatedAt, afterAdd.updatedAt)
+
+    // Device B removes favourite and unhides game with a newer timestamp
+    const removeRes = await fetch(`${ctx.baseUrl}/api/metadata`, {
+      method: 'POST',
+      headers: { ...headers, 'X-Heroic-Device': 'demiurge' },
+      body: JSON.stringify({
+        favourites: [],
+        favouritesMembership: {
+          'sk-a': {
+            member: false,
+            title: 'Game A',
+            updatedAt: '2026-12-21T07:05:00.000Z',
+            device: 'demiurge'
+          }
+        },
+        hidden: [],
+        hiddenMembership: {
+          'sk-b': {
+            member: false,
+            title: 'Game B',
+            updatedAt: '2026-12-21T07:05:00.000Z',
+            device: 'demiurge'
+          }
+        }
+      })
+    })
+    assert.equal(removeRes.status, 200)
+    const afterRemove = await removeRes.json()
+    assert.deepEqual(afterRemove.favourites, [])
+    assert.deepEqual(afterRemove.hidden, [])
+
+    // Stale first-sync client sending EPOCH membership cannot resurrect removed item
+    const staleRes = await fetch(`${ctx.baseUrl}/api/metadata`, {
+      method: 'POST',
+      headers: { ...headers, 'X-Heroic-Device': 'old-laptop' },
+      body: JSON.stringify({
+        favourites: [{ appName: 'sk-a', title: 'Game A' }],
+        favouritesMembership: {
+          'sk-a': {
+            member: true,
+            title: 'Game A',
+            updatedAt: '1970-01-01T00:00:00.000Z',
+            device: 'old-laptop'
+          }
+        }
+      })
+    })
+    assert.equal(staleRes.status, 200)
+    const afterStale = await staleRes.json()
+    assert.deepEqual(afterStale.favourites, [])
+  } finally {
+    await ctx.close()
+  }
+})
