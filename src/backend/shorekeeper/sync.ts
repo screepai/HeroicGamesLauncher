@@ -15,7 +15,7 @@ import type {
 import { GlobalConfig } from 'backend/config'
 import { configStore, tsStore } from 'backend/constants/key_value_stores'
 import { getAllGameOverrides, setGameOverrides } from 'backend/game_overrides'
-import { getGameOperation } from 'backend/gameRuntime'
+import { getGameOperation, isGameRunning } from 'backend/gameRuntime'
 import { sendFrontendMessage } from 'backend/ipc'
 import { logError, logInfo, LogPrefix } from 'backend/logger'
 import {
@@ -27,6 +27,7 @@ import { libraryStore as sideloadLibraryStore } from 'backend/storeManagers/side
 import { getAllStoredMatches } from 'backend/vndb/matches'
 import { vndbMatchesStore } from 'backend/vndb/electronStore'
 import {
+  type AliasedGamePair,
   buildCategoryAliasMaps,
   computeOutgoingVndbLabelSyncMode,
   diffCategoriesAgainstSnapshot,
@@ -803,6 +804,76 @@ export function syncShorekeeperCatalog(
   })
 }
 
+// An upload on an older client could add the generated card before the
+// original sideload was linked. Keep the original ID and its local settings.
+function repairDuplicateCards(
+  games: GameInfo[],
+  items: ShorekeeperCatalogItem[],
+  installChanged: (game: GameInfo) => boolean
+) {
+  const byId = new Map<string, GameInfo[]>()
+  for (const game of games) {
+    const id = game.shorekeeper?.id
+    if (!id || game.runner !== 'sideload') continue
+    const group = byId.get(id)
+    if (group) group.push(game)
+    else byId.set(id, [game])
+  }
+
+  const duplicates = new Set<GameInfo>()
+  const repaired: AliasedGamePair[] = []
+  for (const item of items) {
+    const group = byId.get(item.id)
+    if (item.isArchive || group?.length !== 2) continue
+    const generated = group.find((g) => g.app_name === item.id)
+    const original = group.find((g) => g.app_name !== item.id)
+    if (
+      !generated ||
+      !original ||
+      generated.shorekeeper?.mode === 'cached' ||
+      group.some(
+        (g) =>
+          g.shorekeeper?.isArchive ||
+          g.shorekeeper?.relativePath !== item.relativePath ||
+          installChanged(g)
+      ) ||
+      getGameOperation(original.app_name, item.id) ||
+      isGameRunning(original.app_name, item.id)
+    )
+      continue
+    duplicates.add(generated)
+    repaired.push({ localAppName: original.app_name, skId: item.id })
+  }
+
+  if (repaired.length) {
+    const { canonicalToLocal } = buildCategoryAliasMaps(repaired)
+    const categories = configStore.get('games.customCategories', {})
+    const mapped = mapCategoriesKeys(categories, canonicalToLocal)
+    if (JSON.stringify(categories) !== JSON.stringify(mapped)) {
+      configStore.set('games.customCategories', mapped)
+      sendCustomCategoriesChangedMessage('customCategoriesChanged', {
+        customCategories: mapped,
+        customCategoriesOrder: configStore.get(
+          'games.customCategoriesOrder',
+          []
+        )
+      })
+    }
+    const lists: ShorekeeperLibraryListsChangedPayload = {}
+    for (const key of ['favourites', 'hidden'] as const) {
+      const list = configStore.get(`games.${key}`, [])
+      const next = mapNamedListAppNames(list, repaired, 'canonicalToLocal')
+      if (JSON.stringify(list) !== JSON.stringify(next)) {
+        configStore.set(`games.${key}`, next)
+        lists[key] = next
+      }
+    }
+    if (lists.favourites || lists.hidden)
+      sendLibraryListsChangedMessage('libraryListsChanged', lists)
+  }
+  return games.filter((g) => !duplicates.has(g))
+}
+
 async function applyCatalog(
   catalog: ShorekeeperCatalogItem[],
   current: () => boolean,
@@ -889,7 +960,7 @@ async function applyCatalog(
     games = sideloadLibraryStore.get('games', [])
   }
   if (!current()) return { added: 0, updated: 0 }
-  games = [...games]
+  games = repairDuplicateCards(games, items, installChanged)
   const now = new Date().toISOString()
 
   let added = 0

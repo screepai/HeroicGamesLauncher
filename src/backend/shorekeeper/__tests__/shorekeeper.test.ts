@@ -24,6 +24,7 @@ let mockWatchPath = ''
 let mockServerUrl = ''
 const mockToken = 'test-shorekeeper-secret-token'
 let mockGames: GameInfo[] = []
+let mockCategories: Record<string, string[]> = {}
 let mockReadingSessions: unknown[] = []
 const mockTsMap = new Map<string, unknown>()
 const mockVndbMatches: Record<string, unknown> = {}
@@ -63,10 +64,13 @@ jest.mock('backend/config', () => ({
 jest.mock('backend/constants/key_value_stores', () => ({
   configStore: {
     get: (key: string, fallback: unknown) => {
+      if (key === 'games.customCategories') return mockCategories
       if (key === 'shorekeeperToken') return mockToken
       return fallback
     },
-    set: jest.fn()
+    set: (key: string, val: Record<string, string[]>) => {
+      if (key === 'games.customCategories') mockCategories = val
+    }
   },
   tsStore: {
     raw_store: {},
@@ -248,6 +252,7 @@ describe('Shorekeeper hybrid client + daemon integration', () => {
     serverLibraryDir = join(tmpRoot, 'server-vns')
     serverDataDir = join(tmpRoot, 'server-data')
     mockGames = []
+    mockCategories = {}
     mockReadingSessions = []
     mockTsMap.clear()
 
@@ -339,6 +344,66 @@ describe('Shorekeeper hybrid client + daemon integration', () => {
     mockWatchPath = serverLibraryDir
     await refreshLiveCatalog(AbortSignal.timeout(5000))
     expect(mockGames).toHaveLength(3)
+  })
+
+  it.each(['original first', 'catalog first'])(
+    'repairs an old duplicate NAS card on refresh (%s)',
+    async (order) => {
+      mockSmbPath = serverLibraryDir
+      await syncShorekeeperCatalog()
+      const generated = mockGames[0]
+      const original = { ...generated, app_name: 'original', title: 'My VN' }
+      mockGames =
+        order === 'original first'
+          ? [original, generated]
+          : [generated, original]
+      mockCategories.Playing = [generated.app_name + '_sideload']
+      mockCategories.Finished = ['other_sideload', 'original_sideload']
+      await refreshLiveCatalog(AbortSignal.timeout(5000))
+      await syncShorekeeperCatalog()
+      expect(mockGames).toEqual([
+        expect.objectContaining({
+          app_name: 'original',
+          title: 'My VN',
+          install: generated.install
+        })
+      ])
+      expect(mockCategories).toEqual({
+        Playing: ['original_sideload'],
+        Finished: ['other_sideload', 'original_sideload']
+      })
+      expect(await readFile(generated.install.executable!, 'utf8')).toBe(
+        'WHITE-ALBUM-2-BINARY'
+      )
+    }
+  )
+
+  it('leaves ambiguous aliases and distinct local installs alone', async () => {
+    mockSmbPath = serverLibraryDir
+    await syncShorekeeperCatalog()
+    const generated = mockGames[0]
+    const original = { ...generated, app_name: 'original' }
+    mockGames.push(original, { ...original, app_name: 'second' })
+    await syncShorekeeperCatalog()
+    expect(mockGames).toHaveLength(3)
+    const local = join(tmpRoot, 'separate')
+    await mkdir(local)
+    await writeFile(join(local, 'game.exe'), 'local')
+    mockGames = [
+      original,
+      {
+        ...generated,
+        shorekeeper: { ...generated.shorekeeper!, mode: 'cached' },
+        install: {
+          ...generated.install,
+          install_path: local,
+          executable: join(local, 'game.exe')
+        }
+      }
+    ]
+    await syncShorekeeperCatalog()
+    expect(mockGames).toHaveLength(2)
+    expect(mockGames[1].install.install_path).toBe(local)
   })
 
   it('does not probe every previously confirmed NAS executable on a live addition', async () => {
