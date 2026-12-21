@@ -125,7 +125,19 @@ export interface ShorekeeperTransferProgress {
   error?: string
 }
 
+export interface ShorekeeperFolderReview {
+  id: string
+  destinationName: string
+  folders: { relativePath: string; files: number; executable: string | null }[]
+}
+
+export interface ShorekeeperFolderChoice {
+  id: string
+  selection?: { relativePath: string; destinationName: string }
+}
+
 export interface ShorekeeperUploadArchiveOptions {
+  reviewFolders?: boolean
   archivePath: string
   extractOnServer?: boolean
   deleteArchive?: boolean
@@ -133,6 +145,7 @@ export interface ShorekeeperUploadArchiveOptions {
 }
 
 export interface ShorekeeperUploadArchiveResult {
+  review?: ShorekeeperFolderReview
   status: 'done' | 'error' | 'cancelled'
   cleanupSignature?: string
   uploaded?: ShorekeeperCatalogItem

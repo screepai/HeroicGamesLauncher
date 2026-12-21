@@ -8,6 +8,7 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Checkbox, FormControlLabel } from '@mui/material'
+import type { ShorekeeperFolderReview } from 'common/types/shorekeeper'
 import type { TFunction } from 'i18next'
 
 import type {
@@ -144,6 +145,11 @@ export default function ArchiveExtractionDialog({
   const shorekeeperUploadProgress = useShorekeeperTransfers(
     (state) => state.progress['__shorekeeper_upload__']
   )
+  const [prepared, setPrepared] = useState<{
+    review: ShorekeeperFolderReview
+    cleanupSignature?: string
+    archive: LocalLibraryWatchEntry
+  }>()
   const [activeArchive, setActiveArchive] = useState(archive)
   const [stage, setStage] = useState<ArchiveExtractionStage>('prompt')
   const [tree, setTree] = useState<ArchiveTreeNode[]>([])
@@ -611,6 +617,7 @@ export default function ArchiveExtractionDialog({
         window.api.shorekeeper.uploadArchive({
           archivePath: targetArchivePath,
           extractOnServer: true,
+          reviewFolders: true,
           deleteArchive: true,
           password: password || undefined
         })
@@ -625,6 +632,15 @@ export default function ArchiveExtractionDialog({
         }
         setErrorVariant('warning')
         setError(describeShorekeeperError(res.error, t))
+        setStage('prompt')
+        return
+      }
+      if (res.review) {
+        setPrepared({
+          review: res.review,
+          cleanupSignature: res.cleanupSignature,
+          archive: { ...activeArchive, folderPath: targetArchivePath }
+        })
         setStage('prompt')
         return
       }
@@ -836,6 +852,24 @@ export default function ArchiveExtractionDialog({
       {deletePreviousArchiveControl}
     </div>
   )
+
+  if (prepared) {
+    return (
+      <ArchiveBatchDialog
+        key={prepared.review.id}
+        archives={[prepared.archive]}
+        prepared={prepared}
+        askToDelete={
+          askToDeleteArchiveAfterExtraction &&
+          !activeArchive.cleanupAfterExtractionPath
+        }
+        onFinish={(_, handled) => {
+          if (handled.size) onClose()
+          else setPrepared(undefined)
+        }}
+      />
+    )
+  }
 
   if (
     batch &&

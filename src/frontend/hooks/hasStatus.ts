@@ -6,7 +6,11 @@ import { useTranslation } from 'react-i18next'
 import { getStatusLabel } from './constants'
 import { getGameAvailability } from './availabilityCache'
 
-function useGameStatus(gameInfo: GameInfo, gameSize?: string) {
+function useGameStatus(
+  gameInfo: GameInfo,
+  gameSize?: string,
+  view: 'card' | 'details' = 'details'
+) {
   const {
     app_name: appName,
     runner = 'sideload',
@@ -20,7 +24,14 @@ function useGameStatus(gameInfo: GameInfo, gameSize?: string) {
   const [progress, previousProgress] = hasProgress(appName, runner)
   const { t } = useTranslation('gamepage')
   const operation = libraryStatus.find((game) => game.appName === appName)
-  const needsProbe = !operation && is_installed && !thirdPartyManagedApp
+  // Shorekeeper sync already checked the mounted folder and executable.
+  // Virtualized cards can mount dozens of times during a single scroll.
+  const useCatalog =
+    view === 'card' &&
+    runner === 'sideload' &&
+    gameInfo.shorekeeper?.mode === 'nas-direct'
+  const needsProbe =
+    !operation && is_installed && !thirdPartyManagedApp && !useCatalog
   const [availability, setAvailability] = React.useState<{
     appName: string
     runner: Runner
@@ -54,8 +65,10 @@ function useGameStatus(gameInfo: GameInfo, gameSize?: string) {
     status = operation.status
   } else if (thirdPartyManagedApp && !isEAManaged && !isUbisoftManaged) {
     status = 'notSupportedGame'
-  } else if (!needsProbe) {
+  } else if (!is_installed || thirdPartyManagedApp) {
     status = 'notInstalled'
+  } else if (useCatalog) {
+    status = gameInfo.install.executable ? 'installed' : 'notAvailable'
   } else if (
     availability?.appName === appName &&
     availability.runner === runner

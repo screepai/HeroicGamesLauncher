@@ -40,6 +40,7 @@ const remove = jest.fn()
 const cancel = jest.fn()
 const drain = jest.fn()
 const acknowledge = jest.fn()
+const refreshReviewedFolders = jest.fn()
 let notify: () => void
 
 beforeEach(() => {
@@ -57,7 +58,11 @@ beforeEach(() => {
       },
       onLocalLibraryArchiveExtractionProgress: () => () => undefined,
       deleteLocalLibraryArchive: remove,
-      shorekeeper: { uploadArchive: upload, cancelTransfer: cancel }
+      shorekeeper: {
+        uploadArchive: upload,
+        cancelTransfer: cancel,
+        refreshReviewedFolders
+      }
     }
   })
 })
@@ -78,7 +83,8 @@ it('reviews startup archives together, excluding unchecked and local-only format
   expect(upload).toHaveBeenCalledWith({
     archivePath: '/library/One.7z.001',
     extractOnServer: true,
-    deleteArchive: true
+    deleteArchive: true,
+    reviewFolders: true
   })
   expect(remove).not.toHaveBeenCalled()
   expect(await screen.findByText('/library/Two.zip')).toBeTruthy()
@@ -183,4 +189,170 @@ it('keeps ordinary prompts when Shorekeeper is disabled', async () => {
   render(<LocalLibraryWatcherHandler />)
   expect(await screen.findByText('/library/One.zip')).toBeTruthy()
   expect(screen.queryByText(/Shorekeeper/)).toBeNull()
+})
+
+it('reviews nested and flat roots before publishing and retries only a conflicting destination', async () => {
+  const publish = jest
+    .fn()
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error('Destination already exists'))
+    .mockResolvedValue(undefined)
+  Object.assign(window.api.shorekeeper, { finishFolderReview: publish })
+  drain.mockResolvedValueOnce(['One.zip', 'Two.zip'].map(archive))
+  upload
+    .mockResolvedValueOnce({
+      status: 'done',
+      review: {
+        id: 'first',
+        destinationName: 'One',
+        folders: [
+          { relativePath: '', files: 5, executable: 'outer/Game/play.exe' },
+          { relativePath: 'outer', files: 4, executable: 'Game/play.exe' },
+          { relativePath: 'outer/Game', files: 3, executable: 'play.exe' }
+        ]
+      }
+    })
+    .mockResolvedValueOnce({
+      status: 'done',
+      review: {
+        id: 'second',
+        destinationName: 'Two',
+        folders: [{ relativePath: '', files: 2, executable: 'other.exe' }]
+      }
+    })
+  render(<LocalLibraryWatcherHandler />)
+  fireEvent.click(await screen.findByText(/Upload & extract on Shorekeeper/))
+  const fields = await screen.findAllByLabelText('Library folder name')
+  expect((fields[0] as HTMLInputElement).value).toBe('Game')
+  expect(screen.getByText(/Files excluded: 2/)).toBeTruthy()
+  expect(acknowledge).not.toHaveBeenCalled()
+  expect(refreshReviewedFolders).not.toHaveBeenCalled()
+  fireEvent.change(screen.getAllByRole('combobox')[0], {
+    target: { value: 'outer' }
+  })
+  expect((fields[0] as HTMLInputElement).value).toBe('outer')
+  fireEvent.change(fields[1], { target: { value: 'OUTER' } })
+  expect(
+    (
+      screen
+        .getByText('Save folders (2)')
+        .closest('button') as HTMLButtonElement
+    ).disabled
+  ).toBe(true)
+  fireEvent.change(fields[1], { target: { value: 'Another' } })
+  fireEvent.click(screen.getByText('Save folders (2)'))
+  expect(await screen.findByText(/Destination already exists/)).toBeTruthy()
+  expect(publish).toHaveBeenCalledWith({
+    id: 'first',
+    selection: { relativePath: 'outer', destinationName: 'outer' }
+  })
+  expect(acknowledge).toHaveBeenCalledWith(['/library/One.zip'])
+  expect(acknowledge).not.toHaveBeenCalledWith(['/library/Two.zip'])
+  fireEvent.change(screen.getByLabelText('Library folder name'), {
+    target: { value: 'Renamed' }
+  })
+  fireEvent.click(screen.getByText('Save folders (1)'))
+  expect(await screen.findByText('Continue')).toBeTruthy()
+  expect(publish).toHaveBeenLastCalledWith({
+    id: 'second',
+    selection: { relativePath: '', destinationName: 'Renamed' }
+  })
+  expect(refreshReviewedFolders).toHaveBeenCalledTimes(2)
+  expect(upload).toHaveBeenCalledTimes(2)
+  expect(remove).not.toHaveBeenCalled()
+})
+
+it('can still publish a prepared folder after stopping later uploads', async () => {
+  const publish = jest.fn().mockResolvedValue(undefined)
+  Object.assign(window.api.shorekeeper, { finishFolderReview: publish })
+  drain.mockResolvedValueOnce(['One.zip', 'Two.zip'].map(archive))
+  let cancelSecond!: (value: unknown) => void
+  upload
+    .mockResolvedValueOnce({
+      status: 'done',
+      review: {
+        id: 'first',
+        destinationName: 'One',
+        folders: [{ relativePath: '', files: 1, executable: 'One.exe' }]
+      }
+    })
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          cancelSecond = resolve
+        })
+    )
+  render(<LocalLibraryWatcherHandler />)
+  fireEvent.click(await screen.findByText(/Upload & extract on Shorekeeper/))
+  await screen.findByText('Ready to review')
+  fireEvent.click(screen.getByText('Stop batch'))
+  await act(() => Promise.resolve(cancelSecond({ status: 'cancelled' })))
+  fireEvent.click(await screen.findByText('Save folders (1)'))
+  expect(await screen.findByText('Continue')).toBeTruthy()
+  expect(acknowledge).toHaveBeenCalledWith(['/library/One.zip'])
+  expect(acknowledge).not.toHaveBeenCalledWith(['/library/Two.zip'])
+})
+
+it('uses the same folder review for one watched archive without uploading twice', async () => {
+  const publish = jest.fn().mockResolvedValue(undefined)
+  Object.assign(window.api.shorekeeper, { finishFolderReview: publish })
+  drain.mockResolvedValueOnce([archive('One.zip')])
+  upload.mockResolvedValueOnce({
+    status: 'done',
+    cleanupSignature: 'one',
+    review: {
+      id: 'one',
+      destinationName: 'One',
+      folders: [
+        { relativePath: '', files: 2, executable: 'Game/play.exe' },
+        { relativePath: 'Game', files: 1, executable: 'play.exe' }
+      ]
+    }
+  })
+  render(<LocalLibraryWatcherHandler />)
+  fireEvent.click(await screen.findByText('Upload & extract on Shorekeeper'))
+  expect(await screen.findByLabelText('Library folder name')).toHaveProperty(
+    'value',
+    'Game'
+  )
+  expect(acknowledge).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByText('Save folders (1)'))
+  await screen.findByText('Continue')
+  expect(upload).toHaveBeenCalledTimes(1)
+  expect(upload).toHaveBeenCalledWith(
+    expect.objectContaining({ reviewFolders: true })
+  )
+  expect(publish).toHaveBeenCalledWith({
+    id: 'one',
+    selection: { relativePath: 'Game', destinationName: 'Game' }
+  })
+  expect(refreshReviewedFolders).toHaveBeenCalledTimes(1)
+})
+
+it('saves two reviewed folders with one refresh and keeps unsigned originals', async () => {
+  const publish = jest.fn().mockResolvedValue(undefined)
+  Object.assign(window.api.shorekeeper, { finishFolderReview: publish })
+  drain.mockResolvedValueOnce(['One.zip', 'Two.zip'].map(archive))
+  for (const id of ['One', 'Two'])
+    upload.mockResolvedValueOnce({
+      status: 'done',
+      review: {
+        id,
+        destinationName: id,
+        folders: [{ relativePath: '', files: 1, executable: 'Game.exe' }]
+      }
+    })
+  render(<LocalLibraryWatcherHandler />)
+  fireEvent.click(
+    await screen.findByText('Upload & extract on Shorekeeper (2)')
+  )
+  fireEvent.click(await screen.findByText('Save folders (2)'))
+  await screen.findByText('Continue')
+  expect(publish).toHaveBeenCalledTimes(2)
+  expect(refreshReviewedFolders).toHaveBeenCalledTimes(1)
+  fireEvent.click(
+    screen.getByText(/Delete successfully extracted local archives/)
+  )
+  await screen.findByText(/Unable to delete the original archive/)
+  expect(remove).not.toHaveBeenCalled()
 })

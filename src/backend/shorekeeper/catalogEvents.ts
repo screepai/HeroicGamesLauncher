@@ -45,6 +45,7 @@ async function readEvents(signal: AbortSignal, onData: () => void) {
       const messages = buffer.split(/\r?\n\r?\n/)
       buffer = messages.pop()!
       if (messages.some((message) => /^event: *catalog\r?$/m.test(message))) {
+        backendEvents.emit('shorekeeperCatalogChanged')
         await refreshLiveCatalog(
           AbortSignal.any([signal, AbortSignal.timeout(30000)])
         )
@@ -90,7 +91,10 @@ export function watchShorekeeperCatalog(lifetime: AbortSignal) {
         'shorekeeperUrl',
         'shorekeeperToken',
         'shorekeeperSmbMountPath',
-        'shorekeeperLocalCacheDir'
+        'shorekeeperLocalCacheDir',
+        'enableLocalLibraryWatcher',
+        'detectLocalLibraryArchives',
+        'localLibrarySyncPath'
       ].includes(key)
     )
       return

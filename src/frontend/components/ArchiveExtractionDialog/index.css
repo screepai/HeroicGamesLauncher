@@ -452,3 +452,38 @@
 .archiveBatchRow small[role='alert'] {
   color: var(--danger);
 }
+
+.archiveBatchRow.archiveFolderReview {
+  display: grid;
+  padding: var(--space-md);
+}
+
+.archiveBatchRow.archiveFolderReview small {
+  max-width: none;
+}
+
+.archiveFolderFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: var(--space-md);
+}
+
+.archiveFolderFields label {
+  display: grid;
+  gap: var(--space-xs);
+  min-width: 0;
+  color: var(--text-neutral-muted);
+  font-size: 0.9em;
+}
+
+.archiveFolderFields :is(input, select) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  color: var(--text-neutral);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: var(--space-sm);
+}

@@ -10,6 +10,7 @@ import { addHandler, sendFrontendMessage } from 'backend/ipc'
 import { libraryStore as sideloadLibraryStore } from 'backend/storeManagers/sideload/electronStores'
 import { openUrlOrFile } from 'backend/utils'
 import {
+  finishFolderReview,
   extractShorekeeperArchiveOnServer,
   pushLocalGameToShorekeeper,
   uploadArchiveToShorekeeper
@@ -42,7 +43,11 @@ import {
   getSafetyBackupDir,
   syncShorekeeperSaves
 } from './saves'
-import { getShorekeeperGameStatus, runFullShorekeeperSync } from './sync'
+import {
+  getShorekeeperGameStatus,
+  refreshLiveCatalog,
+  runFullShorekeeperSync
+} from './sync'
 
 addHandler('shorekeeper.hasToken', () => hasStoredShorekeeperToken())
 
@@ -77,6 +82,14 @@ addHandler('shorekeeper.syncSaves', async (_event, args) =>
     saveFolderOverride: args.saveFolderOverride,
     resolution: args.resolution
   })
+)
+
+// One conditional read per batch, even if a catalog event arrived first.
+addHandler('shorekeeper.refreshReviewedFolders', () =>
+  refreshLiveCatalog(AbortSignal.timeout(30000))
+)
+addHandler('shorekeeper.finishFolderReview', async (_event, args) =>
+  finishFolderReview(args)
 )
 
 addHandler('shorekeeper.uploadArchive', async (_event, args) =>

@@ -9,6 +9,7 @@ import type {
 } from 'common/types'
 
 type BackendEvents = {
+  shorekeeperCatalogChanged: () => void
   gameStatusUpdate: (payload: GameStatus) => void
   recentGamesChanged: (recentGames: RecentGame[]) => void
   languageChanged: () => void

@@ -198,6 +198,26 @@ describe('localCopyGuard', () => {
     await rm(workDir, { recursive: true, force: true })
   })
 
+  it('checks sideload executables asynchronously and reports missing files', async () => {
+    const executable = join(smbMountDir, 'Game.exe')
+    mockGames = [
+      makeGame({
+        app_name: 'game',
+        title: 'Game',
+        install: { platform: 'Windows', is_dlc: false, executable }
+      })
+    ]
+    const game = new SideloadGame('game')
+    const probe = jest.spyOn(fsPromises, 'access')
+    expect(await game.isGameAvailable()).toBe(false)
+    await writeFile(executable, 'fixture')
+    expect(await game.isGameAvailable()).toBe(true)
+    expect(probe).toHaveBeenCalledWith(executable)
+    mockGames[0].install.platform = 'Browser'
+    expect(await game.isGameAvailable()).toBe(true)
+    expect(probe).toHaveBeenCalledTimes(2)
+  })
+
   describe('isPathInsideOrEqual', () => {
     it('treats ..foo child folder as inside its parent, not outside', () => {
       expect(isPathInsideOrEqual('/mnt/nas', '/mnt/nas/..foo')).toBe(true)

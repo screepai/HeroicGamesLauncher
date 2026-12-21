@@ -13,6 +13,8 @@ export const shorekeeper = {
   removeLocalCache: makeHandlerInvoker('shorekeeper.removeLocalCache'),
   detectSaveFolder: makeHandlerInvoker('shorekeeper.detectSaveFolder'),
   syncSaves: makeHandlerInvoker('shorekeeper.syncSaves'),
+  refreshReviewedFolders: makeHandlerInvoker('shorekeeper.refreshReviewedFolders'),
+  finishFolderReview: makeHandlerInvoker('shorekeeper.finishFolderReview'),
   uploadArchive: makeHandlerInvoker('shorekeeper.uploadArchive'),
   extractOnServer: makeHandlerInvoker('shorekeeper.extractOnServer'),
   pushLocalGame: makeHandlerInvoker('shorekeeper.pushLocalGame'),

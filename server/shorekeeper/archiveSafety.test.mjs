@@ -18,7 +18,7 @@ import { join } from 'node:path'
 import { createShorekeeperServer } from './server.mjs'
 
 // All requests go to an ephemeral server with a disposable library.
-async function fixture(t, runArchiveExtractor) {
+async function fixture(t, runArchiveExtractor, detectEngine) {
   const root = await mkdtemp(join(tmpdir(), 'archive-audit-'))
   const libraryDir = join(root, 'library')
   const dataDir = join(root, 'data')
@@ -29,7 +29,8 @@ async function fixture(t, runArchiveExtractor) {
     libraryDir,
     dataDir,
     token,
-    runArchiveExtractor
+    runArchiveExtractor,
+    detectEngine
   })
   t.after(async () => {
     server.closeAllConnections()
@@ -49,7 +50,7 @@ async function fixture(t, runArchiveExtractor) {
     return (await response.json()).items
   }
   const file = (name) => join(libraryDir, name)
-  return { libraryDir, request, catalog, file }
+  return { libraryDir, request, catalog, file, dataDir }
 }
 
 test('A1. A rejected multipart upload preserves the previously stored first part', async (t) => {
@@ -147,13 +148,14 @@ test('A6. A shorter upload cannot overwrite a complete volume set', async (t) =>
 test('preflight rejects a destination conflict and an oversized upload before receiving files', async (t) => {
   const { request, file, libraryDir } = await fixture(t)
   await mkdir(file('Existing'))
-  const check = (filename, uploadBytes) =>
+  const check = (filename, uploadBytes, reviewFolders) =>
     request(
       'archives/preflight',
       'POST',
-      JSON.stringify({ filename, uploadBytes })
+      JSON.stringify({ filename, uploadBytes, reviewFolders })
     )
   assert.equal((await check('Existing.zip', 1)).status, 409)
+  assert.equal((await check('Existing.zip', 1, true)).status, 200)
   assert.equal((await check('New.zip', Number.MAX_SAFE_INTEGER)).status, 507)
   assert.equal((await check('New.zip', 1)).status, 200)
   assert.deepEqual(await readdir(libraryDir), ['Existing'])
@@ -177,4 +179,254 @@ test('an identical retry preserves the existing archive identity', async (t) => 
   )
   assert.equal(different.status, 409)
   assert.equal(await readFile(file('Same.zip'), 'utf8'), 'same bytes')
+})
+
+test('Folder review publishes only the chosen tree and keeps a shared original', async (t) => {
+  const { file, request, catalog } = await fixture(t, async (_, dir) => {
+    const game = join(dir, 'wrapper', 'ゲーム')
+    await mkdir(game, { recursive: true })
+    await writeFile(join(dir, 'credits.txt'), 'credits')
+    await writeFile(join(game, 'play.exe'), 'play')
+    await writeFile(join(game, '.settings'), 'save')
+  })
+  await writeFile(file('[Ryuugames] RY-test.rar'), 'original')
+  const [archive] = await catalog()
+  const response = await request(
+    'games/' + archive.id + '/prepare-extraction',
+    'POST',
+    '{}'
+  )
+  assert.equal(response.status, 200)
+  const { review } = await response.json()
+  assert.deepEqual(
+    review.folders.map((f) => [f.relativePath, f.files]),
+    [
+      ['', 3],
+      ['wrapper', 2],
+      ['wrapper/ゲーム', 2]
+    ]
+  )
+  assert.equal(review.folders[0].executable, 'wrapper/ゲーム/play.exe')
+  assert.deepEqual(
+    (await catalog()).map((g) => g.id),
+    [archive.id]
+  )
+  const publish = (relativePath, destinationName) =>
+    request(
+      'archives/reviews/' + review.id,
+      'POST',
+      JSON.stringify({ relativePath, destinationName })
+    )
+  await mkdir(file('Taken'))
+  for (const [root, name, status] of [
+    ['..', 'Game', 400],
+    ['', '../bad', 400],
+    ['', ' .x', 400],
+    ['', 'NUL', 400],
+    ['', 'taken', 409]
+  ]) {
+    assert.equal((await publish(root, name)).status, status)
+  }
+  const res = await publish('wrapper/ゲーム', 'Game')
+  assert.equal(res.status, 200)
+  const { game } = await res.json()
+  assert.equal(game.executableRelPath, 'play.exe')
+  assert.equal(game.relativePath, 'Game')
+  assert.deepEqual((await readdir(file('Game'))).sort(), [
+    '.settings',
+    'play.exe'
+  ])
+  assert.equal(await readFile(file(archive.relativePath), 'utf8'), 'original')
+  // A timed-out response can be replayed without moving or deleting files again.
+  const retry = await publish('wrapper/ゲーム', 'Game')
+  assert.equal(retry.status, 200)
+  assert.equal((await retry.json()).game.id, game.id)
+  assert.equal((await publish('', 'Other')).status, 409)
+  assert.equal(await readFile(file('Game/play.exe'), 'utf8'), 'play')
+})
+
+test('Folder review can be discarded or rename a flat game without re-extracting', async (t) => {
+  const { file, request, catalog, libraryDir } = await fixture(
+    t,
+    async (_, dir) => writeFile(join(dir, 'Game.exe'), 'game')
+  )
+  await writeFile(file('release.zip'), 'zip')
+  const [archive] = await catalog()
+  const prepare = async () =>
+    (
+      await (
+        await request(
+          'games/' + archive.id + '/prepare-extraction',
+          'POST',
+          JSON.stringify({ deleteArchive: true })
+        )
+      ).json()
+    ).review
+  const first = await prepare()
+  assert.equal(
+    (await request('archives/reviews/' + first.id, 'DELETE')).status,
+    200
+  )
+  assert.deepEqual(await readdir(libraryDir), ['release.zip'])
+  const second = await prepare()
+  const result = await request(
+    'archives/reviews/' + second.id,
+    'POST',
+    JSON.stringify({ relativePath: '', destinationName: 'New Name' })
+  )
+  assert.equal(result.status, 200)
+  assert.deepEqual(await readdir(libraryDir), ['New Name'])
+  assert.equal(await readFile(file('New Name/Game.exe'), 'utf8'), 'game')
+})
+
+test('A renamed game can keep its original catalog ID and new executable path', async (t) => {
+  const { file, catalog, dataDir } = await fixture(t)
+  await mkdir(file('wrapper/game'), { recursive: true })
+  await writeFile(file('wrapper/game/play.exe'), 'play')
+  const [before] = await catalog()
+  await rename(file('wrapper/game'), file('Game'))
+  await rm(file('wrapper'), { recursive: true })
+  await writeFile(
+    join(dataDir, 'catalog-launchers.json'),
+    JSON.stringify({
+      Game: [{ idFromFolder: 'wrapper', executable: 'play.exe' }]
+    })
+  )
+  const [after] = await catalog()
+  assert.equal(after.id, before.id)
+  assert.equal(after.relativePath, 'Game')
+  assert.equal(after.executableRelPath, 'play.exe')
+  await mkdir(file('wrapper'))
+  await writeFile(file('wrapper/another.exe'), 'new game')
+  const items = await catalog()
+  assert.equal(items.length, 2)
+  assert.notEqual(
+    items.find((game) => game.relativePath === 'wrapper').id,
+    before.id
+  )
+})
+
+test('a changed archive cannot publish an outdated review or delete the replacement', async (t) => {
+  const { file, request, catalog } = await fixture(t, async (_, dir) =>
+    writeFile(join(dir, 'play.exe'), 'old')
+  )
+  await writeFile(file('Game.zip'), 'original')
+  const [archive] = await catalog()
+  const prepare = () =>
+    request(
+      'games/' + archive.id + '/prepare-extraction',
+      'POST',
+      JSON.stringify({ deleteArchive: true })
+    )
+  const { review } = await (await prepare()).json()
+  await writeFile(file('replacement'), 'replaced')
+  await rename(file('replacement'), file('Game.zip'))
+  const result = await request(
+    'archives/reviews/' + review.id,
+    'POST',
+    JSON.stringify({ relativePath: '', destinationName: 'Game' })
+  )
+  assert.equal(result.status, 409)
+  assert.equal(await readFile(file('Game.zip'), 'utf8'), 'replaced')
+  assert.equal(
+    (await catalog()).some((game) => !game.isArchive),
+    false
+  )
+  await request('archives/reviews/' + review.id, 'DELETE')
+})
+
+test('concurrent review requests do not unpack the same archive twice', async (t) => {
+  let unpacked = 0
+  let release
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  const { file, request, catalog } = await fixture(t, async (_, dir) => {
+    unpacked++
+    if (unpacked === 1) await gate
+    await writeFile(join(dir, 'play.exe'), 'data')
+  })
+  await writeFile(file('Game.zip'), 'original')
+  const [archive] = await catalog()
+  const prepare = () =>
+    request('games/' + archive.id + '/prepare-extraction', 'POST', '{}')
+  const pending = [prepare(), prepare()]
+  try {
+    assert.equal((await Promise.race(pending)).status, 409)
+  } finally {
+    release()
+  }
+  const responses = await Promise.all(pending)
+  assert.deepEqual(responses.map((r) => r.status).sort(), [200, 409])
+  assert.equal(unpacked, 1)
+  const { review } = await responses.find((r) => r.status === 200).json()
+  await request('archives/reviews/' + review.id, 'DELETE')
+  const retry = await prepare()
+  assert.equal(retry.status, 200)
+  await request('archives/reviews/' + (await retry.json()).review.id, 'DELETE')
+})
+
+test('a newly arrived split volume invalidates a pending selection', async (t) => {
+  const { file, request, catalog, libraryDir } = await fixture(
+    t,
+    async (_, dir) => {
+      await writeFile(join(dir, 'play.exe'), 'game')
+    }
+  )
+  await writeFile(file('Game.7z.001'), 'start')
+  const [archive] = await catalog()
+  const { review } = await (
+    await request(
+      'games/' + archive.id + '/prepare-extraction',
+      'POST',
+      JSON.stringify({ deleteArchive: true })
+    )
+  ).json()
+  await writeFile(file('Game.7z.002'), 'end')
+  const response = await request(
+    'archives/reviews/' + review.id,
+    'POST',
+    JSON.stringify({ relativePath: '', destinationName: 'Game' })
+  )
+  assert.equal(response.status, 409)
+  await request('archives/reviews/' + review.id, 'DELETE')
+  assert.deepEqual((await readdir(libraryDir)).sort(), [
+    'Game.7z.001',
+    'Game.7z.002'
+  ])
+})
+
+test('failed catalog detection leaves a review retryable and the original untouched', async (t) => {
+  let fail = true
+  const { file, request, catalog, libraryDir } = await fixture(
+    t,
+    async (_, dir) => {
+      await writeFile(join(dir, 'play.exe'), 'game')
+    },
+    async () => {
+      if (fail) throw new Error('test detection failure')
+      return { engine: null, isVnEngine: false }
+    }
+  )
+  await writeFile(file('Novel.zip'), 'data')
+  const [archive] = await catalog()
+  const { review } = await (
+    await request(
+      'games/' + archive.id + '/prepare-extraction',
+      'POST',
+      JSON.stringify({ deleteArchive: true })
+    )
+  ).json()
+  const publish = () =>
+    request(
+      'archives/reviews/' + review.id,
+      'POST',
+      JSON.stringify({ relativePath: '', destinationName: 'Novel' })
+    )
+  assert.equal((await publish()).status, 500)
+  assert.equal(await readFile(file('Novel.zip'), 'utf8'), 'data')
+  assert.equal((await readdir(libraryDir)).includes('Novel'), false)
+  fail = false
+  assert.equal((await publish()).status, 200)
+  assert.deepEqual(await readdir(libraryDir), ['Novel'])
 })

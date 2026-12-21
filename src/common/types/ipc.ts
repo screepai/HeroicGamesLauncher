@@ -93,6 +93,7 @@ import type {
   ShorekeeperOffloadProgress,
   ShorekeeperOffloadResult,
   ShorekeeperBackupUploadResult,
+  ShorekeeperFolderChoice,
   ShorekeeperExtractOnServerOptions,
   ShorekeeperExtractOnServerResult,
   ShorekeeperHealth,
@@ -869,6 +870,10 @@ interface AsyncIPCFunctions {
     saveFolderOverride?: string
     resolution?: 'auto' | 'upload' | 'download'
   }) => Promise<ShorekeeperSaveSyncResult>
+  'shorekeeper.refreshReviewedFolders': () => Promise<void>
+  'shorekeeper.finishFolderReview': (
+    args: ShorekeeperFolderChoice
+  ) => Promise<void>
   'shorekeeper.uploadArchive': (
     args: ShorekeeperUploadArchiveOptions
   ) => Promise<ShorekeeperUploadArchiveResult>

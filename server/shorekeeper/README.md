@@ -64,6 +64,8 @@ entry in place once saves have synced. Editions still share the same files.
 Set different save folders in Heroic when needed. Missing executables are
 skipped. An empty list hides the folder without changing any files.
 
+When renaming a game folder, set `idFromFolder` on its first launcher to the original folder name. Keep the pin under the new folder name and update the executable path. This preserves the primary catalog ID used by saves and metadata.
+
 ## Docker Compose
 
 Edit the library volume path in `docker-compose.yml`. It is mounted read-only (`:ro`) by default, which is enough to install and play. Remove `:ro` to upload, extract, edit game files, or use "Free up space". Then run:
@@ -103,13 +105,25 @@ docker compose logs shorekeeper
 
 When a watched archive already lives at the root of the configured SMB share, Heroic requests extraction in place and leaves the original for explicit cleanup. Shorekeeper opens one additional layer if the contents consist of a single archive or one split set, optionally in a folder with accompanying TXT, NFO or GIF files. Games that include a launcher alongside archive assets keep those assets intact.
 
+## Watcher and folder review
+
+When the watched directory is the configured Shorekeeper SMB root, the server owns game discovery. Its catalog events also tell Heroic to check the directory for new archives. A 30-second fallback check covers missed notifications. With archive detection enabled, the watcher offers originals for extraction and the library shows their published game folders. A separate local directory keeps its own filesystem watcher.
+
+Both individual uploads and batches use the same folder picker. Heroic requests one conditional catalog refresh after saving a batch. A manual catalog sync still rechecks paths on disk.
+
+Heroic requests preflight with `reviewFolders: true` because the final folder name is still undecided. It posts the extraction options to `/api/games/:id/prepare-extraction`. Shorekeeper unpacks into a hidden directory and returns a review ID plus available folders, file counts and suggested executables. No game is published at this step.
+
+Post `{ "relativePath": "wrapper/Game", "destinationName": "Game" }` to `/api/archives/reviews/:id` to publish only that subtree. An empty relative path keeps the entire tree. Existing destinations are rejected and can be renamed without unpacking again. Files outside the chosen folder are discarded from staging. Keep the original archive if those files are needed. Delete the review with HTTP DELETE to discard it, or let it expire after two hours. Unfinished reviews do not survive a daemon restart.
+
+Shorekeeper checks the volume list and source identities before publication and cleanup. If the source changes, discard the pending selection and extract again. After a lost reply, repeat the same folder selection and name. The running daemon keeps the latest 256 successful results in memory and rejects a different selection for an already saved review.
+
 ## Archive checks
 
 Before uploading for extraction, Heroic sends `filename`, `uploadBytes` and, for recognized RAR headers, `rarVersion` (4 or 5). NAS files already on the server use zero upload bytes. Preflight cannot predict expanded size or guarantee the archive is complete. Extraction still verifies the result in staging. A retry with identical bytes can reuse an existing archive. Different contents under the same name return a conflict. Archive publication uses a hard link in the library directory to avoid overwriting a concurrent upload.
 
 The watcher waits for nonempty, consecutively numbered parts to settle. A pause before the final part arrives can still look complete. Unanswered archive prompts survive a restart. Cleanup checks the volume names and file identities against the versions seen before processing.
 
-Run `node --test server/shorekeeper/*.test.mjs` from the repository root for the daemon checks. Run `pnpm exec jest --runInBand 'local_library_(watcher|archive)|shorekeeper/|ArchiveExtractionDialog'` for the watcher, client and dialog tests.
+Run `pnpm test:shorekeeper` from the repository root before deploying. It runs the daemon tests and the client, watcher, archive dialog and library availability regressions against disposable fixtures.
 
 ## Save history
 

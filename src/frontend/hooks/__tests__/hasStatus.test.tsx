@@ -74,3 +74,68 @@ it('shows the import label instead of the idle fallback', () => {
   const { result } = renderHook(() => hasStatus(game), { wrapper: Wrapper })
   expect(result.current.label).toBe('Importing')
 })
+
+const nasGame: GameInfo = {
+  ...game,
+  runner: 'sideload',
+  install: {
+    executable: 'S:\\vns\\Game\\play.exe',
+    platform: 'Windows',
+    is_dlc: false
+  },
+  shorekeeper: {
+    mode: 'nas-direct',
+    id: 'game',
+    relativePath: 'Game',
+    isArchive: false,
+    sizeBytes: 1,
+    lastSyncedAt: '2026-12-21T00:00:00Z'
+  }
+}
+
+it('uses the latest NAS catalog availability on cards without an IPC call, including after remount', () => {
+  const isGameAvailable = jest.fn()
+  Object.assign(window, { api: { isGameAvailable } })
+  const card = (info: GameInfo) => hasStatus(info, undefined, 'card')
+  const { result, rerender, unmount } = renderHook(card, {
+    initialProps: nasGame,
+    wrapper: Wrapper
+  })
+  expect(result.current.status).toBe('installed')
+  rerender({
+    ...nasGame,
+    install: { ...nasGame.install, executable: undefined }
+  })
+  expect(result.current.status).toBe('notAvailable')
+  libraryStatus = [{ appName: 'game', status: 'playing' }]
+  rerender(nasGame)
+  expect(result.current.status).toBe('playing')
+  libraryStatus = []
+  rerender({ ...nasGame, is_installed: false })
+  expect(result.current.status).toBe('notInstalled')
+  unmount()
+  expect(
+    renderHook(card, { initialProps: nasGame, wrapper: Wrapper }).result.current
+      .status
+  ).toBe('installed')
+  expect(isGameAvailable).not.toHaveBeenCalled()
+})
+
+it('still probes NAS game details and locally cached copies', async () => {
+  const isGameAvailable = jest.fn().mockResolvedValue(false)
+  Object.assign(window, { api: { isGameAvailable } })
+  const details = renderHook(() => hasStatus(nasGame), { wrapper: Wrapper })
+  await waitFor(() =>
+    expect(details.result.current.status).toBe('notAvailable')
+  )
+  const local: GameInfo = {
+    ...nasGame,
+    app_name: 'local',
+    shorekeeper: { ...nasGame.shorekeeper!, mode: 'cached' }
+  }
+  const card = renderHook(() => hasStatus(local, undefined, 'card'), {
+    wrapper: Wrapper
+  })
+  await waitFor(() => expect(card.result.current.status).toBe('notAvailable'))
+  expect(isGameAvailable).toHaveBeenCalledTimes(2)
+})

@@ -25,7 +25,7 @@ const ConsoleCard = forwardRef<HTMLButtonElement, Props>(function ConsoleCard(
   ref
 ) {
   const { t } = useTranslation()
-  const { status, label, progress } = hasStatus(game)
+  const { status, label, progress } = hasStatus(game, undefined, 'card')
   const [isAboveButton, setIsAboveButton] = useState(false)
 
   const isProgressing = status === 'installing' || status === 'updating'

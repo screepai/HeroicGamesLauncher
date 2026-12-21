@@ -1,4 +1,3 @@
-import { existsSync } from 'graceful-fs'
 import { open, readdir, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import {
@@ -8,6 +7,8 @@ import {
 } from 'common/local_library_archive'
 import type {
   ShorekeeperCatalogItem,
+  ShorekeeperFolderChoice,
+  ShorekeeperFolderReview,
   ShorekeeperExtractOnServerOptions,
   ShorekeeperExtractOnServerResult,
   ShorekeeperGameMode,
@@ -84,18 +85,18 @@ interface ArchiveVolume {
 }
 
 async function resolveArchiveVolumes(
-  archivePath: string
+  archivePath: string,
+  size: number
 ): Promise<ArchiveVolume[]> {
   const filename = basename(archivePath)
   const selectedPart = getArchivePart(filename)
   if (!selectedPart) {
-    const info = await stat(archivePath)
     return [
       {
         filePath: archivePath,
         fileName: filename,
         partNumber: 1,
-        size: info.size
+        size
       }
     ]
   }
@@ -151,7 +152,10 @@ export async function uploadArchiveToShorekeeper(
   override?: ShorekeeperConnectionOverride
 ): Promise<ShorekeeperUploadArchiveResult> {
   const archivePath = options.archivePath?.trim()
-  if (!archivePath || !existsSync(archivePath)) {
+  const fileStat = archivePath
+    ? await stat(archivePath).catch(() => undefined)
+    : undefined
+  if (!archivePath || !fileStat) {
     return { status: 'error', error: 'Selected archive file does not exist' }
   }
 
@@ -164,12 +168,11 @@ export async function uploadArchiveToShorekeeper(
     }
   }
 
-  const fileStat = await stat(archivePath)
   if (!fileStat.isFile()) {
     return { status: 'error', error: 'Selected path is not a file' }
   }
 
-  const volumes = await resolveArchiveVolumes(archivePath)
+  const volumes = await resolveArchiveVolumes(archivePath, fileStat.size)
   // Work in proportion to the files present, even for a huge numeric suffix.
   const gap = volumes.findIndex(
     (volume, index) => volume.partNumber !== index + 1
@@ -264,6 +267,7 @@ export async function uploadArchiveToShorekeeper(
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               filename: primaryVolume.fileName,
+              reviewFolders: options.reviewFolders,
               uploadBytes: onShare ? 0 : totalBytes,
               rarVersion: await rarVersion(primaryVolume.filePath)
             })
@@ -326,6 +330,7 @@ export async function uploadArchiveToShorekeeper(
       })
     }
 
+    let review: ShorekeeperFolderReview | undefined
     let extracted = serverResponse.extracted
     let deletedArchiveResult = serverResponse.deletedArchive
     if (extractOnServer) {
@@ -340,9 +345,10 @@ export async function uploadArchiveToShorekeeper(
       const extractRes = await shorekeeperJson<{
         ok: boolean
         game: ShorekeeperCatalogItem
+        review?: ShorekeeperFolderReview
         deletedArchive: boolean
       }>(
-        `/api/games/${encodeURIComponent(serverResponse.uploaded.id)}/extract`,
+        `/api/games/${encodeURIComponent(serverResponse.uploaded.id)}/${options.reviewFolders ? 'prepare-extraction' : 'extract'}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -354,14 +360,18 @@ export async function uploadArchiveToShorekeeper(
         },
         override
       )
+      review = extractRes.review
+      if (options.reviewFolders && !review?.folders.length) {
+        throw new Error('Shorekeeper did not return any folders to review.')
+      }
       extracted = extractRes.game
       // A watched NAS also sees the directory created by this request.
-      if (smbMountPath)
+      if (smbMountPath && extracted)
         suppressLocalLibraryPath(join(smbMountPath, extracted.relativePath))
       deletedArchiveResult = extractRes.deletedArchive
     }
 
-    await syncShorekeeperCatalog(override)
+    if (!review) await syncShorekeeperCatalog(override)
 
     emitProgress({
       appName: SHOREKEEPER_UPLOAD_PROGRESS_KEY,
@@ -382,6 +392,7 @@ export async function uploadArchiveToShorekeeper(
     return {
       status: 'done',
       cleanupSignature,
+      review,
       uploaded: serverResponse.uploaded,
       extracted,
       deletedArchive: deletedArchiveResult
@@ -420,6 +431,29 @@ export async function uploadArchiveToShorekeeper(
   } finally {
     transfer.finish()
   }
+}
+
+export async function finishFolderReview({
+  id,
+  selection
+}: ShorekeeperFolderChoice): Promise<void> {
+  if (!/^[a-f0-9-]+$/.test(id)) throw new Error('Invalid folder review')
+  const endpoint = `/api/archives/reviews/${id}`
+  if (!selection) {
+    await shorekeeperJson(endpoint, { method: 'DELETE' })
+    return
+  }
+  const { game } = await shorekeeperJson<{ game: ShorekeeperCatalogItem }>(
+    endpoint,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(selection)
+    }
+  )
+  const { smbMountPath } = getShorekeeperConfig()
+  if (smbMountPath)
+    suppressLocalLibraryPath(join(smbMountPath, game.relativePath))
 }
 
 export async function extractShorekeeperArchiveOnServer(
@@ -582,7 +616,10 @@ export async function pushLocalGameToShorekeeper(
   }
 
   const localDir = game.install.install_path || game.folder_name
-  if (!localDir || !existsSync(localDir)) {
+  if (
+    !localDir ||
+    !(await stat(localDir).catch(() => undefined))?.isDirectory()
+  ) {
     return {
       status: 'error',
       error: 'Local game folder does not exist'

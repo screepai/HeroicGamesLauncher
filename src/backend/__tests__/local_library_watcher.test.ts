@@ -1136,3 +1136,44 @@ it('retries a watched mount that was missing at startup', async () => {
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+it('lets the catalog own NAS folders and samples only archives after an event', async () => {
+  const root = await fs.mkdtemp(join(process.cwd(), '.tmp-heroic-shared-'))
+  const state = createWatcherState({ [root]: [] })
+  const notify = jest.fn()
+  const watcher = new LocalLibraryWatcher(notify, state, {
+    ...testWatcherOptions,
+    watchPollIntervalMs: 60000
+  })
+  const game = join(root, 'Already cataloged')
+  try {
+    await fs.mkdir(game)
+    await fs.writeFile(join(game, 'play.exe'), 'game')
+    await state.saveQueue(root, [
+      { folderPath: game, title: 'Already cataloged', isArchive: false }
+    ])
+    await watcher.setPath(root, true)
+    await fs.mkdir(join(root, 'Published remotely'))
+    await fs.writeFile(join(root, 'New.zip'), 'new')
+    watcher.catalogChanged()
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ isArchive: true })
+      )
+    )
+    expect(notify).toHaveBeenCalledTimes(1)
+    const [archive] = await watcher.drainQueuedEntries()
+    expect(archive.folderPath).toBe(join(root, 'New.zip'))
+    await watcher.acknowledgeArchives([archive.folderPath])
+    const save = jest.spyOn(state, 'save')
+    watcher.catalogChanged()
+    await delay(130)
+    expect(save).not.toHaveBeenCalled()
+    await watcher.setPath(root)
+    await delay(130)
+    expect(notify).toHaveBeenCalledTimes(1)
+  } finally {
+    watcher.stop()
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})

@@ -1,5 +1,5 @@
 import { existsSync } from 'graceful-fs'
-import { access, readFile } from 'node:fs/promises'
+import { access, readdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import sanitizeFilename from 'sanitize-filename'
 import type { GameInfo, Runner } from 'common/types'
@@ -44,6 +44,7 @@ import {
   shorekeeperFetch,
   type ShorekeeperConnectionOverride
 } from './client'
+import { watcherHandlesArchives } from './watchedShare'
 import { getRecordedSaveSyncStatus } from './saves'
 
 const sendCustomCategoriesChangedMessage = sendFrontendMessage as unknown as (
@@ -236,7 +237,8 @@ export function sanitizeArchiveDestinationName(
 
 export async function resolveShorekeeperGamePaths(
   item: ShorekeeperCatalogItem,
-  options: { localCacheDir: string; smbMountPath: string }
+  options: { localCacheDir: string; smbMountPath: string },
+  previous?: GameInfo
 ): Promise<{
   mode: ShorekeeperGameMode
   isInstalled: boolean
@@ -266,16 +268,26 @@ export async function resolveShorekeeperGamePaths(
 
   if (options.smbMountPath && !item.isArchive) {
     const mountedDir = toLocalPath(options.smbMountPath, item.relativePath)
-    if (await pathExists(mountedDir)) {
-      const exePath = item.executableRelPath
-        ? toLocalPath(mountedDir, item.executableRelPath)
-        : undefined
+    const exePath = item.executableRelPath
+      ? toLocalPath(mountedDir, item.executableRelPath)
+      : undefined
+    // Live updates already checked the mount listing and the server's
+    // executable path. Only reuse an exact, previously verified match.
+    const confirmed =
+      previous?.is_installed &&
+      previous.shorekeeper?.mode === 'nas-direct' &&
+      previous.install.install_path === mountedDir &&
+      exePath &&
+      previous.install.executable === exePath
+    if (confirmed || (await pathExists(mountedDir))) {
       return {
         mode: 'nas-direct',
         isInstalled: true,
         folderPath: mountedDir,
         executablePath:
-          exePath && (await pathExists(exePath)) ? exePath : undefined
+          exePath && (confirmed || (await pathExists(exePath)))
+            ? exePath
+            : undefined
       }
     }
   }
@@ -374,7 +386,12 @@ let liveCatalog: { key: string; etag: string } | undefined
 function liveCatalogKey() {
   const cfg = getShorekeeperConfig()
   if (!cfg.enabled || !cfg.url || !hasStoredShorekeeperToken()) return
-  return JSON.stringify([cfg.url, cfg.smbMountPath, cfg.localCacheDir])
+  return JSON.stringify([
+    cfg.url,
+    cfg.smbMountPath,
+    cfg.localCacheDir,
+    watcherHandlesArchives(GlobalConfig.get().getSettings())
+  ])
 }
 
 export function refreshLiveCatalog(signal: AbortSignal) {
@@ -409,7 +426,7 @@ async function readLiveCatalog(signal: AbortSignal) {
     return key === liveCatalogKey()
   }
   if (!current()) return
-  await applyCatalog(items, current)
+  await applyCatalog(items, current, true)
   if (current()) {
     applyLiveCategories(catalog)
     const next = response.headers.get('etag')
@@ -428,16 +445,40 @@ export function syncShorekeeperCatalog(
 }
 
 async function applyCatalog(
-  items: ShorekeeperCatalogItem[],
-  current: () => boolean
+  catalog: ShorekeeperCatalogItem[],
+  current: () => boolean,
+  live = false
 ) {
   const cfg = getShorekeeperConfig()
+  // When the watcher offers these originals in its extraction dialog,
+  // they must not also appear as uninstalled games in the same library.
+  const items = watcherHandlesArchives(GlobalConfig.get().getSettings())
+    ? catalog.filter((item) => !item.isArchive)
+    : catalog
+  const previous = new Map<string, GameInfo>()
+  if (live && cfg.smbMountPath) {
+    for (const game of sideloadLibraryStore.get('games', [])) {
+      if (game.shorekeeper?.mode === 'nas-direct')
+        previous.set(game.shorekeeper.id, game)
+    }
+  }
+  const folders = previous.size
+    ? await readdir(cfg.smbMountPath, { withFileTypes: true })
+        .then(
+          (entries) =>
+            new Set(entries.filter((e) => e.isDirectory()).map((e) => e.name))
+        )
+        .catch(() => undefined)
+    : undefined
   const paths = new Map<
     string,
     Awaited<ReturnType<typeof resolveShorekeeperGamePaths>>
   >()
   await probePaths(items, async (item) => {
-    paths.set(item.id, await resolveShorekeeperGamePaths(item, cfg))
+    const known = folders?.has(item.relativePath)
+      ? previous.get(item.id)
+      : undefined
+    paths.set(item.id, await resolveShorekeeperGamePaths(item, cfg, known))
   })
 
   const extraPaths = new Set<string>()

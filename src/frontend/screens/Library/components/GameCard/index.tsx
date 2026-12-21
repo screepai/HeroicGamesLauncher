@@ -239,8 +239,9 @@ const GameCard = ({
       : (gameInstallInfo?.install_size ?? '0')
 
   const { status, folder, label, progress, previousProgress } = hasStatus(
-    gameInfo,
-    size
+    runner === 'sideload' ? gameInfoFromProps : gameInfo,
+    size,
+    'card'
   )
 
   const isBrowserGame = gameInfo.install.platform === 'Browser'

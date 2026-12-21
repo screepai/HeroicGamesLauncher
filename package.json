@@ -27,6 +27,7 @@
     "codecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.storybook.json",
     "find-deadcode": "ts-prune --error",
     "test": "jest",
+    "test:shorekeeper": "node --test server/shorekeeper/*.test.mjs && jest --runInBand \"local_library_(watcher|archive)|shorekeeper/|ArchiveExtractionDialog|hasStatus.test|availabilityCache|useAvailabilityFilter\"",
     "test:flatpak": "node --test flatpak/prepareFlatpak.test.js",
     "test-watch": "jest --watch --maxWorkers=25%",
     "test:ci": "jest --runInBand --silent",

@@ -1,6 +1,7 @@
 import { type Dirent, type FSWatcher, promises as fs, watch } from 'fs'
 import { basename, dirname, join, resolve } from 'path'
 
+import { watchesShorekeeperShare } from './shorekeeper/watchedShare'
 import { backendEvents } from './backend_events'
 import { GlobalConfig } from './config'
 import { addHandler, sendFrontendMessage } from './ipc'
@@ -287,6 +288,7 @@ class LocalLibraryWatcher {
   private pendingEntries = new Set<string>()
   private queuedEntries: LocalLibraryFolder[] = []
   // Delivery opens a dialog. Only an explicit decision consumes an archive.
+  private sharedCatalog = false
   private reviewing = new Map<string, LocalLibraryFolder>()
   private suppressedEntries = new Set<string>()
   private activeStabilityChecks = 0
@@ -368,8 +370,13 @@ class LocalLibraryWatcher {
     }
   }
 
-  async setPath(rootPath: string): Promise<void> {
+  catalogChanged(): void {
+    if (this.sharedCatalog && this.rootPath) this.scheduleReconcile()
+  }
+
+  async setPath(rootPath: string, sharedCatalog = false): Promise<void> {
     this.stop()
+    this.sharedCatalog = sharedCatalog
     const revision = this.revision
 
     const nextRootPath = rootPath.trim()
@@ -387,7 +394,8 @@ class LocalLibraryWatcher {
       )
       if (revision === this.revision) {
         this.reconcileTimeout = setTimeout(() => {
-          if (revision === this.revision) void this.setPath(nextRootPath)
+          if (revision === this.revision)
+            void this.setPath(nextRootPath, sharedCatalog)
         }, this.watchPollIntervalMs)
         this.reconcileTimeout.unref()
       }
@@ -402,28 +410,34 @@ class LocalLibraryWatcher {
     const currentEntries = getLibraryEntryNames(entries, this.detectArchives)
     this.knownEntries = currentEntries
 
-    try {
-      this.watcher = watch(nextRootPath, () => this.scheduleReconcile())
-      this.watcher.on('error', (error) => {
-        if (revision !== this.revision) {
-          return
-        }
+    // The server has a native watcher on this mount. Opening another
+    // synchronous fs.watch on an unavailable SMB drive can stall Electron.
+    if (!sharedCatalog)
+      try {
+        this.watcher = watch(nextRootPath, () => this.scheduleReconcile())
+        this.watcher.on('error', (error) => {
+          if (revision !== this.revision) {
+            return
+          }
 
+          logWarning(
+            [`Local library watcher failed for "${nextRootPath}":`, error],
+            LogPrefix.Backend
+          )
+          // Network shares can lose native notifications. Keep the poller alive.
+          this.watcher?.close()
+          this.watcher = undefined
+        })
+      } catch (error) {
         logWarning(
-          [`Local library watcher failed for "${nextRootPath}":`, error],
+          [
+            `Unable to start local library watcher for "${nextRootPath}":`,
+            error
+          ],
           LogPrefix.Backend
         )
-        // Network shares can lose native notifications. Keep the poller alive.
-        this.watcher?.close()
-        this.watcher = undefined
-      })
-    } catch (error) {
-      logWarning(
-        [`Unable to start local library watcher for "${nextRootPath}":`, error],
-        LogPrefix.Backend
-      )
-      // Polling also works on filesystems without native watch support.
-    }
+        // Polling also works on filesystems without native watch support.
+      }
 
     const previousEntries = await this.state.load(nextRootPath)
     if (revision !== this.revision) {
@@ -439,7 +453,9 @@ class LocalLibraryWatcher {
       loadedQueuedEntries,
       currentEntries
     )
-    const restoredFolders = restored.filter((entry) => !entry.isArchive)
+    const restoredFolders = sharedCatalog
+      ? []
+      : restored.filter((entry) => !entry.isArchive)
     this.queuedEntries = [...restoredFolders]
 
     // On the first scan, baseline installed folders but offer existing archives.
@@ -487,9 +503,14 @@ class LocalLibraryWatcher {
     restoredFolders.forEach((entry) => this.onFolderAdded(entry))
 
     // Native watch notifications can be dropped on some platforms/filesystems.
-    this.reconcileInterval = setInterval(() => {
-      this.requestReconcile()
-    }, this.watchPollIntervalMs)
+    this.reconcileInterval = setInterval(
+      () => {
+        this.requestReconcile()
+      },
+      sharedCatalog
+        ? Math.max(this.watchPollIntervalMs, 30000)
+        : this.watchPollIntervalMs
+    )
     this.reconcileInterval.unref()
   }
 
@@ -530,8 +551,9 @@ class LocalLibraryWatcher {
   }
 
   async acknowledgeArchives(paths: string[]): Promise<void> {
-    for (const path of paths) this.reviewing.delete(path)
-    if (this.rootPath) await this.saveQueuedEntries(this.rootPath)
+    let changed = false
+    for (const path of paths) if (this.reviewing.delete(path)) changed = true
+    if (changed && this.rootPath) await this.saveQueuedEntries(this.rootPath)
   }
 
   private scheduleReconcile(): void {
@@ -610,6 +632,10 @@ class LocalLibraryWatcher {
       }
     }
 
+    const changed =
+      currentEntries.size !== this.knownEntries.size ||
+      [...currentEntries].some((name) => !this.knownEntries.has(name))
+    if (!changed) return
     this.knownEntries = currentEntries
     this.reportAddedEntriesWhenReady(
       addedEntries,
@@ -671,6 +697,9 @@ class LocalLibraryWatcher {
     )
     const archives: string[] = []
     for (const name of entryNames) {
+      // The catalog already owns game folders on this exact share. Do not
+      // walk the entire game via SMB or offer a duplicate sideload card.
+      if (this.sharedCatalog && !files.has(name)) continue
       this.pendingEntries.add(this.getEntryKey(name))
       if (files.has(name)) {
         archives.push(name)
@@ -825,13 +854,13 @@ function drainLocalLibraryWatcherQueue(
 
 function applyLocalLibraryWatcherPath(): void {
   const settings = GlobalConfig.get().getSettings()
+  const root =
+    settings.enableLocalLibraryWatcher &&
+    typeof settings.localLibrarySyncPath === 'string'
+      ? settings.localLibrarySyncPath.trim()
+      : ''
   localLibraryWatcher
-    .setPath(
-      settings.enableLocalLibraryWatcher &&
-        typeof settings.localLibrarySyncPath === 'string'
-        ? settings.localLibrarySyncPath
-        : ''
-    )
+    .setPath(root, watchesShorekeeperShare(settings))
     .catch((error) => {
       logWarning(
         ['Unable to update the local library watcher path:', error],
@@ -872,6 +901,9 @@ function initLocalLibraryWatcher(): void {
     localLibraryWatcher.acknowledgeArchives(paths)
   )
 
+  backendEvents.on('shorekeeperCatalogChanged', () =>
+    localLibraryWatcher.catalogChanged()
+  )
   backendEvents.on('settingChanged', ({ key, newValue }) => {
     if (key === 'localLibrarySyncExclusions') {
       localLibraryWatcher.setExclusionRules(
@@ -888,7 +920,11 @@ function initLocalLibraryWatcher(): void {
     if (
       key === 'enableLocalLibraryWatcher' ||
       key === 'detectLocalLibraryArchives' ||
-      key === 'localLibrarySyncPath'
+      key === 'localLibrarySyncPath' ||
+      key === 'shorekeeperEnabled' ||
+      key === 'shorekeeperToken' ||
+      key === 'shorekeeperUrl' ||
+      key === 'shorekeeperSmbMountPath'
     ) {
       scheduleLocalLibraryWatcherPathUpdate()
     }

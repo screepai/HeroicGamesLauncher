@@ -398,10 +398,11 @@ async function extractArchiveOnServer({
   archiveName,
   volumes,
   destinationName,
+  prepareReview,
+  publishFolder,
   password,
   passwords,
   deleteArchive,
-  detectEngineFn = detectFolderEngine,
   extractorFn = runArchiveExtractor
 }) {
   const archivePath = safeResolveUnder(libraryDir, archiveName)
@@ -427,7 +428,7 @@ async function extractArchiveOnServer({
     err.statusCode = 400
     throw err
   }
-  if (existsSync(destPath)) {
+  if (!prepareReview && existsSync(destPath)) {
     const err = new Error(`Destination folder "${destName}" already exists`)
     err.statusCode = 409
     throw err
@@ -437,7 +438,8 @@ async function extractArchiveOnServer({
     libraryDir,
     `.shorekeeper-extract-${randomUUID()}`
   )
-  await mkdir(stagingDir, { recursive: true })
+  await mkdir(stagingDir)
+  let staged = false
 
   try {
     const passwordAttempts =
@@ -508,6 +510,18 @@ async function extractArchiveOnServer({
       throw err
     }
 
+    if (prepareReview) {
+      const review = await prepareReview({
+        stagingDir,
+        destName,
+        files,
+        volumes,
+        deleteArchive
+      })
+      staged = true
+      return { review }
+    }
+
     // A hidden sibling may contain game data. Keep it alongside the folder.
     const onlyEntry = (await readdir(stagingDir)).length === 1
     // Unwrap single top-level directory so archives like MyVN.zip -> MyVN/game.exe
@@ -517,35 +531,256 @@ async function extractArchiveOnServer({
         ? path.join(stagingDir, topEntries[0].name)
         : stagingDir
 
-    await rename(sourceToMove, destPath)
+    return await publishFolder(sourceToMove, destName, {
+      files,
+      volumes,
+      deleteArchive
+    })
   } finally {
-    await rm(stagingDir, { recursive: true, force: true })
+    if (!staged) await rm(stagingDir, { recursive: true, force: true })
   }
+}
 
-  let deletedArchive = false
-  if (deleteArchive) {
+async function requireSameArchive(libraryDir, { files, volumes }) {
+  const part = archivePart(volumes[0])
+  if (part) {
+    const entries = await readdir(libraryDir, { withFileTypes: true })
+    const group = groupVolumes(entries).get(part.signature)
+    if (
+      group?.length !== volumes.length ||
+      group.some((entry, i) => entry.name !== volumes[i])
+    )
+      throw Object.assign(
+        new Error(
+          'Archive parts changed. Wait for all parts and extract again.'
+        ),
+        { statusCode: 409 }
+      )
+  }
+  const current = await archiveFiles(libraryDir, volumes).catch(() => null)
+  if (
+    !current ||
+    current.some((file, i) => file[sourceIdentity] !== files[i][sourceIdentity])
+  ) {
+    throw Object.assign(
+      new Error(
+        'Archive changed. Discard this review and extract the new archive.'
+      ),
+      { statusCode: 409 }
+    )
+  }
+}
+
+// Direct extractions and reviewed selections share one commit point.
+function createFolderPublisher(libraryDir, detectEngineFn) {
+  const publishing = new Set()
+  return async function publishFolder(source, name, job) {
+    const key = name.toLowerCase()
+    if (publishing.has(key))
+      throw Object.assign(new Error('Destination is already being saved.'), {
+        statusCode: 409
+      })
+    publishing.add(key)
     try {
-      // Never delete a replacement volume uploaded while extraction ran.
-      const current = await archiveFiles(libraryDir, volumes)
-      if (
-        current.some((f, i) => f[sourceIdentity] !== files[i][sourceIdentity])
-      ) {
-        throw new Error('Archive changed during extraction')
+      // Finish the potentially failing scan before making a folder visible
+      // or deleting any source. A failed scan can safely be retried.
+      const item = await buildFolderCatalogItem(
+        path.dirname(source),
+        path.basename(source),
+        undefined,
+        detectEngineFn
+      )
+      const game = {
+        ...item,
+        id: makeStableGameId(name),
+        title: name,
+        relativePath: name
       }
-      for (const name of volumes) await rm(path.join(libraryDir, name))
-      deletedArchive = true
-    } catch {
-      // extraction already succeeded
+      if (
+        (await readdir(libraryDir)).some((entry) => entry.toLowerCase() === key)
+      ) {
+        throw Object.assign(
+          new Error(
+            'Destination already exists. Choose a different folder name.'
+          ),
+          { statusCode: 409 }
+        )
+      }
+      await requireSameArchive(libraryDir, job)
+      await rename(source, path.join(libraryDir, name))
+      let deletedArchive = false
+      if (job.deleteArchive) {
+        try {
+          await requireSameArchive(libraryDir, job)
+          for (const volume of job.volumes)
+            await rm(path.join(libraryDir, volume))
+          deletedArchive = true
+        } catch {
+          // The game is already published. Preserve replacement archives.
+        }
+      }
+      return { game, deletedArchive }
+    } finally {
+      publishing.delete(key)
     }
   }
+}
 
-  const game = await buildFolderCatalogItem(
-    libraryDir,
-    destName,
-    undefined,
-    detectEngineFn
+// Keep the unpacked tree out of the catalog while the user chooses a root.
+// Only server-enumerated directories can be selected. Never accept a client path.
+async function reviewFolders(stagingDir) {
+  const folders = []
+  async function visit(dir, relativePath) {
+    const folder = { relativePath, files: 0, executable: null }
+    folders.push(folder)
+    let score = -Infinity
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        const child = await visit(
+          path.join(dir, entry.name),
+          relativePath ? relativePath + '/' + entry.name : entry.name
+        )
+        folder.files += child.files
+        if (child.executable && !entry.name.startsWith('.')) {
+          const exe = entry.name + '/' + child.executable
+          if (executableScore(exe) > score) {
+            score = executableScore(exe)
+            folder.executable = exe
+          }
+        }
+      } else if (entry.isFile()) {
+        folder.files++
+        if (
+          !entry.name.startsWith('.') &&
+          executableScore(entry.name) > score
+        ) {
+          score = executableScore(entry.name)
+          folder.executable = entry.name
+        }
+      }
+    }
+    return folder
+  }
+  await visit(stagingDir, '')
+  return folders.filter(
+    ({ relativePath, files }) =>
+      files &&
+      !relativePath
+        .split('/')
+        .some(
+          (name) =>
+            name.startsWith('.') || name === '__MACOSX' || name.includes('\\')
+        )
   )
-  return { game, deletedArchive }
+}
+
+function createExtractionReviews(publishFolder, catalog) {
+  const jobs = new Map()
+  // A successful rename can outlive the HTTP request. Replay the original
+  // result for a bounded number of identical retries, never a second move.
+  const completed = new Map()
+  async function discard(id) {
+    const job = jobs.get(id)
+    if (!job || job.busy) return
+    jobs.delete(id)
+    clearTimeout(job.timer)
+    await rm(job.stagingDir, { recursive: true, force: true })
+  }
+
+  async function prepare(job) {
+    const folders = await reviewFolders(job.stagingDir)
+    if (!folders.length)
+      throw Object.assign(new Error('No files to publish'), { statusCode: 400 })
+    const id = randomUUID()
+    const timer = setTimeout(
+      () => void discard(id).catch(() => {}),
+      2 * 60 * 60 * 1000
+    )
+    timer.unref()
+    jobs.set(id, { ...job, folders, timer })
+    return { id, folders, destinationName: job.destName }
+  }
+
+  async function publish(id, body) {
+    const prior = completed.get(id)
+    if (prior) {
+      if (
+        prior.relativePath !== body?.relativePath ||
+        prior.name !== body?.destinationName
+      )
+        throw Object.assign(
+          new Error(
+            'This review was already saved with a different selection.'
+          ),
+          { statusCode: 409 }
+        )
+      return prior.result
+    }
+    const job = jobs.get(id)
+    if (!job)
+      throw Object.assign(
+        new Error('Folder review expired. Extract the archive again.'),
+        { statusCode: 404 }
+      )
+    if (job.busy)
+      throw Object.assign(new Error('Already publishing this folder'), {
+        statusCode: 409
+      })
+    const folder = job.folders.find(
+      (f) => f.relativePath === body?.relativePath
+    )
+    const name = body?.destinationName
+    if (
+      !folder ||
+      typeof name !== 'string' ||
+      !name ||
+      sanitizeFolderName(name) !== name ||
+      /[.]$|[\x00-\x1f]|^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(
+        name
+      ) ||
+      Buffer.byteLength(name) > 255
+    ) {
+      throw Object.assign(
+        new Error('Invalid game folder or destination name'),
+        { statusCode: 400 }
+      )
+    }
+    job.busy = true
+    let published = false
+    try {
+      const source = path.join(job.stagingDir, folder.relativePath)
+      if (
+        !(await lstat(job.stagingDir)).isDirectory() ||
+        !(await lstat(source)).isDirectory() ||
+        (await realpath(source)) !==
+          path.join(await realpath(job.stagingDir), folder.relativePath)
+      ) {
+        throw Object.assign(new Error('Staged folder changed'), {
+          statusCode: 409
+        })
+      }
+      await verifySafeExtractedTree(source)
+      const result = await publishFolder(source, name, job)
+      published = true
+      if (completed.size >= 256) completed.delete(completed.keys().next().value)
+      completed.set(id, { relativePath: folder.relativePath, name, result })
+      return result
+    } finally {
+      job.busy = false
+      if (published) {
+        catalog.invalidate()
+        await discard(id).catch(() => {})
+      }
+    }
+  }
+  return {
+    prepare,
+    publish,
+    discard,
+    close() {
+      for (const id of jobs.keys()) void discard(id).catch(() => {})
+    }
+  }
 }
 
 function makeStableGameId(relativeName) {
@@ -655,17 +890,30 @@ async function scanLibrary(
   const entries = await readdir(libraryDir, { withFileTypes: true })
   const items = []
   const groups = groupVolumes(entries)
+  const reservedNames = new Set(
+    Object.values(launchers).flatMap((pins) =>
+      Array.isArray(pins) && pins[0]?.idFromFolder ? [pins[0].idFromFolder] : []
+    )
+  )
 
   for (const entry of entries) {
     if (entry.name.startsWith('.')) {
       continue
     }
     if (entry.isDirectory()) {
-      const id = makeStableGameId(entry.name)
       const pins = Object.hasOwn(launchers, entry.name)
         ? launchers[entry.name]
         : undefined
       if (Array.isArray(pins) && !pins.length) continue
+      // After a library rename keep the primary game's metadata and saves.
+      const original = Array.isArray(pins) && pins[0]?.idFromFolder
+      const id = makeStableGameId(
+        typeof original === 'string' && original
+          ? original
+          : reservedNames.has(entry.name)
+            ? entry.name + '/replacement'
+            : entry.name
+      )
       const executables = new Set()
       const item = await buildFolderCatalogItem(
         libraryDir,
@@ -675,7 +923,7 @@ async function scanLibrary(
         pins ? executables : undefined
       )
       if (!Array.isArray(pins)) {
-        items.push(item)
+        items.push({ ...item, id })
         continue
       }
       // Only publish files actually found in this folder. Never substitute
@@ -703,7 +951,14 @@ async function scanLibrary(
       const group = part && groups.get(part.signature)
       if (part && (part.number !== 1 || !completeVolumes(group))) continue
       const names = group ? group.map((volume) => volume.name) : [entry.name]
-      items.push(archiveItem(entry.name, await archiveFiles(libraryDir, names)))
+      try {
+        items.push(
+          archiveItem(entry.name, await archiveFiles(libraryDir, names))
+        )
+      } catch (error) {
+        // Cleanup can win the race between listing and stat.
+        if (error.code !== 'ENOENT') throw error
+      }
     }
   }
 
@@ -749,7 +1004,13 @@ function createCatalogEvents(libraryDir, dataDir) {
   function subscribe(res) {
     if (!clients.size) {
       try {
-        watchers.push(watch(libraryDir, changed))
+        // Staging/temporary uploads aren't catalog entries. Publishing or
+        // removing a visible file will still produce a real update.
+        watchers.push(
+          watch(libraryDir, (_, name) => {
+            if (!name || !name.startsWith('.')) changed()
+          })
+        )
         watchers.push(
           watch(dataDir, (_, name) => {
             if (
@@ -806,7 +1067,16 @@ function createCatalog(libraryDir, detectEngineFn, dataDir, onChange) {
         let current = true
         for (const item of snapshot.items) {
           if (!item.isArchive) continue
-          const files = await archiveFiles(libraryDir, item[archiveParts])
+          const files = await archiveFiles(
+            libraryDir,
+            item[archiveParts]
+          ).catch((error) => {
+            if (error.code !== 'ENOENT') throw error
+          })
+          if (!files) {
+            current = false
+            break
+          }
           const updated = archiveItem(item.relativePath, files)
           if (
             updated.sizeBytes !== item.sizeBytes ||
@@ -829,6 +1099,10 @@ function createCatalog(libraryDir, detectEngineFn, dataDir, onChange) {
         launchers
       )
       const byId = new Map(items.map((item) => [item.id, item]))
+      if (byId.size !== items.length)
+        throw new Error(
+          'Duplicate Shorekeeper game ID. Check catalog launcher pins.'
+        )
       const snapshot = {
         stamp,
         pinsStamp,
@@ -1436,15 +1710,26 @@ export function createShorekeeperServer(options) {
     libraryDir,
     catalog
   })
+  const publishFolder = createFolderPublisher(libraryDir, detectEngineFn)
+  const reviews = createExtractionReviews(publishFolder, catalog)
+  const extracting = new Set()
   async function extract(extractOptions) {
+    const key = extractOptions.archiveName
+    if (extracting.has(key))
+      throw Object.assign(
+        new Error('This archive is already being extracted.'),
+        { statusCode: 409 }
+      )
+    extracting.add(key)
     try {
       return await extractArchiveOnServer({
         ...extractOptions,
-        detectEngineFn,
+        publishFolder,
         extractorFn
       })
     } finally {
-      catalog.invalidate()
+      extracting.delete(key)
+      if (!extractOptions.prepareReview) catalog.invalidate()
     }
   }
 
@@ -1696,7 +1981,26 @@ export function createShorekeeperServer(options) {
         return sendJson(res, 200, { ok: true, game })
       }
 
-      const extractMatch = pathname.match(/^\/api\/games\/([^/]+)\/extract$/)
+      const reviewMatch = pathname.match(
+        /^\/api\/archives\/reviews\/([a-f0-9-]+)$/
+      )
+      if (reviewMatch && method === 'DELETE') {
+        await reviews.discard(reviewMatch[1])
+        return sendJson(res, 200, { ok: true })
+      }
+      if (reviewMatch && method === 'POST') {
+        const body = JSON.parse(
+          (await readBodyBuffer(req, 65536)).toString('utf8')
+        )
+        return sendJson(res, 200, {
+          ok: true,
+          ...(await reviews.publish(reviewMatch[1], body))
+        })
+      }
+
+      const extractMatch = pathname.match(
+        /^\/api\/games\/([^/]+)\/(extract|prepare-extraction)$/
+      )
       if (extractMatch && method === 'POST') {
         const gameId = decodeURIComponent(extractMatch[1])
         const entry = (await catalog.read()).byId.get(gameId)
@@ -1714,11 +2018,16 @@ export function createShorekeeperServer(options) {
           archiveName: entry.relativePath,
           volumes: entry[archiveParts],
           destinationName: body.destinationName,
+          prepareReview:
+            extractMatch[2] === 'prepare-extraction'
+              ? reviews.prepare
+              : undefined,
           passwords,
           deleteArchive: Boolean(body.deleteArchive)
         })
         return sendJson(res, 200, {
           ok: true,
+          review: result.review,
           game: result.game,
           deletedArchive: result.deletedArchive
         })
@@ -1743,7 +2052,10 @@ export function createShorekeeperServer(options) {
           return sendJson(res, 400, {
             error: 'Invalid destination folder name'
           })
-        if (existsSync(path.join(libraryDir, destination))) {
+        if (
+          body.reviewFolders !== true &&
+          existsSync(path.join(libraryDir, destination))
+        ) {
           return sendJson(res, 409, {
             error: 'Destination folder "' + destination + '" already exists'
           })
@@ -2193,6 +2505,7 @@ export function createShorekeeperServer(options) {
   server.keepAliveTimeout = 65_000
 
   server.on('close', () => {
+    reviews.close()
     events.stop()
     hub.closeAllSseClients()
   })

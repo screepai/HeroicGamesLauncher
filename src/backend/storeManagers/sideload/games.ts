@@ -19,6 +19,7 @@ import {
 import { sendFrontendMessage } from '../../ipc'
 import { logInfo, LogPrefix, logWarning } from 'backend/logger'
 import { dirname } from 'path'
+import { access } from 'node:fs/promises'
 import { existsSync, rmSync } from 'graceful-fs'
 import i18next from 'i18next'
 import {
@@ -73,26 +74,18 @@ export default class SideloadGame implements Game {
   }
 
   async isGameAvailable(): Promise<boolean> {
-    return new Promise((resolve) => {
-      const { install, launchUrl } = this.getGameInfo()
+    const { install, launchUrl } = this.getGameInfo()
+    if (launchUrl || install?.platform === 'Browser') return true
+    if (!install?.executable) return false
 
-      if (launchUrl) {
-        resolve(true)
-        return
-      }
-
-      if (install && install.platform === 'Browser') {
-        resolve(true)
-        return
-      }
-
-      if (install && install.executable) {
-        resolve(existsSync(install.executable))
-        return
-      }
-
-      resolve(false)
-    })
+    // A mapped drive can take seconds to respond. Keep Electron's main
+    // process free to serve image requests while the check is pending.
+    try {
+      await access(install.executable)
+      return true
+    } catch {
+      return false
+    }
   }
 
   async launch(

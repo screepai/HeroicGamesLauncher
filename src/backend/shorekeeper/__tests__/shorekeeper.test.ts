@@ -18,6 +18,7 @@ import type { GameInfo } from 'common/types'
 let mockAppFolder = ''
 let mockInstallPath = ''
 let mockSmbPath = ''
+let mockWatchPath = ''
 let mockServerUrl = ''
 const mockToken = 'test-shorekeeper-secret-token'
 let mockGames: GameInfo[] = []
@@ -40,6 +41,9 @@ jest.mock('backend/config', () => ({
   GlobalConfig: {
     get: () => ({
       getSettings: () => ({
+        enableLocalLibraryWatcher: Boolean(mockWatchPath),
+        detectLocalLibraryArchives: true,
+        localLibrarySyncPath: mockWatchPath,
         shorekeeperEnabled: true,
         shorekeeperUrl: mockServerUrl,
         shorekeeperToken: mockToken,
@@ -157,6 +161,7 @@ import {
 import * as client from '../client'
 import * as transfers from '../transfers'
 import {
+  finishFolderReview,
   extractShorekeeperArchiveOnServer,
   pushLocalGameToShorekeeper,
   uploadArchiveToShorekeeper
@@ -235,6 +240,7 @@ describe('Shorekeeper hybrid client + daemon integration', () => {
     tmpRoot = await mkdtemp(join(tmpdir(), 'heroic-sk-e2e-'))
     mockAppFolder = join(tmpRoot, 'heroic-config')
     mockInstallPath = join(tmpRoot, 'local-cache')
+    mockWatchPath = ''
     mockSmbPath = ''
     serverLibraryDir = join(tmpRoot, 'server-vns')
     serverDataDir = join(tmpRoot, 'server-data')
@@ -291,6 +297,67 @@ describe('Shorekeeper hybrid client + daemon integration', () => {
     expect(result.extracted?.executableRelPath).toBe('Game.exe')
     expect(result.deletedArchive).toBe(false)
     expect((await stat(archivePath)).ino).toBe(original.ino)
+  })
+
+  it('publishes watched archives once, then applies the batch in a single live read', async () => {
+    mockWatchPath = mockSmbPath = serverLibraryDir
+    const AdmZip = (await import('adm-zip')).default
+    for (const title of ['One', 'Two']) {
+      const archivePath = join(serverLibraryDir, title + '.zip')
+      const zip = new AdmZip()
+      zip.addFile('wrapper/Game/play.exe', Buffer.from('game'))
+      zip.writeZip(archivePath)
+      const result = await uploadArchiveToShorekeeper({
+        archivePath,
+        extractOnServer: true,
+        deleteArchive: true,
+        reviewFolders: true
+      })
+      expect(result.review).toBeDefined()
+      const choice = {
+        id: result.review!.id,
+        selection: { relativePath: 'wrapper/Game', destinationName: title }
+      }
+      await finishFolderReview(choice)
+      await finishFolderReview(choice)
+      expect(existsSync(join(serverLibraryDir, title, 'play.exe'))).toBe(true)
+      expect(existsSync(archivePath)).toBe(true)
+      expect(mockGames).toHaveLength(0)
+    }
+    await refreshLiveCatalog(AbortSignal.timeout(5000))
+    expect(mockGames.map((g) => g.title).sort()).toEqual([
+      'One',
+      'Two',
+      'White Album 2'
+    ])
+    mockWatchPath = join(serverLibraryDir, 'Other')
+    await refreshLiveCatalog(AbortSignal.timeout(5000))
+    expect(mockGames.filter((g) => g.shorekeeper?.isArchive)).toHaveLength(2)
+    mockWatchPath = serverLibraryDir
+    await refreshLiveCatalog(AbortSignal.timeout(5000))
+    expect(mockGames).toHaveLength(3)
+  })
+
+  it('does not probe every previously confirmed NAS executable on a live addition', async () => {
+    mockSmbPath = serverLibraryDir
+    await syncShorekeeperCatalog()
+    const fs =
+      jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises')
+    const calls = jest.spyOn(fs, 'access')
+    try {
+      const folder = join(serverLibraryDir, 'New')
+      await mkdir(folder)
+      await writeFile(join(folder, 'New.exe'), 'game')
+      await refreshLiveCatalog(AbortSignal.timeout(5000))
+      expect(mockGames).toHaveLength(2)
+      const visited = calls.mock.calls.map(([file]) => String(file))
+      expect(visited).toContain(join(folder, 'New.exe'))
+      expect(visited).not.toContain(
+        join(serverLibraryDir, 'White Album 2', 'WA2.exe')
+      )
+    } finally {
+      calls.mockRestore()
+    }
   })
 
   it('rejects a destination collision before sending an archive', async () => {
