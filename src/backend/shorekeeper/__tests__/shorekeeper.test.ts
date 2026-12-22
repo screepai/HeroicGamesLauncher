@@ -32,6 +32,9 @@ const mockOverrides: Record<string, unknown> = {}
 const mockGameSettings: Record<string, Record<string, unknown>> = {}
 
 jest.mock('backend/constants/paths', () => ({
+  get userDataPath() {
+    return mockAppFolder
+  },
   get appFolder() {
     return mockAppFolder
   },

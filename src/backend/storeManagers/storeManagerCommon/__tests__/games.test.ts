@@ -62,6 +62,9 @@ jest.mock('backend/constants/environment', () => ({
 jest.mock('backend/constants/paths', () => ({
   windowIcon: 'icon.png'
 }))
+jest.mock('backend/shorekeeper/smartDrive', () => ({
+  toSmartDrivePath: (_appName: string, path: string) => path
+}))
 
 import type { GameInfo } from 'common/types'
 import type { Game } from 'common/types/game_manager'

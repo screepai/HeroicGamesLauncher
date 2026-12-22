@@ -66,7 +66,7 @@ import { sendFrontendMessage } from './ipc'
 import { getUmuPath, isUmuSupported } from './utils/compatibility_layers'
 import { extractWinePath } from './cloud_saves/wine_path_output'
 import { copyFile } from 'fs/promises'
-import { app, powerSaveBlocker } from 'electron'
+import { app, dialog, powerSaveBlocker } from 'electron'
 import gogPresence from './storeManagers/gog/presence'
 import { addRecentGame } from './recent_games/recent_games'
 import { tsStore } from './constants/key_value_stores'
@@ -82,6 +82,13 @@ import {
 } from './screenshots'
 import { getShorekeeperConfig } from './shorekeeper/client'
 import { syncShorekeeperSaves } from './shorekeeper/saves'
+import {
+  closeSmartDriveGame,
+  forgetSmartDriveSaves,
+  prepareSmartDrive,
+  settleSmartDrive,
+  toSmartDrivePath
+} from './shorekeeper/smartDrive'
 import { syncShorekeeperMetadata } from './shorekeeper/sync'
 import {
   defaultUmuPath,
@@ -184,15 +191,19 @@ const launchGameInSession = async (
   registerScreenshotHotkey(gameInfo)
   session.registerHotkeyCleanup(unregisterScreenshotHotkey)
 
-  const skLaunchCfg = getShorekeeperConfig()
-  if (
-    skLaunchCfg.enabled &&
-    skLaunchCfg.autoSyncSaves &&
-    (gameInfo.isVisualNovel || gameInfo.shorekeeper) &&
-    isOnline()
-  ) {
-    await syncShorekeeperSaves(appName, { resolution: 'auto' })
+  closeSmartDriveGame(appName)
+  const syncSavesBeforeLaunch = async () => {
+    const skLaunchCfg = getShorekeeperConfig()
+    if (
+      skLaunchCfg.enabled &&
+      skLaunchCfg.autoSyncSaves &&
+      (gameInfo.isVisualNovel || gameInfo.shorekeeper) &&
+      isOnline()
+    ) {
+      await syncShorekeeperSaves(appName, { resolution: 'auto' })
+    }
   }
+  await syncSavesBeforeLaunch()
 
   if (autoSyncSaves && isOnline()) {
     await refreshSavePaths()
@@ -269,6 +280,35 @@ const launchGameInSession = async (
     }
   }
 
+  if ((await prepareSmartDrive(gameInfo)) === 'blocked') {
+    const { response } = await dialog.showMessageBox({
+      type: 'warning',
+      title: i18next.t(
+        'box.smartDrive.title',
+        'Your latest saves may not be on the NAS'
+      ),
+      message: i18next.t(
+        'box.smartDrive.message',
+        'Heroic cannot confirm that your latest saves for this game left the smart NAS drive. Start the drive and connect to your NAS, then launch the game again.'
+      ),
+      detail: i18next.t(
+        'box.smartDrive.detail',
+        'If the drive is gone for good, you can play with the saves on the NAS. They may be older. If the drive ever runs again, the saves waiting in it can replace newer ones.'
+      ),
+      buttons: [
+        i18next.t('box.cancel', 'Cancel'),
+        i18next.t('box.smartDrive.useNas', 'Use the NAS saves')
+      ],
+      defaultId: 0,
+      cancelId: 0
+    })
+    if (response !== 1) return { status: 'error' }
+    forgetSmartDriveSaves(appName)
+    await syncSavesBeforeLaunch()
+    if ((await prepareSmartDrive(gameInfo)) === 'blocked')
+      return { status: 'error' }
+  }
+
   await runBeforeLaunchScript(gameInfo, gameSettings, logWriter)
 
   sendGameStatusUpdate({
@@ -295,7 +335,10 @@ const launchGameInSession = async (
     runner,
     title: gameInfo.overrides?.title || gameInfo.title,
     artSquare,
-    installDir: installDir && installDir !== '.' ? installDir : null,
+    installDir:
+      installDir && installDir !== '.'
+        ? toSmartDrivePath(appName, installDir)
+        : null,
     knownTitles: [
       gameInfo.title,
       gameInfo.overrides?.title,
@@ -415,12 +458,17 @@ const launchGameInSession = async (
   }
   await addRecentGame(gameInfo)
 
+  // Locale Emulator can exit while the game it started is still running. Such
+  // a game stays marked until its next launch.
+  if (!(isWindows && gameSettings.jpLocale)) closeSmartDriveGame(appName)
+
   const skExitCfg = getShorekeeperConfig()
   if (
     skExitCfg.enabled &&
     (gameInfo.isVisualNovel || gameInfo.shorekeeper) &&
     isOnline()
   ) {
+    await settleSmartDrive(appName, 90_000)
     if (skExitCfg.autoSyncSaves) {
       const saveResult = await syncShorekeeperSaves(appName, {
         resolution: 'auto',

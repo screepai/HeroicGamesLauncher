@@ -225,6 +225,7 @@ export interface AppSettings extends GameSettings {
   shorekeeperUrl: string
   shorekeeperToken: string
   shorekeeperSmbMountPath: string
+  shorekeeperSmartDrivePath: string
   shorekeeperLocalCacheDir: string
   shorekeeperSaveBackupDir: string
   shorekeeperAutoSyncSaves: boolean

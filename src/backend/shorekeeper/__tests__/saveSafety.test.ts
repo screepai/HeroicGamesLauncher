@@ -105,6 +105,11 @@ jest.mock('backend/logger', () => ({
   LogPrefix: { Backend: 'Backend' }
 }))
 
+let mockSavesOnNas = true
+jest.mock('../smartDrive', () => ({
+  settleSmartDrive: () => Promise.resolve(mockSavesOnNas)
+}))
+
 import {
   createSaveLocationsStore,
   getConfirmedSaveLocation,
@@ -266,6 +271,24 @@ describe('Shorekeeper save sync safety', () => {
     } finally {
       separator.restore()
     }
+  })
+
+  it('touches no save while newer ones wait in the smart drive', async () => {
+    const gameRoot = join(tmpRoot, 'games', 'Clannad')
+    await mkdir(join(gameRoot, 'savedata'), { recursive: true })
+    await writeFile(join(gameRoot, 'savedata', 'slot1.dat'), 'OLD')
+    mockGames = [makeGame('clannad', 'Clannad', gameRoot, 'sk-clannad')]
+    mockSavesOnNas = false
+    try {
+      for (const resolution of ['auto', 'upload', 'download'] as const) {
+        const { status } = await syncShorekeeperSaves('clannad', { resolution })
+        expect(status).toBe('error')
+      }
+    } finally {
+      mockSavesOnNas = true
+    }
+    expect(mockUploadSaveZip).not.toHaveBeenCalled()
+    expect(mockDownloadSaveZip).not.toHaveBeenCalled()
   })
 
   it('item 1: downloads when local folder is empty and remote exists, even with prior state; up-to-date when both empty', async () => {

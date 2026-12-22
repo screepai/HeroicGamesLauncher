@@ -34,7 +34,9 @@ jest.mock('electron', () => ({
   },
   BrowserWindow: { getAllWindows: () => [] },
   Notification: jest.fn(),
-  dialog: { showMessageBox: jest.fn() },
+  dialog: {
+    showMessageBox: (...args: unknown[]) => mockMessageBox(...args)
+  },
   shell: { openExternal: jest.fn(), showItemInFolder: jest.fn() }
 }))
 
@@ -117,12 +119,42 @@ jest.mock('backend/constants/key_value_stores', () => ({
   }
 }))
 
+let mockShorekeeperOn = false
+let mockIsWindows = false
+const mockSyncSaves = jest.fn()
+const mockPrepareSmartDrive = jest.fn()
+const mockSettleSmartDrive = jest.fn()
+const mockCloseSmartDriveGame = jest.fn()
+const mockForgetSmartDriveSaves = jest.fn()
+const mockMessageBox = jest.fn()
+
+jest.mock('backend/constants/environment', () => {
+  const actual = jest.requireActual<
+    typeof import('backend/constants/environment')
+  >('backend/constants/environment')
+  return Object.defineProperty({ ...actual }, 'isWindows', {
+    get: () => mockIsWindows
+  })
+})
+
 jest.mock('backend/shorekeeper/client', () => ({
-  getShorekeeperConfig: () => ({ enabled: false, autoSyncSaves: false })
+  getShorekeeperConfig: () => ({
+    enabled: mockShorekeeperOn,
+    autoSyncSaves: mockShorekeeperOn
+  })
 }))
 
 jest.mock('backend/shorekeeper/saves', () => ({
-  syncShorekeeperSaves: jest.fn()
+  syncShorekeeperSaves: (...args: unknown[]) => mockSyncSaves(...args)
+}))
+
+jest.mock('backend/shorekeeper/smartDrive', () => ({
+  closeSmartDriveGame: (...args: unknown[]) => mockCloseSmartDriveGame(...args),
+  forgetSmartDriveSaves: (...args: unknown[]) =>
+    mockForgetSmartDriveSaves(...args),
+  prepareSmartDrive: (...args: unknown[]) => mockPrepareSmartDrive(...args),
+  settleSmartDrive: (...args: unknown[]) => mockSettleSmartDrive(...args),
+  toSmartDrivePath: (_appName: string, path: string) => path
 }))
 
 jest.mock('backend/shorekeeper/sync', () => ({
@@ -147,7 +179,7 @@ jest.mock('backend/main_window', () => ({
 }))
 
 jest.mock('backend/online_monitor', () => ({
-  isOnline: () => false,
+  isOnline: () => mockShorekeeperOn,
   onConnectivityChange: jest.fn()
 }))
 
@@ -230,6 +262,14 @@ describe('launchSession, launchEventCallback cleanup, and Discord RPC safety', (
     mockSendFrontendMessage.mockClear()
     mockTsStoreMap.clear()
     mockGameLaunch.mockReset()
+    mockShorekeeperOn = false
+    mockIsWindows = false
+    mockSyncSaves.mockReset().mockResolvedValue({ status: 'up-to-date' })
+    mockPrepareSmartDrive.mockReset().mockResolvedValue('share')
+    mockSettleSmartDrive.mockReset().mockResolvedValue(true)
+    mockCloseSmartDriveGame.mockClear()
+    mockForgetSmartDriveSaves.mockReset()
+    mockMessageBox.mockReset()
     mockUnsubscribeSession.mockClear()
     mockDiscordInstances.length = 0
 
@@ -287,6 +327,69 @@ describe('launchSession, launchEventCallback cleanup, and Discord RPC safety', (
       )
       expect(doneCalls).toHaveLength(1)
     })
+  })
+
+  it('waits for the smart drive between closing a game and syncing its saves', async () => {
+    mockShorekeeperOn = true
+    const steps: string[] = []
+    mockGameLaunch.mockImplementation(() => {
+      steps.push('play')
+      return Promise.resolve(true)
+    })
+    mockCloseSmartDriveGame.mockImplementation(() => steps.push('close'))
+    mockSettleSmartDrive.mockImplementation(() => {
+      steps.push('settle')
+      return Promise.resolve(true)
+    })
+    mockSyncSaves.mockImplementation(() => {
+      steps.push('sync')
+      return Promise.resolve({ status: 'up-to-date' })
+    })
+    const launch = () =>
+      launchEventCallback({ appName: 'vn-launch', runner: 'sideload' })
+
+    await launch()
+    expect(steps).toEqual(['close', 'sync', 'play', 'close', 'settle', 'sync'])
+
+    // Closing offline must not leave the game marked as running.
+    steps.length = 0
+    mockShorekeeperOn = false
+    await launch()
+    expect(steps).toEqual(['close', 'play', 'close'])
+
+    // Locale Emulator may exit before the game does, so it stays marked.
+    steps.length = 0
+    mockIsWindows = true
+    mockGameSettings.jpLocale = true
+    await launch()
+    expect(steps).toEqual(['close', 'play'])
+  })
+
+  it('launches with possibly older saves only when the user says so', async () => {
+    mockShorekeeperOn = true
+    mockPrepareSmartDrive.mockResolvedValue('blocked')
+    mockForgetSmartDriveSaves.mockImplementation(() =>
+      mockPrepareSmartDrive.mockResolvedValue('share')
+    )
+    mockGameLaunch.mockResolvedValue(true)
+    const launch = () =>
+      launchEventCallback({ appName: 'vn-launch', runner: 'sideload' })
+
+    mockMessageBox.mockResolvedValue({ response: 0 })
+    expect((await launch()).status).toBe('error')
+    expect(mockForgetSmartDriveSaves).not.toHaveBeenCalled()
+    expect(mockGameLaunch).not.toHaveBeenCalled()
+    expect(mockStartActiveSession).not.toHaveBeenCalled()
+
+    mockMessageBox.mockResolvedValue({ response: 1 })
+    mockSyncSaves.mockClear()
+    mockGameLaunch.mockImplementation(() => {
+      // The sync refused earlier runs again now that it is allowed to.
+      expect(mockSyncSaves).toHaveBeenCalledTimes(2)
+      return Promise.resolve(true)
+    })
+    await launch()
+    expect(mockGameLaunch).toHaveBeenCalledTimes(1)
   })
 
   it('B1: missing before-launch script aborts with visible error, stops blocker/RPC/hotkey, sends done once, and leaves no leak', async () => {

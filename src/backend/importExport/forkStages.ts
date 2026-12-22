@@ -89,6 +89,7 @@ const GLOBAL_PATH_SETTINGS = [
   'sharedWinePrefix',
   'shorekeeperLocalCacheDir',
   'shorekeeperSaveBackupDir',
+  'shorekeeperSmartDrivePath',
   'shorekeeperSmbMountPath'
 ] as const
 

@@ -337,6 +337,12 @@
             "message-remove-mac": "Shortcuts were removed from the applications folder",
             "title": "Shortcuts"
         },
+        "smartDrive": {
+            "detail": "If the drive is gone for good, you can play with the saves on the NAS. They may be older. If the drive ever runs again, the saves waiting in it can replace newer ones.",
+            "message": "Heroic cannot confirm that your latest saves for this game left the smart NAS drive. Start the drive and connect to your NAS, then launch the game again.",
+            "title": "Your latest saves may not be on the NAS",
+            "useNas": "Use the NAS saves"
+        },
         "steam": {
             "cloudConflict": {
                 "keepCloud": "Use Cloud save",
@@ -2031,7 +2037,9 @@
             "saveToken": "Save token",
             "selectCacheDir": "Select local cache directory",
             "selectSaveBackupDir": "Select save safety backup directory",
+            "selectSmartDrive": "Select the smart NAS drive",
             "selectSmbMount": "Select mounted Shorekeeper NAS folder",
+            "smartDrivePath": "Smart NAS drive (optional, faster NAS play away from home)",
             "smbMountPath": "SMB / NFS mounted library folder (optional, for direct NAS play)",
             "synced": "Synced Shorekeeper: +{{added}} added, {{updated}} updated, metadata synced ({{up}}↑ / {{down}}↓ screenshots).",
             "syncing": "Syncing…",

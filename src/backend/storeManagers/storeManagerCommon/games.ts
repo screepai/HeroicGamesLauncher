@@ -33,6 +33,7 @@ import { sendGameStatusUpdate } from 'backend/utils'
 import { ensureLocaleEmulator } from 'backend/localeEmulator/provision'
 import { isLinux, isMac, isWindows } from 'backend/constants/environment'
 import { windowIcon } from 'backend/constants/paths'
+import { toSmartDrivePath } from 'backend/shorekeeper/smartDrive'
 
 import type LogWriter from 'backend/logger/log_writer'
 import { Game } from '../../../common/types/game_manager'
@@ -181,6 +182,7 @@ export async function launchGame(
   ) {
     executable = gameSettingsOverrides.targetExe
   }
+  if (executable) executable = toSmartDrivePath(appName, executable)
 
   if (browserUrl) {
     sendGameStatusUpdate({

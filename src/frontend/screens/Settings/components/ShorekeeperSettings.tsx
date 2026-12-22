@@ -24,6 +24,10 @@ export default function ShorekeeperSettings() {
     'shorekeeperSmbMountPath',
     ''
   )
+  const [smartDrivePath, setSmartDrivePath] = useSetting(
+    'shorekeeperSmartDrivePath',
+    ''
+  )
   const [localCacheDir, setLocalCacheDir] = useSetting(
     'shorekeeperLocalCacheDir',
     ''
@@ -267,6 +271,22 @@ export default function ShorekeeperSettings() {
         pathDialogTitle={t(
           'setting.shorekeeper.selectSmbMount',
           'Select mounted Shorekeeper NAS folder'
+        )}
+        type="directory"
+      />
+
+      <PathSelectionBox
+        htmlId="shorekeeperSmartDrivePath"
+        label={t(
+          'setting.shorekeeper.smartDrivePath',
+          'Smart NAS drive (optional, faster NAS play away from home)'
+        )}
+        placeholder="V:\"
+        path={smartDrivePath}
+        onPathChange={setSmartDrivePath}
+        pathDialogTitle={t(
+          'setting.shorekeeper.selectSmartDrive',
+          'Select the smart NAS drive'
         )}
         type="directory"
       />

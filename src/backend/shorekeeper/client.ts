@@ -23,6 +23,7 @@ export function getShorekeeperConfig() {
     enabled: Boolean(settings.shorekeeperEnabled),
     url: normalizeShorekeeperUrl(settings.shorekeeperUrl ?? ''),
     smbMountPath: (settings.shorekeeperSmbMountPath ?? '').trim(),
+    smartDrivePath: (settings.shorekeeperSmartDrivePath ?? '').trim(),
     localCacheDir: (settings.shorekeeperLocalCacheDir ?? '').trim(),
     saveBackupDir: (settings.shorekeeperSaveBackupDir ?? '').trim(),
     autoSyncSaves: Boolean(settings.shorekeeperAutoSyncSaves),

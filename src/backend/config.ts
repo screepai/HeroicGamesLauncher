@@ -480,6 +480,7 @@ class GlobalConfigV0 extends GlobalConfig {
       shorekeeperUrl: '',
       shorekeeperToken: '',
       shorekeeperSmbMountPath: '',
+      shorekeeperSmartDrivePath: '',
       shorekeeperLocalCacheDir: '',
       shorekeeperSaveBackupDir: '',
       shorekeeperAutoSyncSaves: false,

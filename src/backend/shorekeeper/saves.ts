@@ -41,6 +41,8 @@ import {
   type SaveFolderSource
 } from './saveLocations'
 
+import { settleSmartDrive } from './smartDrive'
+
 export type { SaveFolderInfo, SaveFolderSource } from './saveLocations'
 
 const IGNORED_PROFILE_DIRS = new Set([
@@ -789,6 +791,13 @@ export async function syncShorekeeperSaves(
   override?: ShorekeeperConnectionOverride
 ): Promise<ShorekeeperSaveSyncResult> {
   try {
+    if (!(await settleSmartDrive(appName, 15_000))) {
+      return {
+        status: 'error',
+        error:
+          'Cannot confirm that your latest saves left the smart NAS drive. Start the drive and connect to your NAS, then sync again.'
+      }
+    }
     let discoveredSavePath: string | undefined
     const detectedInfo = options?.saveFolderOverride
       ? null

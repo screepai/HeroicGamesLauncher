@@ -62,6 +62,10 @@ jest.mock('backend/game_config', () => ({
   }
 }))
 
+jest.mock('../smartDrive', () => ({
+  settleSmartDrive: () => Promise.resolve(true)
+}))
+
 jest.mock('backend/vn_engine/detect', () => ({
   getVnEngineForGame: (gameInfo: unknown) => mockGetVnEngineForGame(gameInfo)
 }))
