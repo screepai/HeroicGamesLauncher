@@ -209,6 +209,9 @@ importers:
       adm-zip:
         specifier: ^0.5.17
         version: 0.5.18
+      dot-prop:
+        specifier: 6.0.1
+        version: 6.0.1
       easydl:
         specifier: ^1.2.0
         version: 1.2.0

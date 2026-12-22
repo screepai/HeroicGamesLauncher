@@ -44,11 +44,13 @@ jest.mock('backend/constants/key_value_stores', () => ({
   },
   tsStore: {
     get raw_store() {
-      return mockTsRawStore
+      return structuredClone(mockTsRawStore)
     },
     get: (key: string, fallback?: unknown) =>
       mockTsMap.has(key) ? mockTsMap.get(key) : fallback,
-    set: (key: string, val: unknown) => mockTsMap.set(key, val)
+    replace: (value: typeof mockTsRawStore) => {
+      mockTsRawStore = value
+    }
   }
 }))
 

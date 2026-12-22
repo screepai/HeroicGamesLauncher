@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import {
+  link,
   mkdtemp,
   mkdir,
   readdir,
@@ -245,6 +246,67 @@ test('catalog totals match the ordered manifest across batches and folders', asy
   } finally {
     await ctx.close()
   }
+})
+
+async function postPlaytime(ctx, game, totalPlayed) {
+  return fetch(`${ctx.baseUrl}/api/metadata`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${ctx.token}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ playtime: { [game]: { totalPlayed } } })
+  })
+}
+
+test('concurrent metadata updates survive across servers sharing a directory', async (t) => {
+  const first = await startTestServer()
+  t.after(first.close)
+  const second = await startTestServer({ dataDir: first.dataDir })
+  t.after(second.close)
+  const expected = {}
+  for (let i = 0; i < 100; i++) {
+    const replies = await Promise.all([
+      postPlaytime(first, `a${i}`, i),
+      postPlaytime(second, `b${i}`, i)
+    ])
+    for (const reply of replies) {
+      assert.equal(reply.status, 200)
+      await reply.json()
+    }
+    expected[`a${i}`] = { totalPlayed: i }
+    expected[`b${i}`] = { totalPlayed: i }
+  }
+  const saved = await readFile(
+    path.join(first.dataDir, 'metadata.json'),
+    'utf8'
+  )
+  assert.deepEqual(JSON.parse(saved).playtime, expected)
+})
+
+test('metadata POST preserves damaged files and recovers after repair', async (t) => {
+  const ctx = await startTestServer()
+  t.after(ctx.close)
+  const file = path.join(ctx.dataDir, 'metadata.json')
+  for (const damaged of ['{"playtime":', '[]', '{"playtime":false}']) {
+    await writeFile(file, damaged)
+    const reply = await postPlaytime(ctx, 'new', 2)
+    assert.equal(reply.status, 500)
+    assert.equal(await readFile(file, 'utf8'), damaged)
+  }
+
+  const repaired = JSON.stringify({ playtime: { old: { totalPlayed: 1 } } })
+  await writeFile(file, repaired)
+  // A hard link keeps the old bytes only if publication replaces the file.
+  const previous = path.join(ctx.dataDir, 'previous.json')
+  await link(file, previous)
+  const reply = await postPlaytime(ctx, 'new', 2)
+  assert.equal(reply.status, 200)
+  assert.equal(await readFile(previous, 'utf8'), repaired)
+  assert.deepEqual((await reply.json()).playtime, {
+    old: { totalPlayed: 1 },
+    new: { totalPlayed: 2 }
+  })
 })
 
 test('metadata is gzipped only for clients that accept it', async () => {

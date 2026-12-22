@@ -1,3 +1,4 @@
+import dotProp from 'dot-prop'
 import { existsSync } from 'graceful-fs'
 import { access, readdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -1299,34 +1300,39 @@ async function syncShorekeeperMetadataNow(
   }
 
   if (merged.playtime) {
-    for (const [appName, pt] of Object.entries(merged.playtime)) {
+    // Read a fresh electron-store snapshot after the POST. Use the same
+    // dotted paths as store.set, including escaped dots in game IDs.
+    const latest = tsStore.raw_store
+    const before = JSON.stringify(latest)
+    const apply = (
+      appName: string,
+      pt: ShorekeeperMetadataPayload['playtime'][string],
+      alias: boolean
+    ) => {
       if (pt.firstPlayed) {
-        tsStore.set(`${appName}.firstPlayed`, pt.firstPlayed)
+        dotProp.set(latest, `${appName}.firstPlayed`, pt.firstPlayed)
       }
       if (pt.lastPlayed) {
-        tsStore.set(`${appName}.lastPlayed`, pt.lastPlayed)
+        dotProp.set(latest, `${appName}.lastPlayed`, pt.lastPlayed)
       }
       if (typeof pt.totalPlayed === 'number') {
-        tsStore.set(`${appName}.totalPlayed`, pt.totalPlayed)
+        const key = `${appName}.totalPlayed`
+        const total = alias
+          ? Math.max(dotProp.get(latest, key, 0), pt.totalPlayed)
+          : pt.totalPlayed
+        dotProp.set(latest, key, total)
       }
+    }
+
+    for (const [appName, pt] of Object.entries(merged.playtime)) {
+      apply(appName, pt, false)
     }
     for (const { localAppName, skId } of aliasedPairs) {
       const skPt = merged.playtime[skId]
-      if (!skPt) continue
-      if (skPt.firstPlayed) {
-        tsStore.set(`${localAppName}.firstPlayed`, skPt.firstPlayed)
-      }
-      if (skPt.lastPlayed) {
-        tsStore.set(`${localAppName}.lastPlayed`, skPt.lastPlayed)
-      }
-      if (typeof skPt.totalPlayed === 'number') {
-        const currentTotal = tsStore.get(`${localAppName}.totalPlayed`, 0)
-        tsStore.set(
-          `${localAppName}.totalPlayed`,
-          Math.max(currentTotal, skPt.totalPlayed)
-        )
-      }
+      if (skPt) apply(localAppName, skPt, true)
     }
+    // Aliases can undo earlier changes. Compare only the final result.
+    if (JSON.stringify(latest) !== before) tsStore.replace(latest)
   }
 
   if (Array.isArray(merged.readingSessions)) {

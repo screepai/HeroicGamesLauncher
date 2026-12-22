@@ -1701,6 +1701,59 @@ export async function ensureToken(dataDir, providedToken) {
   return generated
 }
 
+function createWriteQueue() {
+  const pending = new Map()
+  return async (key, write) => {
+    const previous = pending.get(key) ?? Promise.resolve()
+    const next = previous.then(write, write)
+    pending.set(key, next)
+    try {
+      return await next
+    } finally {
+      if (pending.get(key) === next) pending.delete(key)
+    }
+  }
+}
+
+// Server instances in this process may share the same data directory.
+const serializeMetadataWrite = createWriteQueue()
+
+async function readMetadataForUpdate(file) {
+  let current
+  try {
+    current = JSON.parse(await readFile(file, 'utf8'))
+  } catch (error) {
+    if (error.code === 'ENOENT') return {}
+    throw new Error('Cannot read metadata.json', { cause: error })
+  }
+
+  // Older files may omit fields. Never merge over a damaged collection.
+  const maps = [
+    'vndbMatches',
+    'gameOverrides',
+    'playtime',
+    'customCategories',
+    'categoryMembership',
+    'categoryTombstones',
+    'favouritesMembership',
+    'hiddenMembership'
+  ]
+  const lists = [
+    'readingSessions',
+    'customCategoriesOrder',
+    'favourites',
+    'hidden'
+  ]
+  if (
+    !isPlainObject(current) ||
+    maps.some((key) => key in current && !isPlainObject(current[key])) ||
+    lists.some((key) => key in current && !Array.isArray(current[key]))
+  ) {
+    throw new Error('Invalid metadata.json')
+  }
+  return current
+}
+
 export function createShorekeeperServer(options) {
   const libraryDir = path.resolve(options.libraryDir)
   const dataDir = path.resolve(options.dataDir)
@@ -1727,29 +1780,10 @@ export function createShorekeeperServer(options) {
 
   const metadataPath = path.join(dataDir, 'metadata.json')
   const savesDir = path.join(dataDir, 'saves')
-  const saveWriteQueues = new Map()
+  const serializeSaveWrite = createWriteQueue()
   const screenshotsDir = path.join(dataDir, 'screenshots')
   const screenshotsIndexPath = path.join(screenshotsDir, 'index.json')
   const backupsDir = path.join(dataDir, 'backups')
-
-  function serializeSaveWrite(appKey, fn) {
-    const prev = saveWriteQueues.get(appKey) || Promise.resolve()
-    const next = prev.then(fn, fn)
-    const cleanup = next.then(
-      () => {
-        if (saveWriteQueues.get(appKey) === cleanup) {
-          saveWriteQueues.delete(appKey)
-        }
-      },
-      () => {
-        if (saveWriteQueues.get(appKey) === cleanup) {
-          saveWriteQueues.delete(appKey)
-        }
-      }
-    )
-    saveWriteQueues.set(appKey, cleanup)
-    return next
-  }
 
   async function receiveTempSaveZip(
     req,
@@ -1787,7 +1821,7 @@ export function createShorekeeperServer(options) {
     }
   }
 
-  async function writeSaveJsonAtomic(targetPath, payload) {
+  async function writeJsonAtomic(targetPath, payload) {
     const tempPath = path.join(
       path.dirname(targetPath),
       `.${path.basename(targetPath)}.${randomUUID()}.tmp`
@@ -2331,11 +2365,14 @@ export function createShorekeeperServer(options) {
       if (pathname === '/api/metadata' && method === 'POST') {
         const body = await readBodyBuffer(req, 32 * 1024 * 1024)
         const incoming = JSON.parse(body.toString('utf8'))
-        const current = await readJsonFile(metadataPath, {})
-        const merged = mergeMetadataPayload(current, incoming, deviceName)
-        await mkdir(dataDir, { recursive: true })
-        await writeFile(metadataPath, JSON.stringify(merged, null, 2), 'utf8')
-        events.changed()
+        const merged = await serializeMetadataWrite(metadataPath, async () => {
+          const current = await readMetadataForUpdate(metadataPath)
+          const updated = mergeMetadataPayload(current, incoming, deviceName)
+          await mkdir(dataDir, { recursive: true })
+          await writeJsonAtomic(metadataPath, updated)
+          events.changed()
+          return updated
+        })
         return await sendCompressedJson(req, res, 200, merged)
       }
 
@@ -2464,7 +2501,7 @@ export function createShorekeeperServer(options) {
 
               await rename(tempZip, zipFile)
               tempZipMoved = true
-              await writeSaveJsonAtomic(metaFile, nextMeta)
+              await writeJsonAtomic(metaFile, nextMeta)
 
               if (keptOldCopy) {
                 const historyEntries = (
