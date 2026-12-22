@@ -247,6 +247,42 @@ test('catalog totals match the ordered manifest across batches and folders', asy
   }
 })
 
+test('metadata is gzipped only for clients that accept it', async () => {
+  const ctx = await startTestServer()
+  const request = async (acceptEncoding, init = {}) => {
+    const res = await fetch(`${ctx.baseUrl}/api/metadata`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${ctx.token}`,
+        'Accept-Encoding': acceptEncoding
+      }
+    })
+    return {
+      encoding: res.headers.get('content-encoding'),
+      body: await res.json()
+    }
+  }
+  try {
+    const payload = { playtime: { clannad: { totalPlayed: 120 } } }
+    const posted = await request('gzip, deflate', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    })
+    assert.equal(posted.encoding, 'gzip')
+    const zipped = await request('gzip, deflate')
+    assert.equal(zipped.encoding, 'gzip')
+    for (const refused of ['identity', 'gzip;q=0, identity']) {
+      const plain = await request(refused)
+      assert.equal(plain.encoding, null)
+      assert.deepEqual(plain.body, zipped.body)
+    }
+    assert.equal(zipped.body.playtime.clannad.totalPlayed, 120)
+    assert.deepEqual(posted.body, zipped.body)
+  } finally {
+    await ctx.close()
+  }
+})
+
 test('metadata merge, save 409 conflict + force, and screenshot upload/download', async () => {
   const ctx = await startTestServer()
   const headers = {

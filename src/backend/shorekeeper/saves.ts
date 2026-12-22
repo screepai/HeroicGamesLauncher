@@ -636,19 +636,31 @@ async function collectFilesSorted(
   return files.sort()
 }
 
-export async function hashSaveFolder(folderPath: string): Promise<string> {
-  const files = (await collectFilesSorted(folderPath)).sort((a, b) => {
+// Saves often sit on the NAS share, where every read waits for the network.
+const SAVE_READ_CONCURRENCY = 8
+
+export async function hashSaveFolder(
+  folderPath: string,
+  knownFiles?: string[]
+): Promise<string> {
+  const files = [
+    ...(knownFiles ?? (await collectFilesSorted(folderPath)))
+  ].sort((a, b) => {
     const left = relative(folderPath, a).split(sep).join('/')
     const right = relative(folderPath, b).split(sep).join('/')
     return left < right ? -1 : left > right ? 1 : 0
   })
   const hash = createHash('sha256')
-  for (const file of files) {
-    const rel = relative(folderPath, file).split(sep).join('/')
-    hash.update(rel)
-    hash.update('\0')
-    hash.update(await readFile(file))
-    hash.update('\0')
+  for (let i = 0; i < files.length; i += SAVE_READ_CONCURRENCY) {
+    const batch = files.slice(i, i + SAVE_READ_CONCURRENCY)
+    const contents = await Promise.all(batch.map((file) => readFile(file)))
+    batch.forEach((file, index) => {
+      const rel = relative(folderPath, file).split(sep).join('/')
+      hash.update(rel)
+      hash.update('\0')
+      hash.update(contents[index])
+      hash.update('\0')
+    })
   }
   return hash.digest('hex')
 }
@@ -815,7 +827,7 @@ export async function syncShorekeeperSaves(
     const folderId = await getFolderId(resolvedSaveDir)
     const localFiles = await collectFilesSorted(resolvedSaveDir)
     const localEmpty = localFiles.length === 0
-    const localHash = await hashSaveFolder(resolvedSaveDir)
+    const localHash = await hashSaveFolder(resolvedSaveDir, localFiles)
     const syncedState = await readSyncedState()
     const prev = syncedState[remoteSaveId] ?? syncedState[appName]
     const folderIdentityChanged = Boolean(

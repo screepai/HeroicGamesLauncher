@@ -224,6 +224,22 @@ describe('Shorekeeper save sync safety', () => {
     await rm(tmpRoot, { recursive: true, force: true })
   })
 
+  it('hashes in path order when files are read in several batches', async () => {
+    const folder = join(tmpRoot, 'many-saves')
+    await mkdir(folder)
+    const expected = createHash('sha256')
+    const files: string[] = []
+    for (let i = 10; i < 30; i++) {
+      const name = `slot${i}.dat`
+      files.push(join(folder, name))
+      await writeFile(join(folder, name), `SAVE ${i}`)
+      expected.update(name).update('\0').update(`SAVE ${i}`).update('\0')
+    }
+    const digest = expected.digest('hex')
+    expect(await hashSaveFolder(folder)).toBe(digest)
+    expect(await hashSaveFolder(folder, files.reverse())).toBe(digest)
+  })
+
   it('hashes Windows paths in normalized relative order, matching ZIP entry order', async () => {
     // Linux filenames emulate the Windows separator while retaining real file I/O.
     const folder = join(tmpRoot, 'windows-order')

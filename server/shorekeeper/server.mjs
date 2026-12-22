@@ -23,6 +23,8 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { promisify } from 'node:util'
+import { gzip } from 'node:zlib'
 import {
   checkRarDecoder,
   clearDirectoryContents,
@@ -1205,6 +1207,24 @@ function sendJson(res, statusCode, payload) {
   res.end(body)
 }
 
+const gzipAsync = promisify(gzip)
+
+// Metadata runs to several MB of repetitive JSON, which is slow to pull on
+// devices away from home. fetch() asks for gzip and unpacks it by itself.
+async function sendCompressedJson(req, res, statusCode, payload) {
+  const accepted = String(req.headers['accept-encoding'] || '')
+  if (!/\bgzip\b(?!\s*;\s*q=0(?:\.0*)?\s*(?:,|$))/i.test(accepted))
+    return sendJson(res, statusCode, payload)
+  const body = await gzipAsync(JSON.stringify(payload))
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Encoding': 'gzip',
+    'Content-Length': body.length,
+    Vary: 'Accept-Encoding'
+  })
+  res.end(body)
+}
+
 function tokensEqual(a, b) {
   const bufA = Buffer.from(a)
   const bufB = Buffer.from(b)
@@ -2305,7 +2325,7 @@ export function createShorekeeperServer(options) {
           categoryMembership: {},
           categoryTombstones: {}
         })
-        return sendJson(res, 200, meta)
+        return await sendCompressedJson(req, res, 200, meta)
       }
 
       if (pathname === '/api/metadata' && method === 'POST') {
@@ -2316,7 +2336,7 @@ export function createShorekeeperServer(options) {
         await mkdir(dataDir, { recursive: true })
         await writeFile(metadataPath, JSON.stringify(merged, null, 2), 'utf8')
         events.changed()
-        return sendJson(res, 200, merged)
+        return await sendCompressedJson(req, res, 200, merged)
       }
 
       const saveMetaMatch = pathname.match(/^\/api\/saves\/([^/]+)\/meta$/)
