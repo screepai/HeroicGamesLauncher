@@ -27,7 +27,7 @@ On first run, if `SHOREKEEPER_TOKEN` is not set, a random 48-character bearer to
 | `SHOREKEEPER_AUTO_EXTRACT`      | off             | `1` extracts uploaded archives when `?extract` is omitted |
 | `SHOREKEEPER_ARCHIVE_PASSWORDS` | empty           | Passwords tried on archives extracted automatically       |
 
-Without `SHOREKEEPER_TOKEN`, the generated token is also printed to the log on every start, so treat the log as private.
+The token is never written to the log. Without `SHOREKEEPER_TOKEN`, the log only shows where `token.txt` is.
 
 ## Live library updates
 

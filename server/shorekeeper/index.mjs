@@ -39,6 +39,5 @@ server.listen(port, bind, () => {
     console.log(
       `[Shorekeeper] Bearer token saved to ${path.join(dataDir, 'token.txt')}`
     )
-    console.log(`[Shorekeeper] Token: ${token}`)
   }
 })
