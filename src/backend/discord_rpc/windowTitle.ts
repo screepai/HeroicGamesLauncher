@@ -292,11 +292,8 @@ const WINDOWS_GAME_TITLE_SCRIPT = [
 async function getWindowsGameWindowTitle(
   installDir: string
 ): Promise<string | null> {
-  const normalizedDir = installDir
-    .trim()
-    .replace(/\//g, '\\')
-    .replace(/\\+$/, '')
-  if (!normalizedDir) {
+  const dirPrefix = toWindowsDirPrefix(installDir)
+  if (!dirPrefix) {
     return null
   }
 
@@ -313,7 +310,7 @@ async function getWindowsGameWindowTitle(
     5000,
     {
       ...process.env,
-      HEROIC_RPC_GAME_DIR: `${normalizedDir}\\`
+      HEROIC_RPC_GAME_DIR: dirPrefix
     }
   )
 }
@@ -492,19 +489,31 @@ const WINDOWS_FOREGROUND_INFO_SCRIPT = [
   '}',
   '"@',
   '$h = [HeroicFgWin]::GetForegroundWindow()',
-  'if ($h -eq [IntPtr]::Zero) { Write-Output "NONE"; exit 0 }',
   '[uint32]$p = 0',
   '[void][HeroicFgWin]::GetWindowThreadProcessId($h, [ref]$p)',
   '$path = ""',
   'if ($p -gt 0) { try { $path = (Get-Process -Id $p -ErrorAction Stop).Path } catch {} }',
   '$sb = New-Object System.Text.StringBuilder 512',
   '[void][HeroicFgWin]::GetWindowText($h, $sb, $sb.Capacity)',
-  'Write-Output ("OK`t" + $path + "`t" + $sb.ToString())'
+  '$dir = $env:HEROIC_GAME_DIR',
+  '$known = 0',
+  // Only search for the game's window when it isn't the active one
+  'if ($dir -and -not ($path -and $path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase))) {',
+  '  $g = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1',
+  '  if ($g) { $known = 1 }',
+  '}',
+  'Write-Output ("OK`t" + $path + "`t" + $known + "`t" + $sb.ToString())'
 ].join('\n')
+
+function toWindowsDirPrefix(installDir: string): string {
+  const dir = installDir.trim().replace(/\//g, '\\').replace(/\\+$/, '')
+  return dir && `${dir}\\`
+}
 
 async function getWindowsGameWindowFocused(
   options: GameWindowFocusOptions
 ): Promise<boolean | null> {
+  const installDir = options.installDir?.trim() || ''
   const output = await runQuiet(
     'powershell',
     [
@@ -515,23 +524,16 @@ async function getWindowsGameWindowFocused(
       '-Command',
       WINDOWS_FOREGROUND_INFO_SCRIPT
     ],
-    3500
+    5000,
+    { ...process.env, HEROIC_GAME_DIR: toWindowsDirPrefix(installDir) }
   )
-  if (!output) {
+  // Active window's executable (empty if unreadable, e.g. it runs as
+  // administrator), whether the game has a window elsewhere, and the title
+  const [status, exePath, gameWindowKnown, ...title] = output?.split('\t') ?? []
+  if (status !== 'OK') {
     return null
   }
-  if (output === 'NONE') {
-    return false
-  }
-  if (!output.startsWith('OK\t')) {
-    return null
-  }
-  const rest = output.slice(3)
-  const sep = rest.indexOf('\t')
-  const exePath = sep >= 0 ? rest.slice(0, sep) : rest
-  const title = sep >= 0 ? rest.slice(sep + 1) : ''
 
-  const installDir = options.installDir?.trim() || ''
   if (
     exePath &&
     installDir &&
@@ -539,7 +541,13 @@ async function getWindowsGameWindowFocused(
   ) {
     return true
   }
-  return titleMatchesKnownTitles(title, options.knownTitles)
+  // Same rule as on Linux: only a known game window can be unfocused
+  if (gameWindowKnown === '1') {
+    return false
+  }
+  return titleMatchesKnownTitles(title.join('\t'), options.knownTitles)
+    ? true
+    : null
 }
 
 /**
