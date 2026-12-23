@@ -631,6 +631,40 @@ test('archive upload streaming, server-side extraction, unwrap, and archive clea
   }
 })
 
+test('backup changes are pushed to connected clients', async () => {
+  const ctx = await startTestServer()
+  const headers = { Authorization: `Bearer ${ctx.token}` }
+  const url = `${ctx.baseUrl}/api/backups/heroic-kagari.zip`
+  const controller = new AbortController()
+  try {
+    const stream = await fetch(`${ctx.baseUrl}/api/catalog/events`, {
+      headers,
+      signal: controller.signal
+    })
+    const reader = stream.body.getReader()
+    const decoder = new TextDecoder()
+    let seen = ''
+    const waitForBackups = async (count) => {
+      while (seen.split('event: backups\n').length - 1 < count) {
+        const { value, done } = await reader.read()
+        if (done) throw new Error('stream ended')
+        seen += decoder.decode(value, { stream: true })
+      }
+    }
+    // Sent on connection too, for changes made while disconnected
+    await waitForBackups(1)
+    const put = await fetch(url, { method: 'PUT', headers, body: 'PK' })
+    assert.equal(put.status, 201)
+    await waitForBackups(2)
+    const removed = await fetch(url, { method: 'DELETE', headers })
+    assert.equal(removed.status, 200)
+    await waitForBackups(3)
+  } finally {
+    controller.abort()
+    await ctx.close()
+  }
+})
+
 test('config backup upload, list, download, delete, and filename validation', async () => {
   const ctx = await startTestServer()
   const headers = {

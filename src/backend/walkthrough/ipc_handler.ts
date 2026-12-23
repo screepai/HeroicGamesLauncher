@@ -15,6 +15,7 @@ import {
   setWalkthroughStepChecked,
   translateWalkthrough
 } from '.'
+import { watchWalkthroughProgress } from './progressWatch'
 
 addHandler(
   'walkthrough.findForGame',
@@ -56,6 +57,12 @@ addHandler(
   'walkthrough.getProgress',
   (_event, appName: string, runner: Runner, url: string) =>
     getWalkthroughProgress(appName, runner, url)
+)
+
+addHandler(
+  'walkthrough.watchProgress',
+  (event, appName: string, runner: Runner, url: string | null) =>
+    watchWalkthroughProgress(event.sender, appName, runner, url)
 )
 
 addHandler(

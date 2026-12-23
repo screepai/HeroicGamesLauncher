@@ -41,6 +41,7 @@ import {
 import {
   detectVnSaveFolder,
   getSafetyBackupDir,
+  recheckSaveConflict,
   syncShorekeeperSaves
 } from './saves'
 import {
@@ -90,9 +91,9 @@ addHandler('shorekeeper.syncSaves', async (_event, args) =>
 )
 
 // One conditional read per batch, even if a catalog event arrived first.
-addHandler('shorekeeper.refreshReviewedFolders', () =>
-  refreshLiveCatalog(AbortSignal.timeout(30000))
-)
+addHandler('shorekeeper.refreshReviewedFolders', async () => {
+  await refreshLiveCatalog(AbortSignal.timeout(30000))
+})
 addHandler('shorekeeper.finishFolderReview', async (_event, args) =>
   finishFolderReview(args)
 )
@@ -269,9 +270,15 @@ addHandler('shorekeeper.deleteBackup', async (_event, fileName) =>
   deleteShorekeeperBackup(fileName)
 )
 
-addHandler('shorekeeper.getGameStatus', async (_event, appName: string) =>
-  getShorekeeperGameStatus(appName)
-)
+addHandler('shorekeeper.getGameStatus', async (_event, appName: string) => {
+  const status = await getShorekeeperGameStatus(appName)
+  if (status.savesInSync === false) {
+    void recheckSaveConflict(appName).then((resolved) => {
+      if (resolved) sendFrontendMessage('shorekeeperSaveStatusChanged', appName)
+    })
+  }
+  return status
+})
 
 addHandler('shorekeeper.getOffloadCandidates', async () =>
   getOffloadCandidates()

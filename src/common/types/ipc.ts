@@ -983,6 +983,12 @@ interface AsyncIPCFunctions {
     runner: Runner,
     url: string
   ) => Promise<WalkthroughProgress>
+  /** Reports changes made elsewhere until called again; a null URL stops. */
+  'walkthrough.watchProgress': (
+    appName: string,
+    runner: Runner,
+    url: string | null
+  ) => void
   'walkthrough.setStepChecked': (
     appName: string,
     runner: Runner,
@@ -1095,6 +1101,12 @@ interface FrontendMessages {
   'shorekeeper.offloadProgress': (progress: ShorekeeperOffloadProgress) => void
   'gameFiles.progress': (progress: GameFilesProgress) => void
   'walkthrough.liveRouteChanged': (route: WalkthroughLiveRoute | null) => void
+  'walkthrough.progressChanged': (change: {
+    appName: string
+    runner: Runner
+    url: string
+    progress: WalkthroughProgress
+  }) => void
   'localeEmulator.progress': (progress: LocaleEmulatorProgress) => void
   gameStatusUpdate: (status: GameStatus) => void
   'vnCompatibility.codecProgress': (
@@ -1179,6 +1191,12 @@ interface FrontendMessages {
   }) => void
   screenshotCaptured: (screenshot: CapturedScreenshot) => void
   shorekeeperTransferProgress: (progress: ShorekeeperTransferProgress) => void
+  /** Library or metadata changes from the server have been applied. */
+  shorekeeperCatalogChanged: () => void
+  shorekeeperBackupsChanged: () => void
+  shorekeeperSaveStatusChanged: (appName: string) => void
+  /** Play sessions arrived from another device. */
+  readingSessionsChanged: () => void
   activeReadingSessionChanged: (
     session: ActiveReadingSessionState | null
   ) => void

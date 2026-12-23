@@ -40,6 +40,7 @@ import fallbackImage from 'frontend/assets/heroic_card.jpg'
 import {
   OFFLOAD_STEPS,
   getDefaultOffloadSelection,
+  keepOffloadSelection,
   getOffloadStepIndex,
   resultToStatus,
   sumSelectedBytes,
@@ -190,6 +191,40 @@ export default function OffloadDialog({ onClose }: Props) {
   useEffect(() => {
     void loadCandidates()
   }, [loadCandidates])
+
+  // While the user is still choosing, follow library, metadata and play
+  // changes. A list that arrives after the move started is dropped.
+  const choosing = phase === 'select'
+  const knownLibrary = useRef(sideloadedLibrary)
+  useEffect(() => {
+    if (!choosing) return
+    let latest = 0
+    const reload = async () => {
+      const id = ++latest
+      try {
+        const list = await window.api.shorekeeper.getOffloadCandidates()
+        if (id !== latest) return
+        setCandidates(list)
+        setSelected((prev) => keepOffloadSelection(prev, list))
+      } catch {
+        // Keep the list on screen
+      }
+    }
+    if (knownLibrary.current !== sideloadedLibrary) {
+      knownLibrary.current = sideloadedLibrary
+      void reload()
+    }
+    const unsubscribe = [
+      window.api.shorekeeper.onCatalogChanged(() => void reload()),
+      window.api.readingLog.onActiveSessionChanged((_event, session) => {
+        if (!session) void reload()
+      })
+    ]
+    return () => {
+      latest = -1
+      unsubscribe.forEach((stop) => stop())
+    }
+  }, [choosing, sideloadedLibrary])
 
   const dateFormatter = useMemo(
     () => new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }),

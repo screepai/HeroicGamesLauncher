@@ -223,7 +223,7 @@ export function clearShorekeeperMetadataCache(): void {
   }
 }
 
-async function getCachedShorekeeperMetadata(
+export async function getCachedShorekeeperMetadata(
   override?: ShorekeeperConnectionOverride
 ): Promise<ShorekeeperMetadataPayload | null> {
   const cfg = getShorekeeperConfig()
@@ -751,23 +751,24 @@ function liveCatalogKey() {
   ])
 }
 
+/** Resolves true when the server had something new. */
 export function refreshLiveCatalog(signal: AbortSignal) {
   return queueCatalog(() => readLiveCatalog(signal))
 }
 
-async function readLiveCatalog(signal: AbortSignal) {
+async function readLiveCatalog(signal: AbortSignal): Promise<boolean> {
   signal.throwIfAborted()
   const key = liveCatalogKey()
   if (!key) {
     liveCatalog = undefined
-    return
+    return false
   }
   const etag = liveCatalog?.key === key ? liveCatalog.etag : undefined
   const response = await shorekeeperFetch('/api/catalog?live=1', {
     signal,
     headers: etag ? { 'If-None-Match': etag } : {}
   })
-  if (response.status === 304) return
+  if (response.status === 304) return false
   if (!response.ok) {
     await response.body?.cancel()
     throw new Error(`Shorekeeper HTTP ${response.status}`)
@@ -783,16 +784,17 @@ async function readLiveCatalog(signal: AbortSignal) {
     signal.throwIfAborted()
     return key === liveCatalogKey()
   }
-  if (!current()) return
+  if (!current()) return false
   await applyCatalog(items, current, true)
-  if (current()) {
-    applyLiveCategories(catalog)
-    if (catalog.metadataUpdatedAt) {
-      await pullAndApplyLiveMetadata(catalog.metadataUpdatedAt, current)
-    }
-    const next = response.headers.get('etag')
-    liveCatalog = next ? { key, etag: next } : undefined
+  if (!current()) return false
+  applyLiveCategories(catalog)
+  if (catalog.metadataUpdatedAt) {
+    await pullAndApplyLiveMetadata(catalog.metadataUpdatedAt, current)
+    if (!current()) return false
   }
+  const next = response.headers.get('etag')
+  liveCatalog = next ? { key, etag: next } : undefined
+  return true
 }
 
 export function syncShorekeeperCatalog(

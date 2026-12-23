@@ -109,6 +109,21 @@ export default function ImportExportSettings() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shorekeeperEnabled])
 
+  // Backups added or deleted from another device
+  useEffect(() => {
+    if (!shorekeeperEnabled) return
+    let latest = 0
+    return window.api.shorekeeper.onBackupsChanged(() => {
+      const id = ++latest
+      window.api.shorekeeper
+        .listBackups()
+        .then((items) => {
+          if (id === latest) setSkBackups(items)
+        })
+        .catch(() => null)
+    })
+  }, [shorekeeperEnabled])
+
   async function refreshShorekeeperBackups() {
     if (!window.api?.shorekeeper?.listBackups) return
     setSkLoading(true)

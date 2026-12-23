@@ -120,6 +120,7 @@ import {
   forgetSaveSyncState,
   getSaveFolderInfo,
   hashSaveFolder,
+  recheckSaveConflict,
   syncShorekeeperSaves
 } from '../saves'
 
@@ -793,6 +794,53 @@ describe('Shorekeeper save sync safety', () => {
 
     const configFiles = await readdir(mockAppFolder)
     expect(configFiles.filter((f) => f.includes('.tmp'))).toEqual([])
+  })
+
+  it('clears a recorded conflict once both copies match, without touching them', async () => {
+    const gameRoot = join(tmpRoot, 'games', 'Shared')
+    const saveDir = join(gameRoot, 'savedata')
+    await mkdir(saveDir, { recursive: true })
+    await writeFile(join(saveDir, 'slot1.dat'), 'FROM-THE-NAS', 'utf8')
+    mockGames = [makeGame('shared', 'Shared', gameRoot, 'sk-shared')]
+    const statePath = join(mockAppFolder, 'shorekeeper_save_state.json')
+    const conflict = { remoteHash: '', localHash: '', inSync: false }
+    await writeFile(statePath, JSON.stringify({ 'sk-shared': conflict }))
+
+    // Still different: stays a conflict, and is not downloaded again
+    const older = makeZip({ 'slot1.dat': 'OLDER' })
+    mockFetchSaveMeta.mockResolvedValue(makeRemoteMeta('sk-shared', older))
+    mockDownloadSaveZip.mockResolvedValue(older)
+    expect(
+      await Promise.all([
+        recheckSaveConflict('shared'),
+        recheckSaveConflict('sk-shared')
+      ])
+    ).toEqual([false, false])
+    expect(await recheckSaveConflict('shared')).toBe(false)
+    expect(mockDownloadSaveZip).toHaveBeenCalledTimes(1)
+    expect((await readStateFile())['sk-shared']).toEqual(conflict)
+
+    // The other PC uploaded this folder
+    const same = makeZip({ 'slot1.dat': 'FROM-THE-NAS' })
+    const meta = makeRemoteMeta('sk-shared', same)
+    mockFetchSaveMeta.mockResolvedValue(meta)
+    mockDownloadSaveZip.mockResolvedValue(same)
+    // Newer saves may still be on their way from the smart drive
+    mockSavesOnNas = false
+    expect(await recheckSaveConflict('shared')).toBe(false)
+    expect((await readStateFile())['sk-shared']).toEqual(conflict)
+    mockSavesOnNas = true
+    expect(await recheckSaveConflict('shared')).toBe(true)
+    expect((await readStateFile())['sk-shared']).toMatchObject({
+      inSync: true,
+      remoteHash: meta.hash,
+      syncedAt: meta.updatedAt
+    })
+    expect(await readFile(join(saveDir, 'slot1.dat'), 'utf8')).toBe(
+      'FROM-THE-NAS'
+    )
+    expect(mockUploadSaveZip).not.toHaveBeenCalled()
+    expect(await recheckSaveConflict('shared')).toBe(false)
   })
 
   it('item 8: forgetSaveSyncState removes specified entries through the serialized queue', async () => {

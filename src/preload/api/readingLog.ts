@@ -8,5 +8,6 @@ export const readingLog = {
   getActiveSession: makeHandlerInvoker('readingLog.getActiveSession'),
   togglePause: makeHandlerInvoker('readingLog.togglePause'),
   setPaused: makeHandlerInvoker('readingLog.setPaused'),
-  onActiveSessionChanged: frontendListenerSlot('activeReadingSessionChanged')
+  onActiveSessionChanged: frontendListenerSlot('activeReadingSessionChanged'),
+  onSessionsChanged: frontendListenerSlot('readingSessionsChanged')
 }

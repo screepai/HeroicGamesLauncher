@@ -498,6 +498,27 @@ describe('Shorekeeper hybrid client + daemon integration', () => {
       )
       await waitForCount(1)
       expect(mockGames[0].title).toBe('White Album 2')
+
+      const announced = async (message: string) => {
+        const deadline = Date.now() + 4000
+        const sent = () =>
+          jest
+            .mocked(sendFrontendMessage)
+            .mock.calls.some(([name]) => name === message)
+        while (!sent() && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 25))
+        }
+        return sent()
+      }
+      expect(await announced('shorekeeperCatalogChanged')).toBe(true)
+      expect(await announced('shorekeeperBackupsChanged')).toBe(true)
+      jest.mocked(sendFrontendMessage).mockClear()
+      await fetch(`${mockServerUrl}/api/backups/other-device.zip`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${mockToken}` },
+        body: 'PK'
+      })
+      expect(await announced('shorekeeperBackupsChanged')).toBe(true)
     } finally {
       controller.abort()
     }

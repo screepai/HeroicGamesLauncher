@@ -36,7 +36,8 @@ Shorekeeper sends a `catalog` event on connect, on top-level library changes,
 after server file operations and when the launcher list or metadata changes.
 Clients fetch `GET /api/catalog?live=1` with the previous ETag and refresh
 the open library. Pending local category edits wait for a full sync. Save
-files and screenshots are never transferred by this stream.
+files and screenshots are never transferred by this stream. A `backups` event
+follows each uploaded or deleted settings backup.
 
 Allow long-lived HTTP responses through any reverse proxy and disable
 response buffering for the event stream. When copying games directly, move

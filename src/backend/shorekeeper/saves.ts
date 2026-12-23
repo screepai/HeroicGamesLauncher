@@ -377,6 +377,86 @@ export async function getRecordedSaveSyncStatus(
   }
 }
 
+const recheckedConflicts = new Map<string, string>()
+const runningRechecks = new Map<string, Promise<boolean>>()
+
+/**
+ * A recorded conflict can settle without this PC: when two PCs play from the
+ * same NAS folder, the other one uploads the saves this PC left there. Compare
+ * the two copies again and clear the conflict once they match. Never writes to
+ * either copy. Resolves true when the conflict is gone.
+ */
+export function recheckSaveConflict(appName: string): Promise<boolean> {
+  const game = sideloadLibraryStore
+    .get('games', [])
+    .find((g) => g.app_name === appName || g.shorekeeper?.id === appName)
+  const saveId = game?.shorekeeper?.id || appName
+  let running = runningRechecks.get(saveId)
+  if (!running) {
+    running = compareConflictCopies(game?.app_name ?? appName, saveId).finally(
+      () => runningRechecks.delete(saveId)
+    )
+    runningRechecks.set(saveId, running)
+  }
+  return running
+}
+
+async function compareConflictCopies(
+  appName: string,
+  saveId: string
+): Promise<boolean> {
+  try {
+    const state = await readSyncedState()
+    const stateKey = state[saveId] ? saveId : appName
+    const conflict = state[stateKey]
+    if (conflict?.inSync !== false) return false
+
+    // Newer saves may still wait in the smart drive; the folder is old then.
+    if (!(await settleSmartDrive(appName, 0))) return false
+    const { path } = await getSaveFolderInfo(appName)
+    if (!path || !existsSync(path)) return false
+    const saveDir = resolve(path)
+    const remoteMeta = await fetchShorekeeperSaveMeta(saveId)
+    if (!remoteMeta) return false
+    const localHash = await hashSaveFolder(saveDir)
+    const pair = `${remoteMeta.hash}:${localHash}`
+    if (recheckedConflicts.get(saveId) === pair) return false
+    const verified = await downloadVerifiedSaveZip(saveId, remoteMeta)
+    if (hashSaveZipEntries(verified.entries) !== localHash) {
+      recheckedConflicts.set(saveId, `${verified.remoteMeta.hash}:${localHash}`)
+      return false
+    }
+
+    const folderId = await getFolderId(saveDir)
+    return await enqueueSaveStateMutation(async () => {
+      const latest = await readSyncedState()
+      // A sync that finished meanwhile knows better.
+      if (
+        JSON.stringify(latest[saveId] ?? latest[appName]) !==
+        JSON.stringify(conflict)
+      ) {
+        return false
+      }
+      latest[stateKey] = {
+        remoteHash: verified.remoteMeta.hash,
+        localHash,
+        syncedAt: verified.remoteMeta.updatedAt || new Date().toISOString(),
+        inSync: true,
+        savePath: saveDir,
+        ...(folderId ? { folderId } : {})
+      }
+      await writeSyncedStateFileAtomic(latest)
+      return true
+    })
+  } catch (error) {
+    logInfo(
+      [`Could not recheck the save conflict of ${appName}:`, String(error)],
+      LogPrefix.Backend
+    )
+    return false
+  }
+}
+
 export async function getSaveFolderInfo(
   appName: string
 ): Promise<SaveFolderInfo> {

@@ -990,6 +990,8 @@ function createCatalogEvents(libraryDir, dataDir) {
     }
   }
   const update = 'event: catalog\ndata: {}\n\n'
+  const backupsUpdate = 'event: backups\ndata: {}\n\n'
+  const backupsChanged = () => broadcast(backupsUpdate)
   function changed() {
     if (!clients.size || pending) return
     pending = setTimeout(() => {
@@ -1042,9 +1044,10 @@ function createCatalogEvents(libraryDir, dataDir) {
       clients.delete(res)
       if (!clients.size) stop()
     })
-    res.write(update)
+    // Covers whatever changed while this client was disconnected.
+    res.write(update + backupsUpdate)
   }
-  return { subscribe, changed, stop }
+  return { subscribe, changed, backupsChanged, stop }
 }
 
 // One snapshot per server. Concurrent readers share the walk, and a write
@@ -2669,6 +2672,7 @@ export function createShorekeeperServer(options) {
             stages: stages.length > 0 ? stages : undefined
           }
           await writeFile(metaPath, JSON.stringify(record, null, 2), 'utf8')
+          events.backupsChanged()
           return sendJson(res, 201, record)
         }
 
@@ -2690,6 +2694,7 @@ export function createShorekeeperServer(options) {
           }
           await rm(zipPath, { force: true })
           await rm(metaPath, { force: true })
+          events.backupsChanged()
           return sendJson(res, 200, { ok: true, fileName })
         }
       }

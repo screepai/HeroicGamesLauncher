@@ -1,20 +1,16 @@
 import { getVndbTargetId } from 'common/discordRpc'
 import type { GameInfo } from 'common/types'
 import type { VndbUserListEntryItem } from 'common/types/readingLog'
-import type {
-  ShorekeeperCatalogItem,
-  ShorekeeperMetadataPayload
-} from 'common/types/shorekeeper'
+import type { ShorekeeperCatalogItem } from 'common/types/shorekeeper'
 import { logWarning, LogPrefix } from 'backend/logger'
 import { libraryStore as sideloadLibraryStore } from 'backend/storeManagers/sideload/electronStores'
 import { getVndbUserLists } from 'backend/vndb/userLists'
 import {
   fetchShorekeeperCatalog,
-  fetchShorekeeperMetadata,
   getShorekeeperConfig,
-  normalizeShorekeeperUrl,
   type ShorekeeperConnectionOverride
 } from './client'
+import { getCachedShorekeeperMetadata } from './sync'
 
 const VNDB_LABEL_PLAYING = 1
 const VNDB_LABEL_FINISHED = 2
@@ -30,8 +26,6 @@ const DEFAULT_VNDB_LABEL_NAMES: Record<number, string> = {
   5: 'Wishlist',
   6: 'Blacklist'
 }
-
-const METADATA_CACHE_TTL_MS = 5 * 60 * 1000
 
 export interface VndbShorekeeperCatalogSummary {
   id: string
@@ -54,39 +48,6 @@ export interface VndbShorekeeperAvailabilityItem {
 type VndbListEntryWithAltTitle = VndbUserListEntryItem & {
   alttitle?: string | null
   originalTitle?: string | null
-}
-
-interface CachedMetadataEntry {
-  cacheKey: string
-  fetchedAt: number
-  payload: ShorekeeperMetadataPayload
-}
-
-let cachedMetadata: CachedMetadataEntry | null = null
-
-export function clearVndbAvailabilityCache(): void {
-  cachedMetadata = null
-}
-
-async function getCachedMetadata(
-  override?: ShorekeeperConnectionOverride
-): Promise<ShorekeeperMetadataPayload> {
-  const cfg = getShorekeeperConfig()
-  const cacheKey = normalizeShorekeeperUrl(override?.url ?? cfg.url)
-  if (
-    cachedMetadata &&
-    cachedMetadata.cacheKey === cacheKey &&
-    Date.now() - cachedMetadata.fetchedAt < METADATA_CACHE_TTL_MS
-  ) {
-    return cachedMetadata.payload
-  }
-  const payload = await fetchShorekeeperMetadata(override)
-  cachedMetadata = {
-    cacheKey,
-    fetchedAt: Date.now(),
-    payload
-  }
-  return payload
 }
 
 export function normalizeTitleForCatalogMatch(title: string): string {
@@ -184,8 +145,10 @@ export async function getVndbListOnShorekeeper(
     const [userLists, catalog, metadata] = await Promise.all([
       getVndbUserLists(),
       fetchShorekeeperCatalog(override),
-      getCachedMetadata(override)
+      // Shared with the live sync, which keeps it current between fetches.
+      getCachedShorekeeperMetadata(override)
     ])
+    if (!metadata) throw new Error('Shorekeeper metadata is unavailable')
 
     const entries = (userLists.entries ?? []) as VndbListEntryWithAltTitle[]
     const catalogItems = catalog?.items ?? []
@@ -193,7 +156,7 @@ export async function getVndbListOnShorekeeper(
       return []
     }
 
-    const vndbMatches = metadata?.vndbMatches ?? {}
+    const vndbMatches = metadata.vndbMatches ?? {}
     const localGames = sideloadLibraryStore.get('games', [])
 
     const localByShorekeeperId = new Map<string, GameInfo>()
@@ -327,6 +290,7 @@ export async function getVndbListOnShorekeeper(
       ['Failed to check VNDB list availability on Shorekeeper:', String(error)],
       LogPrefix.Backend
     )
-    return []
+    // An empty list would read as "nothing on the server".
+    throw error
   }
 }

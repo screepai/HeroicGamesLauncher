@@ -203,6 +203,8 @@ function mockApi(found: Walkthrough | undefined, options: ApiOptions = {}) {
           })
       ),
       resetProgress: jest.fn().mockResolvedValue(emptyProgress),
+      watchProgress: jest.fn().mockResolvedValue(undefined),
+      onProgressChanged: jest.fn(() => () => undefined),
       getLiveRoute: jest.fn().mockResolvedValue(options.liveRoute ?? null),
       onLiveRouteChanged: jest.fn((listener: LiveListener) => {
         listeners.push(listener)

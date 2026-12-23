@@ -1,4 +1,4 @@
-import { useContext, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ArchiveRestore,
@@ -82,6 +82,14 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
   const [statusIsError, setStatusIsError] = useState(false)
   const [conflict, setConflict] = useState<ShorekeeperRemoteSaveMeta | null>(
     null
+  )
+
+  useEffect(
+    () =>
+      window.api.shorekeeper.onSaveStatusChanged((_event, changedApp) => {
+        if (changedApp === appName) setStatusRefresh((count) => count + 1)
+      }),
+    [appName]
   )
 
   const sk = gameInfo.shorekeeper

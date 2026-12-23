@@ -66,7 +66,8 @@ export function useWalkthroughProgress(
     window.api.walkthrough
       .getProgress(appName, runner, url)
       .then((loaded) => {
-        if (id === generation.current) setProgress(loaded)
+        if (id !== generation.current) return
+        setProgress((p) => (p && p.updatedAt > loaded.updatedAt ? p : loaded))
       })
       .catch((err: unknown) => {
         if (id !== generation.current) return
@@ -76,6 +77,31 @@ export function useWalkthroughProgress(
       })
     return () => {
       generation.current += 1
+    }
+  }, [appName, runner, url])
+
+  // Ticks made on the phone or another PC. An edit in progress here wins; its
+  // own save brings the merged result.
+  useEffect(() => {
+    if (!url) return
+    const unsubscribe = window.api.walkthrough.onProgressChanged(
+      (_event, change) => {
+        if (
+          change.appName !== appName ||
+          change.runner !== runner ||
+          change.url !== url ||
+          inFlight.current > 0
+        )
+          return
+        setProgress((p) =>
+          p && p.updatedAt >= change.progress.updatedAt ? p : change.progress
+        )
+      }
+    )
+    void window.api.walkthrough.watchProgress(appName, runner, url)
+    return () => {
+      unsubscribe()
+      void window.api.walkthrough.watchProgress(appName, runner, null)
     }
   }, [appName, runner, url])
 

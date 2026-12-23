@@ -15,6 +15,13 @@ jest.mock('../electronStore', () => ({
   }
 }))
 
+const mockSendFrontendMessage = jest.fn()
+jest.mock('backend/ipc', () => ({
+  sendFrontendMessage: (...args: unknown[]) => {
+    mockSendFrontendMessage(...args)
+  }
+}))
+
 jest.mock('backend/vndb', () => ({
   getVndbGameMatch: jest.fn(() => null)
 }))
@@ -104,6 +111,19 @@ describe('backend/reading_log/index', () => {
     ])
     expect(getReadingSessions()).toHaveLength(4)
     expect(mockStoreGet).toHaveBeenCalledTimes(4)
+  })
+
+  it('announces synced sessions only when they change the log', () => {
+    importMergedReadingSessions([
+      makeSession('s1', '2026-01-01T12:00:00.000Z', 20)
+    ])
+    expect(mockSendFrontendMessage).not.toHaveBeenCalled()
+
+    importMergedReadingSessions([makeSession('s4', '2026-02-05T12:00:00.000Z')])
+    expect(mockSendFrontendMessage).toHaveBeenCalledTimes(1)
+    expect(mockSendFrontendMessage).toHaveBeenCalledWith(
+      'readingSessionsChanged'
+    )
   })
 
   it('filters by optional { since, limit } while keeping no-arg calls backward compatible', () => {

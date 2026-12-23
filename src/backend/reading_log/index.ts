@@ -6,6 +6,7 @@ import {
   formatLocalDateKey,
   mergeReadingSessions
 } from 'common/readingStats'
+import { sendFrontendMessage } from 'backend/ipc'
 import { getVndbGameMatch } from 'backend/vndb'
 import { readingLogStore } from './electronStore'
 
@@ -131,8 +132,12 @@ export function deleteReadingSession(sessionId: string): boolean {
 export function importMergedReadingSessions(
   incoming: ReadingSession[]
 ): ReadingSession[] {
-  const merged = mergeReadingSessions(readAllReadingSessions(), incoming)
+  const current = readAllReadingSessions()
+  const merged = mergeReadingSessions(current, incoming)
+  // Every live metadata pull lands here, usually with nothing new.
+  if (JSON.stringify(merged) === JSON.stringify(current)) return merged
   readingLogStore.set('sessions', merged)
   cachedSessions = null
+  sendFrontendMessage('readingSessionsChanged')
   return merged
 }

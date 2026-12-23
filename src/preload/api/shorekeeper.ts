@@ -31,5 +31,8 @@ export const shorekeeper = {
   offloadGame: makeHandlerInvoker('shorekeeper.offloadGame'),
   onOffloadProgress: frontendListenerSlot('shorekeeper.offloadProgress'),
   getVndbListAvailability: makeHandlerInvoker('shorekeeper.getVndbListAvailability'),
-  onTransferProgress: frontendListenerSlot('shorekeeperTransferProgress')
+  onTransferProgress: frontendListenerSlot('shorekeeperTransferProgress'),
+  onCatalogChanged: frontendListenerSlot('shorekeeperCatalogChanged'),
+  onBackupsChanged: frontendListenerSlot('shorekeeperBackupsChanged'),
+  onSaveStatusChanged: frontendListenerSlot('shorekeeperSaveStatusChanged')
 }

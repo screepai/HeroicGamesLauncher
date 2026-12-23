@@ -190,6 +190,12 @@ export default function VnHub() {
     [loadReadingData]
   )
 
+  // Sessions played on another device
+  useEffect(
+    () => window.api.readingLog.onSessionsChanged(() => void loadReadingData()),
+    [loadReadingData]
+  )
+
   useEffect(
     () =>
       window.api.vndb.onMatchesChanged((_event, nextMatches) =>

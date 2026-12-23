@@ -1,6 +1,13 @@
 import './ShorekeeperInstallList.css'
 
-import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { NavLink } from 'react-router-dom'
 import type { TFunction } from 'i18next'
@@ -195,6 +202,8 @@ export default function ShorekeeperInstallList({
   const locale = getIntlLocale(i18n.language)
   const shorekeeperEnabled = useAppSetting('shorekeeperEnabled', false)
 
+  const { sideloadedLibrary } = useContext(ContextProvider)
+
   const [items, setItems] = useState<VndbShorekeeperAvailabilityItem[] | null>(
     null
   )
@@ -204,7 +213,10 @@ export default function ShorekeeperInstallList({
   const [now, setNow] = useState(() => Date.now())
   const [installedHere, setInstalledHere] = useState<Set<string>>(new Set())
 
+  const latestLoad = useRef(0)
+
   const load = useCallback(async (forceRefresh: boolean) => {
+    latestLoad.current += 1
     setRefreshing(true)
     setLoadError(false)
     try {
@@ -224,6 +236,43 @@ export default function ShorekeeperInstallList({
   useEffect(() => {
     if (shouldLoad) void load(false)
   }, [shouldLoad, load])
+
+  // Follow changes without the "Refreshing…" state, and keep the shown list
+  // if the server can't be reached.
+  const reload = useCallback(async () => {
+    const id = ++latestLoad.current
+    try {
+      const result = await window.api.shorekeeper.getVndbListAvailability(false)
+      if (id !== latestLoad.current) return
+      setItems(result)
+      setUpdatedAt(Date.now())
+      // A VN just installed from this list keeps its place
+      const installed = new Set(
+        result
+          .filter((item) => item.installedLocally)
+          .map((item) => item.vndbId)
+      )
+      setInstalledHere(
+        (prev) => new Set([...prev].filter((id) => installed.has(id)))
+      )
+      setLoadError(false)
+    } catch {
+      // The next change or the Refresh button tries again
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!shouldLoad) return
+    return window.api.shorekeeper.onCatalogChanged(() => void reload())
+  }, [shouldLoad, reload])
+
+  // Installs, removals and moves on this PC
+  const shownLibrary = useRef(sideloadedLibrary)
+  useEffect(() => {
+    if (shownLibrary.current === sideloadedLibrary) return
+    shownLibrary.current = sideloadedLibrary
+    if (shouldLoad) void reload()
+  }, [sideloadedLibrary, shouldLoad, reload])
 
   // Keep "Updated 3 min ago" honest without re-fetching.
   useEffect(() => {

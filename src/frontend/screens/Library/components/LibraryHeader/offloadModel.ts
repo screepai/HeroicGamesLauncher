@@ -30,6 +30,21 @@ export function getDefaultOffloadSelection(
   )
 }
 
+/**
+ * The user's ticks after the list changed. Newly listed VNs stay unticked, so
+ * nothing gets moved that the user did not see and choose.
+ */
+export function keepOffloadSelection(
+  selected: ReadonlySet<string>,
+  candidates: ShorekeeperOffloadCandidate[]
+): Set<string> {
+  return new Set(
+    candidates
+      .map((candidate) => candidate.appName)
+      .filter((appName) => selected.has(appName))
+  )
+}
+
 export function sumSelectedBytes(
   candidates: ShorekeeperOffloadCandidate[],
   selected: ReadonlySet<string>

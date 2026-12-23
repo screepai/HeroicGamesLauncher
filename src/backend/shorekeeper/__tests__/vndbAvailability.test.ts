@@ -30,10 +30,13 @@ jest.mock('backend/vndb/userLists', () => ({
 jest.mock('../client', () => ({
   fetchShorekeeperCatalog: (override?: unknown) =>
     mockFetchShorekeeperCatalog(override),
-  fetchShorekeeperMetadata: (override?: unknown) =>
-    mockFetchShorekeeperMetadata(override),
   getShorekeeperConfig: () => mockGetShorekeeperConfig(),
   normalizeShorekeeperUrl: (rawUrl: string) => rawUrl.trim().replace(/\/+$/, '')
+}))
+
+jest.mock('../sync', () => ({
+  getCachedShorekeeperMetadata: (override?: unknown) =>
+    mockFetchShorekeeperMetadata(override)
 }))
 
 jest.mock('backend/storeManagers/sideload/electronStores', () => ({
@@ -49,10 +52,7 @@ jest.mock('backend/logger', () => ({
   LogPrefix: { Backend: 'Backend' }
 }))
 
-import {
-  clearVndbAvailabilityCache,
-  getVndbListOnShorekeeper
-} from '../vndbAvailability'
+import { getVndbListOnShorekeeper } from '../vndbAvailability'
 
 function makeCatalogItem(
   overrides: Partial<ShorekeeperCatalogItem> & { id: string; title: string }
@@ -114,7 +114,6 @@ function makeLocalGame(
 describe('getVndbListOnShorekeeper', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    clearVndbAvailabilityCache()
     mockGames = []
     mockGetShorekeeperConfig.mockReturnValue({
       enabled: true,
@@ -200,10 +199,6 @@ describe('getVndbListOnShorekeeper', () => {
         installedLocally: false
       }
     ])
-
-    // Second call reuses the cached metadata without fetching /api/metadata again
-    await getVndbListOnShorekeeper()
-    expect(mockFetchShorekeeperMetadata).toHaveBeenCalledTimes(1)
   })
 
   it('falls back to normalized title/alttitle match only when unambiguous', async () => {
@@ -446,7 +441,7 @@ describe('getVndbListOnShorekeeper', () => {
     ])
   })
 
-  it('never throws and returns [] with a logged warning on failure', async () => {
+  it('reports a failure instead of an empty list', async () => {
     mockGetVndbUserLists.mockResolvedValue({
       hasToken: true,
       labels: [],
@@ -457,9 +452,9 @@ describe('getVndbListOnShorekeeper', () => {
     )
     mockFetchShorekeeperMetadata.mockResolvedValue(makeMetadata())
 
-    const result = await getVndbListOnShorekeeper()
-
-    expect(result).toEqual([])
+    await expect(getVndbListOnShorekeeper()).rejects.toThrow(
+      'Shorekeeper unreachable'
+    )
     expect(mockLogWarning).toHaveBeenCalledTimes(1)
   })
 

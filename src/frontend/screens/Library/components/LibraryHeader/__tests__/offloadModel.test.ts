@@ -2,6 +2,7 @@ import type { ShorekeeperOffloadCandidate } from 'common/types/shorekeeper'
 import {
   getDefaultOffloadSelection,
   getOffloadStepIndex,
+  keepOffloadSelection,
   resultToStatus,
   sumSelectedBytes,
   summarizeOffload
@@ -31,6 +32,12 @@ describe('offload selection', () => {
 
   it('pre-ticks only finished VNs', () => {
     expect([...getDefaultOffloadSelection(list)]).toEqual(['a', 'c'])
+  })
+
+  it('keeps only ticks that are still listed and adds none', () => {
+    expect([...keepOffloadSelection(new Set(['a', 'gone']), list)]).toEqual([
+      'a'
+    ])
   })
 
   it('sums the selected sizes and ignores non-finite sizes', () => {

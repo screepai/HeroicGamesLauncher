@@ -126,8 +126,9 @@ export async function getWalkthroughProgress(
     return emptyProgress()
   }
 
-  const local = readLocalWalkthroughProgress(appName, runner, trimmedUrl)
   const remoteResult = await fetchProgressFromHub(appName, runner)
+  // Read last, so a tick made during the request is not lost.
+  const local = readLocalWalkthroughProgress(appName, runner, trimmedUrl)
 
   if (remoteResult.status === 'unavailable') {
     return local

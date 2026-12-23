@@ -8,9 +8,11 @@ export const walkthrough = {
   translate: makeHandlerInvoker('walkthrough.translate'),
   matchRoute: makeHandlerInvoker('walkthrough.matchRoute'),
   getProgress: makeHandlerInvoker('walkthrough.getProgress'),
+  watchProgress: makeHandlerInvoker('walkthrough.watchProgress'),
   setStepChecked: makeHandlerInvoker('walkthrough.setStepChecked'),
   setCurrentRoute: makeHandlerInvoker('walkthrough.setCurrentRoute'),
   resetProgress: makeHandlerInvoker('walkthrough.resetProgress'),
   getLiveRoute: makeHandlerInvoker('walkthrough.getLiveRoute'),
-  onLiveRouteChanged: frontendListenerSlot('walkthrough.liveRouteChanged')
+  onLiveRouteChanged: frontendListenerSlot('walkthrough.liveRouteChanged'),
+  onProgressChanged: frontendListenerSlot('walkthrough.progressChanged')
 }

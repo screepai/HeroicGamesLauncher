@@ -50,10 +50,11 @@ const gameInfo = {
 
 describe('ShorekeeperPanel', () => {
   it('shows the new sync time once a closed game has synced its saves', async () => {
-    const status: { savesSyncedAt?: string; savesInSync: null } = {
+    const status: { savesSyncedAt?: string; savesInSync: boolean | null } = {
       savesInSync: null
     }
     let changeRuntime: (payload: unknown) => void = () => undefined
+    let changeSaveStatus: (event: unknown, appName: string) => void
     Object.assign(window, {
       api: {
         gameRuntime: {
@@ -66,7 +67,11 @@ describe('ShorekeeperPanel', () => {
         shorekeeper: {
           getGameStatus: () => Promise.resolve({ ...status }),
           getSaveFolderInfo: () => Promise.resolve(null),
-          onProgress: () => () => undefined
+          onProgress: () => () => undefined,
+          onSaveStatusChanged: (listener: typeof changeSaveStatus) => {
+            changeSaveStatus = listener
+            return () => undefined
+          }
         }
       }
     })
@@ -80,5 +85,12 @@ describe('ShorekeeperPanel', () => {
     )
 
     expect(await screen.findByText(/^Saves synced/)).toBeTruthy()
+
+    // A background check cleared the sync state of this game
+    delete status.savesSyncedAt
+    await act(async () => changeSaveStatus({}, 'another'))
+    expect(screen.queryByText('Saves not synced yet')).toBeNull()
+    await act(async () => changeSaveStatus({}, 'vn-1'))
+    expect(await screen.findByText('Saves not synced yet')).toBeTruthy()
   })
 })
