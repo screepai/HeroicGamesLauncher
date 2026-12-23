@@ -27,6 +27,7 @@ interface InternalActiveSession {
   pauseReason: ReadingTimerPauseReason | null
   pausedAt: number | null
   unfocusedSince: number | null
+  unknownSince: number | null
   ignoreUnfocusUntil: number
 }
 
@@ -183,6 +184,7 @@ export function setSessionPaused(
   activeSession.pausedAt = null
   activeSession.lastResumedAt = now
   activeSession.unfocusedSince = null
+  activeSession.unknownSince = null
   if (reason === 'manual') {
     // Give the user time to switch from Heroic back into the VN window
     activeSession.ignoreUnfocusUntil = now + MANUAL_RESUME_GRACE_MS
@@ -230,6 +232,7 @@ export async function checkActiveSessionFocus(
   }
 
   const focused = await focusChecker({
+    appName: session.appName,
     installDir: session.installDir,
     knownTitles: session.knownTitles
   })
@@ -242,8 +245,16 @@ export async function checkActiveSessionFocus(
   if (focused === null) {
     // Unsupported compositor / transient probe error — do not falsely pause
     session.unfocusedSince = null
+    // ...and don't stay auto-paused once the game can't be told apart anymore
+    if (session.paused) {
+      session.unknownSince ??= now
+      if (now - session.unknownSince >= UNFOCUS_DEBOUNCE_MS) {
+        setSessionPaused(false, 'unfocused', now)
+      }
+    }
     return
   }
+  session.unknownSince = null
 
   if (focused) {
     session.unfocusedSince = null
@@ -297,6 +308,7 @@ export function startActiveSession(
     pauseReason: null,
     pausedAt: null,
     unfocusedSince: null,
+    unknownSince: null,
     ignoreUnfocusUntil: now + STARTUP_GRACE_MS
   }
 

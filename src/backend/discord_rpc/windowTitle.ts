@@ -92,29 +92,46 @@ export function processBelongsToInstallDir(
     )
 }
 
-async function pidBelongsToInstallDir(
+interface GameIdentity {
+  appName?: string | null
+  installDir?: string | null
+}
+
+/**
+ * Whether a Linux process belongs to the game. Under Proton the command line
+ * can use any drive letter (umu maps the library folder to S:) and the
+ * executable is Wine's loader, so also check the environment Heroic launched
+ * the game with and the working directory.
+ */
+async function pidBelongsToGame(
   pid: number,
-  installDir: string
+  { appName, installDir }: GameIdentity
 ): Promise<boolean> {
-  try {
-    const cmdline = await readFile(`/proc/${pid}/cmdline`, 'utf8')
-    if (processBelongsToInstallDir(cmdline, installDir)) {
-      return true
-    }
-  } catch {
-    // unreadable /proc entry
+  if (pid === process.pid) {
+    return false
   }
 
-  try {
-    const exePath = await readlink(`/proc/${pid}/exe`)
-    if (processBelongsToInstallDir(exePath, installDir)) {
+  if (appName) {
+    const environ = await readFile(`/proc/${pid}/environ`, 'utf8').catch(
+      () => ''
+    )
+    if (environ.split('\0').includes(`HEROIC_APP_NAME=${appName}`)) {
       return true
     }
-  } catch {
-    // unreadable /proc entry
   }
 
-  return false
+  if (!installDir) {
+    return false
+  }
+
+  const candidates = await Promise.all([
+    readFile(`/proc/${pid}/cmdline`, 'utf8').catch(() => ''),
+    readlink(`/proc/${pid}/exe`).catch(() => ''),
+    readlink(`/proc/${pid}/cwd`).catch(() => '')
+  ])
+  return candidates.some((candidate) =>
+    processBelongsToInstallDir(candidate, installDir)
+  )
 }
 
 async function getLinuxGameWindowTitle(
@@ -153,7 +170,7 @@ async function getLinuxGameWindowTitle(
               ) {
                 continue
               }
-              if (await pidBelongsToInstallDir(pid, installDir)) {
+              if (await pidBelongsToGame(pid, { installDir })) {
                 return trimmedTitle
               }
             }
@@ -172,7 +189,7 @@ async function getLinuxGameWindowTitle(
         const pid = Number.parseInt(pidOutput, 10)
         if (Number.isInteger(pid) && pid > 0) {
           cachedLinuxTool = tool
-          if (await pidBelongsToInstallDir(pid, installDir)) {
+          if (await pidBelongsToGame(pid, { installDir })) {
             return runQuiet(tool, ['getactivewindow', 'getwindowname'])
           }
           return null
@@ -343,9 +360,57 @@ export function titleMatchesKnownTitles(
   return false
 }
 
-export interface GameWindowFocusOptions {
-  installDir?: string | null
+export interface GameWindowFocusOptions extends GameIdentity {
   knownTitles?: Array<string | null | undefined>
+}
+
+// kdotool/xdotool only report the active window, so remember which process the
+// game's window belonged to when it last had focus.
+let lastGameWindowPid: number | null = null
+
+async function hyprlandHasGameWindow(game: GameIdentity): Promise<boolean> {
+  const output = await runQuiet('hyprctl', ['clients', '-j'])
+  if (!output) {
+    return false
+  }
+  try {
+    const clients = JSON.parse(output) as Array<{ pid?: unknown }>
+    const pids = new Set(clients.map((client) => client.pid))
+    for (const pid of pids) {
+      if (
+        typeof pid === 'number' &&
+        pid > 0 &&
+        (await pidBelongsToGame(pid, game))
+      ) {
+        return true
+      }
+    }
+  } catch {
+    // unexpected output: the game's window stays unknown
+  }
+  return false
+}
+
+/**
+ * Decides whether the active window is the game. Only answers `false` when the
+ * game's own window is known to be a different one; if the game can't be
+ * identified the answer is `null`, so the timer isn't paused on a guess.
+ */
+async function isActiveWindowGame(
+  active: { pid: number | null; title: string | null },
+  options: GameWindowFocusOptions,
+  hasGameWindow: () => Promise<boolean>
+): Promise<boolean | null> {
+  if (active.pid && (await pidBelongsToGame(active.pid, options))) {
+    lastGameWindowPid = active.pid
+    return true
+  }
+  if (await hasGameWindow()) {
+    return false
+  }
+  return titleMatchesKnownTitles(active.title, options.knownTitles)
+    ? true
+    : null
 }
 
 async function getLinuxGameWindowFocused(
@@ -355,7 +420,6 @@ async function getLinuxGameWindowFocused(
     return null
   }
 
-  const installDir = options.installDir?.trim() || ''
   const toolsToTry: LinuxWindowTool[] = cachedLinuxTool
     ? [cachedLinuxTool]
     : ['hyprctl', 'kdotool', 'xdotool']
@@ -382,14 +446,9 @@ async function getLinuxGameWindowFocused(
           if (!pid && !title) {
             return false
           }
-          if (
-            pid &&
-            installDir &&
-            (await pidBelongsToInstallDir(pid, installDir))
-          ) {
-            return true
-          }
-          return titleMatchesKnownTitles(title, options.knownTitles)
+          return await isActiveWindowGame({ pid, title }, options, () =>
+            hyprlandHasGameWindow(options)
+          )
         } catch {
           // try next tool
         }
@@ -406,15 +465,13 @@ async function getLinuxGameWindowFocused(
       if (pidOutput || titleOutput) {
         cachedLinuxTool = tool
         const pid = pidOutput ? Number.parseInt(pidOutput, 10) : NaN
-        if (
-          Number.isInteger(pid) &&
-          pid > 0 &&
-          installDir &&
-          (await pidBelongsToInstallDir(pid, installDir))
-        ) {
-          return true
-        }
-        return titleMatchesKnownTitles(titleOutput, options.knownTitles)
+        return isActiveWindowGame(
+          { pid: pid > 0 ? pid : null, title: titleOutput },
+          options,
+          async () =>
+            lastGameWindowPid !== null &&
+            (await pidBelongsToGame(lastGameWindowPid, options))
+        )
       }
     }
   }
