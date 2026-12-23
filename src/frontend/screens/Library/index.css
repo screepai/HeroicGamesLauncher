@@ -33,6 +33,12 @@ body:has(.libraryStickyTop) {
   scroll-padding-top: 220px;
 }
 
+/* Controls in sticky chrome are always in view. With the padding above,
+   focusing one would push the page up. */
+body:has(:is(.libraryStickyTop, .Sidebar):focus-within) {
+  scroll-padding-top: 0;
+}
+
 .libraryStickyTop {
   position: sticky;
   top: 0;

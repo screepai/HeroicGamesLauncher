@@ -468,6 +468,9 @@ const launchGameInSession = async (
     (gameInfo.isVisualNovel || gameInfo.shorekeeper) &&
     isOnline()
   ) {
+    if (skExitCfg.autoSyncSaves) {
+      sendGameStatusUpdate({ appName, runner, status: 'syncing-saves' })
+    }
     await settleSmartDrive(appName, 90_000)
     if (skExitCfg.autoSyncSaves) {
       const saveResult = await syncShorekeeperSaves(appName, {

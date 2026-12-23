@@ -32,6 +32,10 @@ jest.mock('../logger', () => ({
   logInfo: jest.fn(),
   LogPrefix: { Backend: 'Backend' }
 }))
+const mockSendFrontendMessage = jest.fn()
+jest.mock('../ipc', () => ({
+  sendFrontendMessage: (...args: unknown[]) => mockSendFrontendMessage(...args)
+}))
 jest.mock('../vndb/client', () => ({
   hasStoredApiToken: mockHasStoredApiToken,
   refreshVndbClientApiToken: jest.fn(),
@@ -726,7 +730,7 @@ describe('VNDB match persistence rewrites', () => {
     jest.clearAllMocks()
   })
 
-  it('does not rewrite the store when a re-sync changes nothing', () => {
+  it('announces only real changes to the match table', () => {
     mockVndbMatchesStoreGet.mockReturnValue({})
     const update = {
       appName: 'same',
@@ -737,6 +741,11 @@ describe('VNDB match persistence rewrites', () => {
     }
     syncVndbGameMatches([update])
     const [, storedMatches] = mockVndbMatchesStoreSet.mock.calls[0]
+    expect(mockSendFrontendMessage).toHaveBeenCalledWith(
+      'vndbMatchesChanged',
+      storedMatches
+    )
+    mockSendFrontendMessage.mockClear()
     mockVndbMatchesStoreSet.mockClear()
     mockVndbMatchesStoreGet.mockReturnValue(
       JSON.parse(JSON.stringify(storedMatches))
@@ -745,5 +754,6 @@ describe('VNDB match persistence rewrites', () => {
     syncVndbGameMatches([update])
 
     expect(mockVndbMatchesStoreSet).not.toHaveBeenCalled()
+    expect(mockSendFrontendMessage).not.toHaveBeenCalled()
   })
 })

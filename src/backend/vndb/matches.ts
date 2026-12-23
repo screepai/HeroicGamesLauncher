@@ -1,4 +1,5 @@
 import CacheStore from 'backend/cache'
+import { sendFrontendMessage } from 'backend/ipc'
 import { logError, logInfo, LogPrefix } from 'backend/logger'
 import {
   DEFAULT_NETWORK_TIMEOUT_MS,
@@ -228,6 +229,7 @@ export function syncVndbGameMatches(
 
   if (changed) {
     vndbMatchesStore.set('matches', currentMatches)
+    sendFrontendMessage('vndbMatchesChanged', currentMatches)
     void import('backend/shorekeeper/sync')
       .then(({ scheduleShorekeeperMetadataSync }) =>
         scheduleShorekeeperMetadataSync()

@@ -6,6 +6,8 @@
  */
 export interface RemoteCache<T> {
   get: () => Promise<T>
+  /** The last loaded value, for a first render that cannot wait for `get`. */
+  peek: () => T | undefined
   /** Replace the cached value, e.g. with the payload of a change event. */
   set: (value: T) => void
   invalidate: () => void
@@ -33,13 +35,16 @@ export function createRemoteCache<T>({
   now = Date.now
 }: RemoteCacheOptions<T>): RemoteCache<T> {
   let entry: { promise: Promise<T>; at: number } | undefined
+  let latest: T | undefined
   let subscribed = false
 
   const set = (value: T) => {
+    latest = value
     entry = { promise: Promise.resolve(value), at: now() }
   }
   const invalidate = () => {
     entry = undefined
+    latest = undefined
   }
 
   return {
@@ -52,12 +57,18 @@ export function createRemoteCache<T>({
       const promise = fetch()
       const created = { promise, at: now() }
       entry = created
-      // A failed read must not be served again.
-      promise.catch(() => {
-        if (entry === created) entry = undefined
-      })
+      promise.then(
+        (value) => {
+          if (entry === created) latest = value
+        },
+        // A failed read must not be served again.
+        () => {
+          if (entry === created) entry = undefined
+        }
+      )
       return promise
     },
+    peek: () => latest,
     set,
     invalidate
   }

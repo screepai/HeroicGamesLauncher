@@ -18,6 +18,8 @@
   height: 100%;
   padding: var(--game-page-gutter);
   overflow-y: auto;
+  /* This page scrolls here, not on the body, see index.scss */
+  scrollbar-gutter: stable;
   overflow-x: hidden;
 }
 

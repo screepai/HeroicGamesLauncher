@@ -201,7 +201,7 @@ const Carousel = ({
 
   const closeFullscreen = () => {
     setIsFullscreen(false)
-    zoomButtonRef.current?.focus()
+    zoomButtonRef.current?.focus({ preventScroll: true })
   }
 
   const playLabel = isPlaying

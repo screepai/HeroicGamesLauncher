@@ -224,7 +224,8 @@ export default function GameFilesTab({
     setUndoErrors({})
   }, [source])
 
-  // Listing
+  // Listing. Also read again when a game closes or an operation ends: both
+  // change the files.
   useEffect(() => {
     if (!sourceAvailable) {
       setListing(null)
@@ -260,7 +261,16 @@ export default function GameFilesTab({
     return () => {
       cancelled = true
     }
-  }, [appName, runner, source, relDir, reloadNonce, sourceAvailable])
+  }, [
+    appName,
+    runner,
+    source,
+    relDir,
+    reloadNonce,
+    sourceAvailable,
+    runtime.running,
+    runtime.operation
+  ])
 
   // History
   const loadHistory = useCallback(async () => {
@@ -287,7 +297,7 @@ export default function GameFilesTab({
 
   useEffect(() => {
     void loadHistory()
-  }, [loadHistory])
+  }, [loadHistory, runtime.running, runtime.operation])
 
   // Copy progress
   useEffect(() => {

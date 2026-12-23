@@ -371,7 +371,8 @@ export default function ShorekeeperPanel({ gameInfo }: Props) {
       {shorekeeperEnabled && (
         <ShorekeeperStatusLines
           gameInfo={gameInfo}
-          refreshKey={`${statusRefresh}|${savePath}`}
+          // A closed game stops "running" only after its saves have synced.
+          refreshKey={`${statusRefresh}|${savePath}|${runtime.running}`}
         />
       )}
 

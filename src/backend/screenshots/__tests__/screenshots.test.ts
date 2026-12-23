@@ -39,6 +39,7 @@ jest.mock('electron', () => ({
   }
 }))
 
+import { sendFrontendMessage } from 'backend/ipc'
 import {
   deleteScreenshot,
   listScreenshots,
@@ -87,6 +88,11 @@ describe('backend/screenshots', () => {
       width: 1280,
       height: 720
     })
+
+    expect(sendFrontendMessage).toHaveBeenCalledWith(
+      'screenshotCaptured',
+      saved
+    )
 
     const listed = await listScreenshots('vn-1')
     expect(listed).toHaveLength(1)

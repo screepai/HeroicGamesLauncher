@@ -146,10 +146,11 @@ export default function SteamCloudSyncPanel({ appName, status }: Props) {
     }
   }, [appName])
 
-  // The listing also feeds the timestamps on the buttons, so fetch it up front.
+  // The listing also feeds the timestamps on the buttons, so fetch it up front
+  // and after syncs triggered elsewhere.
   useEffect(() => {
     void loadFiles()
-  }, [loadFiles])
+  }, [loadFiles, status.lastSync])
 
   const runSync = useCallback(
     async (direction: SteamCloudSyncDirection) => {

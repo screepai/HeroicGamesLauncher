@@ -1,4 +1,4 @@
-import { ReactNode, useContext, useEffect, useState } from 'react'
+import { ReactNode, useContext } from 'react'
 import classnames from 'classnames'
 import ContextProvider from 'frontend/state/ContextProvider'
 import { Slider } from '@mui/material'
@@ -34,29 +34,13 @@ export default function SliderField({
 }: SliderFieldProps) {
   const { isRTL } = useContext(ContextProvider)
 
-  const [sliderMarks, setSliderMarks] = useState<Mark[]>([])
-
-  useEffect(() => {
-    if (!marks && !showMinMaxMarks) return
-
-    if (marks) {
-      setSliderMarks(marks)
-      return
-    }
-
-    if (showMinMaxMarks) {
-      setSliderMarks([
-        {
-          value: min ?? 0,
-          label: `${min ?? 0}`
-        },
-        {
-          value: max ?? 0,
-          label: `${max ?? 0}`
-        }
-      ])
-    }
-  }, [marks, showMinMaxMarks])
+  const minMaxMarks: Mark[] = showMinMaxMarks
+    ? [
+        { value: min ?? 0, label: `${min ?? 0}` },
+        { value: max ?? 0, label: `${max ?? 0}` }
+      ]
+    : []
+  const sliderMarks = marks ?? minMaxMarks
 
   return (
     <div

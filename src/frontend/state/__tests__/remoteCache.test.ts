@@ -55,6 +55,20 @@ describe('createRemoteCache', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
+  it('peeks at the last value until it is invalidated', async () => {
+    const cache = createRemoteCache({
+      fetch: () => Promise.resolve('value'),
+      ttlMs: 1000
+    })
+    expect(cache.peek()).toBeUndefined()
+    await cache.get()
+    expect(cache.peek()).toBe('value')
+    cache.set('new')
+    expect(cache.peek()).toBe('new')
+    cache.invalidate()
+    expect(cache.peek()).toBeUndefined()
+  })
+
   it('subscribes once and does not keep a failed read', async () => {
     const fetch = jest
       .fn()

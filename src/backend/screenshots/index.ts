@@ -185,6 +185,8 @@ export async function saveScreenshotBuffer(args: {
   }
 
   await writeIndex([record, ...entries])
+  // Here rather than in the capture, so synced screenshots show up too
+  sendFrontendMessage('screenshotCaptured', record)
   return record
 }
 
@@ -253,7 +255,6 @@ export async function captureGameScreenshot(args: {
       title: args.title,
       body: 'Screenshot saved to gallery'
     })
-    sendFrontendMessage('screenshotCaptured', saved)
     return saved
   } catch (error) {
     logError(

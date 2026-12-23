@@ -52,6 +52,14 @@ body {
   // that create problems, don't change
   overflow: auto !important;
   padding: 0 !important;
+  // Keeps the page from moving sideways when its scrollbar comes and goes:
+  // dialogs and the image viewer hide it, short pages and tabs have none.
+  scrollbar-gutter: stable;
+}
+
+// Store and game pages fill the window and scroll on their own
+body:has(.WebView, .gameConfigContainer) {
+  scrollbar-gutter: auto;
 }
 
 body:has(.MuiDialog-root) {

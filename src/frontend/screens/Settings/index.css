@@ -36,6 +36,20 @@ body:has(.settingsWrapper) {
   scroll-padding-top: 120px;
 }
 
+/* Controls in sticky chrome are always in view. With the padding above,
+   focusing one would push the page up. */
+body:has(
+  :is(
+    .Sidebar,
+    .Settings .headerTitle,
+    .settingsSidebar,
+    .settingsSearchRow,
+    .settingsTabs
+  ):focus-within
+) {
+  scroll-padding-top: 0;
+}
+
 .settingsWrapper {
   margin-inline-end: auto;
   max-width: 513px;

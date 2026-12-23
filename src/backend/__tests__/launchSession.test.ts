@@ -345,11 +345,29 @@ describe('launchSession, launchEventCallback cleanup, and Discord RPC safety', (
       steps.push('sync')
       return Promise.resolve({ status: 'up-to-date' })
     })
+    mockSendFrontendMessage.mockImplementation(
+      (channel: string, payload?: { status?: string }) => {
+        if (channel === 'gameStatusUpdate' && payload?.status !== 'launching') {
+          steps.push(payload?.status ?? '')
+        }
+      }
+    )
     const launch = () =>
       launchEventCallback({ appName: 'vn-launch', runner: 'sideload' })
 
     await launch()
-    expect(steps).toEqual(['close', 'sync', 'play', 'close', 'settle', 'sync'])
+    // The game page shows the sync while it waits for the drive.
+    expect(steps.filter((step) => step !== 'playing')).toEqual([
+      'close',
+      'sync',
+      'play',
+      'close',
+      'syncing-saves',
+      'settle',
+      'sync',
+      'done'
+    ])
+    mockSendFrontendMessage.mockReset()
 
     // Closing offline must not leave the game marked as running.
     steps.length = 0

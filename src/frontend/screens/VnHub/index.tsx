@@ -181,6 +181,23 @@ export default function VnHub() {
     void loadUserLists(false)
   }, [loadReadingData, loadRecommendations, loadUserLists])
 
+  // A game that just closed has added a session
+  useEffect(
+    () =>
+      window.api.readingLog.onActiveSessionChanged((_event, session) => {
+        if (!session) void loadReadingData()
+      }),
+    [loadReadingData]
+  )
+
+  useEffect(
+    () =>
+      window.api.vndb.onMatchesChanged((_event, nextMatches) =>
+        setMatches(nextMatches)
+      ),
+    []
+  )
+
   const localGamesByVndbId = useMemo(() => {
     const byVndbId = new Map<string, (typeof sideloadedLibrary)[number]>()
     for (const match of Object.values(matches)) {

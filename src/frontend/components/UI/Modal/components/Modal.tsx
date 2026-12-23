@@ -53,10 +53,12 @@ export const Modal: React.FC<ModalProps> = ({
 
   useEffect(() => {
     // MUI focuses the dialog paper on open; restore the opener on unmount so
-    // the gamepad does not end up with nothing focused.
+    // the gamepad does not end up with nothing focused. The page did not move
+    // while the dialog was open, and scrolling to an opener in a sticky toolbar
+    // would push the page up by its scroll padding.
     const opener = previouslyFocused.current
     return () => {
-      if (opener?.isConnected) opener.focus()
+      if (opener?.isConnected) opener.focus({ preventScroll: true })
     }
   }, [])
 
@@ -70,6 +72,8 @@ export const Modal: React.FC<ModalProps> = ({
     <MuiDialog
       open={open}
       disableEscapeKeyDown={disableEscapeKeyDown}
+      // Handled above: MUI's own restore scrolls the page.
+      disableRestoreFocus
       onClose={(e, reason) => {
         if (disableBackdropClose && reason === 'backdropClick') return
         if (disableDialogBackdropClose && reason === 'backdropClick') return

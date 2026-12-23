@@ -4,6 +4,7 @@ import type { Runner, SaveBackupEntry } from 'common/types'
 import { Alert, Button, SettingRow } from 'frontend/components/UI'
 import { parseBackupDate, toIntlLocale } from 'common/utils'
 import ContextProvider from 'frontend/state/ContextProvider'
+import { useGameRuntime } from 'frontend/screens/Game/useGameRuntime'
 import SettingsContext from '../../SettingsContext'
 import './backups.css'
 
@@ -32,6 +33,8 @@ const Backups = ({ runner }: Props) => {
   const { appName } = useContext(SettingsContext)
   const { showDialogModal } = useContext(ContextProvider)
   const [backups, setBackups] = useState<SaveBackupEntry[]>([])
+  // The save syncs around a launch add backups
+  const { running } = useGameRuntime(appName)
 
   const refresh = () => {
     void window.api
@@ -55,7 +58,7 @@ const Backups = ({ runner }: Props) => {
     refresh()
     window.addEventListener('cloud-saves-synced', refresh)
     return () => window.removeEventListener('cloud-saves-synced', refresh)
-  }, [appName, runner])
+  }, [appName, runner, running])
 
   const restoreErrorMessage = (code?: string) => {
     switch (code) {
