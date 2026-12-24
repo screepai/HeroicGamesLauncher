@@ -137,3 +137,14 @@ Run `pnpm test:shorekeeper` from the repository root before deploying. It runs t
 ## Save history
 
 When a save is replaced, the previous one is kept in `<SHOREKEEPER_DATA_DIR>/saves/history/<game>/`, up to 10 per game. There is no restore button yet: unzip the version you want into the game's save folder while the game is closed, then use **Sync saves now** on the game page. If Heroic reports a conflict, choose the local saves.
+
+## Smart NAS drive on Linux
+
+`smart-drive/` runs an rclone mount of an SMB share already mounted at `/mnt/vn`. It answers file lookups from memory, so games that look for many missing files stall far less. It needs `rclone` and `fuse3`.
+
+1. Copy the folder to the PC and run `./drive-on.sh`. It creates a random login for the drive's local control port and starts the `nas-drive` user service.
+2. In Heroic's Shorekeeper settings, set the smart drive path to the `NasDrive` folder in your home folder.
+
+`./drive-off.sh` turns it off, unless a game is using the drive or saves are still waiting to upload. Heroic then uses the share directly.
+
+Keep `--vfs-write-back` above 0. At 0, a save made while the NAS is unreachable is lost without an error.

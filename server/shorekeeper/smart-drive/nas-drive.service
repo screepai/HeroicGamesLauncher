@@ -1,0 +1,26 @@
+[Unit]
+Description=Smart NAS drive for visual novels (rclone on top of /mnt/vn)
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+EnvironmentFile=%h/.config/nas-drive/login.env
+# Never start on an empty /mnt/vn: writes must go to the NAS, not this disk.
+ExecStartPre=/usr/bin/sh -c 'ls /mnt/vn >/dev/null && findmnt -t cifs /mnt/vn >/dev/null'
+ExecStartPre=-/usr/bin/sh -c 'fusermount3 -uzq %h/NasDrive; mkdir -p %h/NasDrive'
+# write-back must stay above 0: at 0 a save made while the NAS is away is lost.
+ExecStart=/usr/bin/rclone mount /mnt/vn %h/NasDrive --config /dev/null \
+  --vfs-cache-mode writes --vfs-write-back 1s \
+  --cache-dir %h/.cache/nas-drive --vfs-cache-max-size 2Gi --vfs-cache-max-age 24h \
+  --vfs-cache-min-free-space 5Gi \
+  --dir-cache-time 1h --vfs-fast-fingerprint --no-checksum \
+  --buffer-size 0 --vfs-read-chunk-size 0 --vfs-read-wait 0 \
+  --rc --rc-addr 127.0.0.1:5572 --log-level NOTICE
+ExecStopPost=-/usr/bin/fusermount3 -uzq %h/NasDrive
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+SuccessExitStatus=143
+
+[Install]
+WantedBy=default.target
