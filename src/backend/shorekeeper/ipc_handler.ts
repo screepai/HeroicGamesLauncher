@@ -5,7 +5,11 @@ import type {
   ShorekeeperPushGameOptions,
   ShorekeeperPushGameResult
 } from 'common/types/shorekeeper'
-import { GameBusyError, withGameOperation } from 'backend/gameRuntime'
+import {
+  GameBusyError,
+  isGameRunning,
+  withGameOperation
+} from 'backend/gameRuntime'
 import { addHandler, sendFrontendMessage } from 'backend/ipc'
 import { libraryStore as sideloadLibraryStore } from 'backend/storeManagers/sideload/electronStores'
 import { openUrlOrFile } from 'backend/utils'
@@ -44,6 +48,7 @@ import {
   recheckSaveConflict,
   syncShorekeeperSaves
 } from './saves'
+import { isNasGameRunning } from './smartDrive'
 import {
   getShorekeeperGameStatus,
   refreshLiveCatalog,
@@ -83,12 +88,25 @@ addHandler('shorekeeper.detectSaveFolder', async (_event, appName) =>
   detectVnSaveFolder(appName)
 )
 
-addHandler('shorekeeper.syncSaves', async (_event, args) =>
-  syncShorekeeperSaves(args.appName, {
+addHandler('shorekeeper.syncSaves', async (_event, args) => {
+  const game = sideloadLibraryStore
+    .get('games', [])
+    .find((g) => g.app_name === args.appName)
+  // A running game can write in the middle of the copy, or later save over
+  // what was just downloaded.
+  if (
+    isGameRunning(args.appName, game?.shorekeeper?.id) ||
+    (await isNasGameRunning(args.appName))
+  )
+    return {
+      status: 'error',
+      error: 'Close the game first, then sync its saves.'
+    }
+  return syncShorekeeperSaves(args.appName, {
     saveFolderOverride: args.saveFolderOverride,
     resolution: args.resolution
   })
-)
+})
 
 // One conditional read per batch, even if a catalog event arrived first.
 addHandler('shorekeeper.refreshReviewedFolders', async () => {

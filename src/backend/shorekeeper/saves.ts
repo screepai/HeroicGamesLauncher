@@ -41,7 +41,7 @@ import {
   type SaveFolderSource
 } from './saveLocations'
 
-import { settleSmartDrive } from './smartDrive'
+import { getSaveConflict, settleSmartDrive } from './smartDrive'
 
 export type { SaveFolderInfo, SaveFolderSource } from './saveLocations'
 
@@ -874,8 +874,9 @@ export async function syncShorekeeperSaves(
     if (!(await settleSmartDrive(appName, 15_000))) {
       return {
         status: 'error',
-        error:
-          'Cannot confirm that your latest saves left the smart NAS drive. Start the drive and connect to your NAS, then sync again.'
+        error: getSaveConflict(appName)
+          ? 'This PC and the NAS have different saves for this game. Nothing was replaced. Press Play to choose which to use.'
+          : 'Cannot confirm that your latest saves left the smart NAS drive. Start the drive and connect to your NAS, then sync again.'
       }
     }
     let discoveredSavePath: string | undefined

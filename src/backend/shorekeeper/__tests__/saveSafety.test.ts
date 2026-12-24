@@ -107,6 +107,7 @@ jest.mock('backend/logger', () => ({
 
 let mockSavesOnNas = true
 jest.mock('../smartDrive', () => ({
+  getSaveConflict: () => undefined,
   settleSmartDrive: () => Promise.resolve(mockSavesOnNas)
 }))
 

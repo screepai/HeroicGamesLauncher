@@ -147,4 +147,11 @@ When a save is replaced, the previous one is kept in `<SHOREKEEPER_DATA_DIR>/sav
 
 `./drive-off.sh` turns it off, unless a game is using the drive or saves are still waiting to upload. Heroic then uses the share directly.
 
-Keep `--vfs-write-back` above 0. At 0, a save made while the NAS is unreachable is lost without an error.
+The drive never uploads a save by itself (`--vfs-write-back 87600h`). Heroic compares each held save with the NAS and releases it, usually within a few seconds of the game writing it. If the two differ in a way this PC did not cause, nothing is replaced and Heroic asks which version to use. Two things follow from that:
+
+- Saves only reach the NAS while Heroic runs. An older Heroic does not release them at all, so set the write-back to `2s` before going back to one.
+- Copy files to the library through the normal share, not through the drive. The drive would hold them.
+
+While a PC may still have saves of a game, a note in `.heroic-saves` on the share names it, and other PCs warn before they start that game.
+
+On Windows the Heroic installer applies the write-back setting to a drive that runs as the scheduled task `NasDrive`.

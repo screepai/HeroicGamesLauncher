@@ -8,9 +8,10 @@ EnvironmentFile=%h/.config/nas-drive/login.env
 # Never start on an empty /mnt/vn: writes must go to the NAS, not this disk.
 ExecStartPre=/usr/bin/sh -c 'ls /mnt/vn >/dev/null && findmnt -t cifs /mnt/vn >/dev/null'
 ExecStartPre=-/usr/bin/sh -c 'fusermount3 -uzq %h/NasDrive; mkdir -p %h/NasDrive'
-# write-back must stay above 0: at 0 a save made while the NAS is away is lost.
+# The long write-back is what keeps saves safe: the drive holds them until
+# Heroic has compared them with the NAS and releases them.
 ExecStart=/usr/bin/rclone mount /mnt/vn %h/NasDrive --config /dev/null \
-  --vfs-cache-mode writes --vfs-write-back 1s \
+  --vfs-cache-mode writes --vfs-write-back 87600h \
   --cache-dir %h/.cache/nas-drive --vfs-cache-max-size 2Gi --vfs-cache-max-age 24h \
   --vfs-cache-min-free-space 5Gi \
   --dir-cache-time 1h --vfs-fast-fingerprint --no-checksum \

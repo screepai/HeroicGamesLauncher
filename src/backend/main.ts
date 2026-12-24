@@ -21,6 +21,7 @@ import {
   Menu,
   app,
   dialog,
+  powerMonitor,
   powerSaveBlocker,
   protocol,
   screen,
@@ -538,6 +539,13 @@ if (!gotTheLock) {
             await import('./shorekeeper/catalogEvents')
           if (catalogWatcher.signal.aborted) return
           watchShorekeeperCatalog(catalogWatcher.signal)
+          const { warnAboutTakenGames, watchSmartDriveSaves } =
+            await import('./shorekeeper/smartDriveSaves')
+          watchSmartDriveSaves()
+          // The network needs a moment after waking up.
+          powerMonitor.on('resume', () =>
+            setTimeout(() => void warnAboutTakenGames(), 10_000)
+          )
           const { getShorekeeperConfig, hasStoredShorekeeperToken } =
             await import('./shorekeeper/client')
           const cfg = getShorekeeperConfig()

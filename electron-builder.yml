@@ -99,6 +99,7 @@ rpm:
   fpm: ['--rpm-rpmbuild-define', '_build_id_links none']
 
 nsis:
+  include: server/shorekeeper/smart-drive/windows-installer.nsh
   oneClick: false
   allowToChangeInstallationDirectory: true
   perMachine: true
