@@ -2,11 +2,13 @@ import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { spawn } from 'node:child_process'
 import type { GameInfo } from 'common/types'
 
 let mockRoot = ''
 let mockDrive = ''
 
+jest.mock('node:child_process', () => ({ spawn: jest.fn() }))
 jest.mock('backend/logger', () => ({
   LogPrefix: { Backend: 'Backend' },
   logInfo: jest.fn(),
@@ -39,6 +41,9 @@ import {
 // Uploads the fake drive reports as waiting; undefined means it is not running.
 let queued: number | undefined
 let stats: object | undefined
+let cacheMode: number | string | undefined
+// A folder the fake drive has not noticed yet.
+let unlisted = ''
 const calls: string[] = []
 
 function makeGame(name = 'Happy Weekend', mode = 'nas-direct'): GameInfo {
@@ -64,6 +69,8 @@ describe('smart NAS drive', () => {
     mockDrive = join(mockRoot, 'drive')
     queued = 0
     stats = undefined
+    cacheMode = 2
+    unlisted = ''
     calls.length = 0
     for (const name of ['Happy Weekend', 'Other']) {
       await mkdir(join(mockDrive, name), { recursive: true })
@@ -73,17 +80,23 @@ describe('smart NAS drive', () => {
       if (queued === undefined) return Promise.reject(new Error('offline'))
       const command = url.split('5572/')[1]
       calls.push(command)
-      const { dir } = JSON.parse(init.body) as { dir?: string }
+      const { dir = '' } = JSON.parse(init.body) as { dir?: string }
+      if (command === 'vfs/refresh' && !dir) unlisted = ''
       return Promise.resolve(
         Response.json(
           command === 'vfs/stats'
             ? {
+                opt: { CacheMode: cacheMode },
                 diskCache: stats ?? {
                   uploadsInProgress: 0,
                   uploadsQueued: queued
                 }
               }
-            : { result: { [dir!]: 'OK' } }
+            : {
+                result: {
+                  [dir]: dir && dir === unlisted ? 'file does not exist' : 'OK'
+                }
+              }
         )
       )
     }) as unknown as typeof fetch
@@ -98,7 +111,7 @@ describe('smart NAS drive', () => {
     const game = makeGame()
     await writeFile(join(mockRoot, 'smart-drive-login'), 'nas:secret\n')
     expect(await prepareSmartDrive(game)).toBe('smart')
-    expect(calls).toEqual(['vfs/refresh'])
+    expect(calls).toEqual(['vfs/refresh', 'vfs/stats'])
     expect(global.fetch).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({
@@ -113,6 +126,30 @@ describe('smart NAS drive', () => {
     expect(toSmartDrivePath(game.app_name, '/elsewhere/game.exe')).toBe(
       '/elsewhere/game.exe'
     )
+  })
+
+  it.each([
+    [2, 0],
+    ['writes', 0],
+    [3, 1],
+    ['full', 1],
+    [undefined, 1]
+  ])(
+    'fetches files early only if the drive keeps them: %s',
+    async (mode, times) => {
+      jest.mocked(spawn).mockReturnValue({
+        once: (event: string, done: () => void) => event === 'exit' && done()
+      } as unknown as ReturnType<typeof spawn>)
+      cacheMode = mode
+      expect(await prepareSmartDrive(makeGame())).toBe('smart')
+      expect(spawn).toHaveBeenCalledTimes(times)
+    }
+  )
+
+  it('finds a game that was added to the NAS a moment ago', async () => {
+    unlisted = 'Happy Weekend'
+    expect(await prepareSmartDrive(makeGame())).toBe('smart')
+    expect(calls.filter((call) => call === 'vfs/refresh')).toHaveLength(3)
   })
 
   it('leaves local copies and unconfigured devices alone', async () => {

@@ -129,6 +129,7 @@ import {
   initNowPlayingSync,
   reportNowPlayingRoute
 } from './shorekeeper/walkthroughHub'
+import { toSmartDrivePath } from './shorekeeper/smartDrive'
 import {
   configPath,
   fixAsarPath,
@@ -870,7 +871,9 @@ function constructAndUpdateRPC(gameInfo: GameInfo): RpcClient {
     let parsedRoute: string | null = null
 
     if (installDir) {
-      const gameWindowTitle = await getGameWindowTitle(installDir)
+      const gameWindowTitle = await getGameWindowTitle(
+        toSmartDrivePath(latestGameInfo.app_name, installDir)
+      )
       if (destroyed) {
         return
       }

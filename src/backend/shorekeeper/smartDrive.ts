@@ -22,6 +22,7 @@ const CONTROL_URL = 'http://127.0.0.1:5572'
 const WARM_UP_WAIT_MS = 10_000
 
 type VfsStats = {
+  opt?: { CacheMode?: number | string }
   diskCache?: { uploadsInProgress?: number; uploadsQueued?: number }
 }
 
@@ -205,6 +206,14 @@ function warmUp(folder: string) {
   })
 }
 
+// In this mode (2 in rclone's numbering) the drive keeps writes but not reads,
+// so fetching files early would only delay the launch.
+async function keepsReads() {
+  const stats = await control<VfsStats>('vfs/stats', {}, 5000)
+  const mode = stats?.opt?.CacheMode
+  return mode !== 2 && mode !== 'writes'
+}
+
 /**
  * Readies the smart drive for a game played from the NAS. `share` means the
  * game launches from the SMB share as usual, `blocked` that its latest saves
@@ -240,11 +249,13 @@ export async function prepareSmartDrive(
   const inShare = relative(mount, executable)
   const folder = inShare.split(sep)[0]
   // Other devices may have changed the game since the drive last looked.
-  const refreshed = await control<{ result?: Record<string, string> }>(
-    'vfs/refresh',
-    { dir: folder, recursive: 'true' },
-    30_000
-  )
+  const refresh = async (body: object) =>
+    control<{ result?: Record<string, string> }>('vfs/refresh', body, 30_000)
+  const game = { dir: folder, recursive: 'true' }
+  let refreshed = await refresh(game)
+  // A game added since the library itself was last listed is still unknown.
+  if (refreshed && refreshed.result?.[folder] !== 'OK' && (await refresh({})))
+    refreshed = await refresh(game)
   if (refreshed?.result?.[folder] !== 'OK') return fallback()
   try {
     await access(join(root, inShare))
@@ -256,7 +267,8 @@ export async function prepareSmartDrive(
   givenUp.delete(app_name)
   activeFolders.set(app_name, { mount, drive: root })
   // A launcher directly in the library root has no folder of its own.
-  if (dirname(inShare) !== '.') await warmUp(join(root, folder))
+  if (dirname(inShare) !== '.' && (await keepsReads()))
+    await warmUp(join(root, folder))
   logInfo(
     `Smart NAS drive ready for ${gameInfo.title} in ${Date.now() - startedAt} ms`,
     LogPrefix.Backend

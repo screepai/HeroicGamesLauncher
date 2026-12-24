@@ -319,7 +319,13 @@ export async function launchGame(
 
     const env = {
       ...setupWrapperEnvVars({ appName, appRunner: runner }),
-      ...setupEnvVars(gameSettings, gameInfo.install.install_path),
+      ...setupEnvVars(
+        gameSettings,
+        // Proton points S: at the folder above this one, so it has to match
+        // the drive the executable is started from.
+        gameInfo.install.install_path &&
+          toSmartDrivePath(appName, gameInfo.install.install_path)
+      ),
       ...getKnownFixesEnvVariables(appName, runner)
     }
 

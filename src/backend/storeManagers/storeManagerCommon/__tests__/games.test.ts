@@ -16,6 +16,7 @@ const mockRunWineCommand = jest.fn()
 const mockLaunchCleanup = jest.fn()
 const mockShowDialogBoxModalAuto = jest.fn()
 const mockSendGameStatusUpdate = jest.fn()
+let mockGamesRoot = 'C:\\Games'
 const mockAccess = jest.fn()
 const mockChmod = jest.fn()
 
@@ -63,7 +64,8 @@ jest.mock('backend/constants/paths', () => ({
   windowIcon: 'icon.png'
 }))
 jest.mock('backend/shorekeeper/smartDrive', () => ({
-  toSmartDrivePath: (_appName: string, path: string) => path
+  toSmartDrivePath: (_appName: string, path: string) =>
+    path.replace('C:\\Games', mockGamesRoot)
 }))
 
 import type { GameInfo } from 'common/types'
@@ -109,6 +111,7 @@ describe('launchGame Locale Emulator integration', () => {
     jest.spyOn(GlobalConfig, 'get').mockReturnValue({
       getSettings: jest.fn(() => mockGlobalSettings)
     } as unknown as ReturnType<typeof GlobalConfig.get>)
+    mockGamesRoot = 'C:\\Games'
     mockGameSettings.jpLocale = true
     mockGameSettings.launcherArgs = '--from-settings "two words"'
     mockGlobalSettings.localeEmulatorPath = 'C:\\Locale Emulator\\LEProc.exe'
@@ -171,6 +174,23 @@ describe('launchGame Locale Emulator integration', () => {
           'two words'
         ]
       })
+    )
+  })
+
+  it('points the executable and the install path at the smart drive', async () => {
+    mockGamesRoot = 'N:'
+    mockGameSettings.jpLocale = false
+
+    await expect(launchGame(makeGame(false), logWriter)).resolves.toBe(true)
+
+    expect(mockRunWineCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        commandParts: expect.arrayContaining(['N:\\Visual Novel\\game.exe'])
+      })
+    )
+    expect(mockSetupEnvVars).toHaveBeenCalledWith(
+      mockGameSettings,
+      'N:\\Visual Novel'
     )
   })
 

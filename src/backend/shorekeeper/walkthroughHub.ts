@@ -25,6 +25,7 @@ import {
   hasStoredShorekeeperToken,
   shorekeeperFetch
 } from './client'
+import { toSmartDrivePath } from './smartDrive'
 
 export const HUB_TIMEOUT_MS = 3_000
 const ROUTE_POLL_INTERVAL_MS = 20_000
@@ -509,7 +510,9 @@ async function pollActiveSessionRoute(): Promise<void> {
 
   try {
     if (installDir) {
-      const gameWindowTitle = await getGameWindowTitle(installDir)
+      const gameWindowTitle = await getGameWindowTitle(
+        toSmartDrivePath(current.appName, installDir)
+      )
       if (gameWindowTitle) {
         parsedRoute = parseRouteFromWindowTitle(gameWindowTitle, knownTitles, {
           fromGameWindow: true

@@ -62,6 +62,7 @@ import {
 } from 'backend/constants/environment'
 import './dxmt'
 import { Game } from '../../common/types/game_manager'
+import { toSmartDrivePath } from 'backend/shorekeeper/smartDrive'
 import { steamToolPrefix } from 'backend/storeManagers/steam/launch_options'
 
 type ReleasesResponse = {
@@ -912,7 +913,9 @@ export async function runWineCommandOnGame(
   return runWineCommand({
     gameSettings,
     installFolderName: folder_name,
-    gameInstallPath: install.install_path,
+    // A tool run beside the game must not point S: back at the share.
+    gameInstallPath:
+      install.install_path && toSmartDrivePath(appName, install.install_path),
     commandParts,
     wait,
     protonVerb,
